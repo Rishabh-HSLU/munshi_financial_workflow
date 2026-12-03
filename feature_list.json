@@ -15,7 +15,7 @@
     "id": 3,
     "name": "PDF Trial Balance reader",
     "description": "Add an ingest/ PDF Trial Balance reader that handles multi-page tables, wrapped names, and carried-forward/grand-total rows.",
-    "passes": false
+    "passes": true
   },
   {
     "id": 4,
