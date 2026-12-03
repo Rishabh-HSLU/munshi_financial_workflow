@@ -9,7 +9,7 @@
     "id": 2,
     "name": "Excel Trial Balance reader",
     "description": "Add an ingest/ Excel Trial Balance reader that handles header clutter, Indian commas, Dr/Cr columns, and parent-group double counting.",
-    "passes": false
+    "passes": true
   },
   {
     "id": 3,

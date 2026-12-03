@@ -1,3 +1,5 @@
 Session 1 initialization is complete.
 
 Session 2: Implemented Feature 1, Canonical ledger schema. Added validated Trial Balance header and ledger line models with Decimal-only money, exact Current Year and optional Previous Year debit-credit equality, and required timezone-aware audit metadata. Added unit tests and a sensor smoke check to `./init.sh`. Verification: `UV_CACHE_DIR=/tmp/munshi-uv-cache ./init.sh` passed all checks and 8 tests. The default uv cache was read-only in this environment, so checks used `/tmp/munshi-uv-cache`.
+
+Session 3: Implemented Feature 2, Excel Trial Balance reader. Added a standard-library `.xlsx` reader that detects account/debit/credit headers, skips banners and totals, omits indented parent subtotals, parses Indian comma grouping and Dr/Cr values to `Decimal`, and attaches source and timezone-aware audit metadata while building canonical records. Added a real workbook fixture under `tests/fixtures/` and tests for all three sensors, including banner date inference. Verification: `./init.sh` passed all checks and 12 tests.
