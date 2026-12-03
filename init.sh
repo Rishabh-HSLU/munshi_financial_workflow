@@ -11,6 +11,7 @@ fi
 export UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/munshi-uv-cache}"
 
 uv sync
+uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
 uv run python checks/lint_trial_balance_sensors.py
 uv run python checks/lint_artifact_locations.py

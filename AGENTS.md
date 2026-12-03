@@ -21,13 +21,20 @@ tests/
 
 ## Tooling
 
-Run checks and tests with `./init.sh`. It uses `uv`; never use `pip`.
+Run checks and tests with `./init.sh`. It uses `uv`; never use `pip`. PDF ingestion also requires Poppler's `pdftotext` utility.
 
 ## Session 2+ loop
 
 1. Read `progress.txt`; build one feature from `feature_list.json`.
 2. Verify with `./init.sh`; flip that feature's `"passes": true` when complete.
 3. Commit the change and log the result to `progress.txt`.
+
+## Feature Mode Rule
+
+- Read the feature's `mode` in `feature_list.json` before writing code.
+- The mode defines the target prototype architecture: deterministic, probabilistic, or hybrid.
+- Deterministic features must never call models or use heuristics where exact rules exist.
+- Probabilistic and hybrid features must isolate AI calls inside `src/ai/` and pass their output through a deterministic validator in `src/engine/`.
 
 ## Hard boundaries
 
@@ -52,3 +59,10 @@ Run checks and tests with `./init.sh`. It uses `uv`; never use `pip`.
 - **Sensor 4 (Legacy .xls Support):** Parse legacy `.xls` fixtures from `tests/fixtures/` as cleanly as `.xlsx` fixtures.
 - **Sensor 5 (Closing-Balance-Only Extraction):** When a sheet has Opening Balance, Transactions, and Closing Balance columns, ingest only Closing Balance and ignore Opening Balance and Transactions.
 - **Sensor 6 (Opening-Difference Flagging):** If a Trial Balance contains a “Difference in Opening Balances” row, flag or reject it loudly instead of treating it as a normal account.
+
+## Feature 3 Guide: PDF Trial Balance reader
+
+- `src/ingest/` owns the PDF Trial Balance reader and outputs the canonical Trial Balance schema from `src/engine/`. PDF ingestion requires Poppler's `pdftotext` utility.
+- **Sensor 1 (No Carry-Forward or Totals Pollution):** Exclude C/F, B/F, Page Total, and Grand Total rows from ledger lines.
+- **Sensor 2 (Wrapped Account Names):** Merge account names that wrap across PDF text lines before interpreting their amounts.
+- **Sensor 3 (Closing Balance, Leaf Ledgers, and Audit Metadata):** Extract only Closing Balance amounts, exclude parent-group subtotals, and attach a non-empty `source_doc_id` and timezone-aware timestamp to every ledger line.

@@ -13,3 +13,9 @@ Session 6: Completed Feature 10, Tier 2/3 Real-World Export Hardening. Added a r
 Session 7: Implemented Feature 3, PDF Trial Balance reader. Added a PDF text-layout reader that skips C/F, B/F, page total, and grand total rows; merges wrapped account labels; selects closing debit/credit values from multi-column tables; drops indented parent subtotals; and attaches source and timezone-aware audit metadata. Added a two-page PDF fixture and regression test. Verification: `UV_CACHE_DIR=/tmp/munshi-uv-cache ./init.sh` passed all checks and 17 tests. PDF extraction requires the Poppler `pdftotext` utility.
 
 Session 8: Added a fast startup prerequisite check in `init.sh` for the Poppler `pdftotext` utility, with a clear install hint when missing. Verification: `./init.sh` passed all checks and 17 tests.
+
+Session 9: Added a required `mode` declaration to all features and a startup linter that validates allowed modes and rejects AI imports from deterministic engine/ingest code. Classified the PDF reader as hybrid because extracted records are subject to the canonical deterministic Trial Balance contract; classified the AI hook as probabilistic. Verification: `./init.sh` passed all checks and 17 tests.
+
+Session 10: Added structured JSONL backtest failure attribution with required `layer`, `nature`, and `reason` fields, strict value validation, and append-only logging. Deterministic bugs and probabilistic misses are explicitly distinguished; reasons carry the exact contract violation or observed diff. Verification: `./init.sh` passed all checks and 19 tests.
+
+Session 11: Updated the project harness documentation with the Poppler `pdftotext` prerequisite, clarified feature-mode architecture, restored the PDF reader sensor guide, added startup validation for feature modes, and added Feature 11 as pending. Verification: `./init.sh` passed all checks and 19 tests.

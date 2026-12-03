@@ -3,60 +3,77 @@
     "id": 1,
     "name": "Canonical ledger schema",
     "description": "Represent Current Year, Previous Year, timestamp, and source_doc_id in the canonical ledger schema.",
+    "mode": "deterministic",
     "passes": true
   },
   {
     "id": 2,
     "name": "Excel Trial Balance reader",
     "description": "Add an ingest/ Excel Trial Balance reader that handles header clutter, Indian commas, Dr/Cr columns, and parent-group double counting.",
+    "mode": "deterministic",
     "passes": true
   },
   {
     "id": 3,
     "name": "PDF Trial Balance reader",
     "description": "Add an ingest/ PDF Trial Balance reader that handles multi-page tables, wrapped names, and carried-forward/grand-total rows.",
+    "mode": "hybrid",
     "passes": true
   },
   {
     "id": 4,
     "name": "Core math & suspense validator",
     "description": "Add an engine/ validator that checks debits = credits and flags Suspense A/c or opening differences.",
+    "mode": "deterministic",
     "passes": false
   },
   {
     "id": 5,
     "name": "Adjustments engine",
     "description": "Add an engine/ for Depreciation, Accruals/Provisions, and Deferred Tax that requires a written purpose.",
+    "mode": "deterministic",
     "passes": false
   },
   {
     "id": 6,
     "name": "Mock AI hook",
     "description": "Add an ai/ hook that returns predictable placeholder mappings and adjustment purposes, separate from human overrides.",
+    "mode": "probabilistic",
     "passes": false
   },
   {
     "id": 7,
     "name": "Multi-entity Balance Sheet compiler",
     "description": "Add an engine/ compiler for Company (Schedule III), Partnership (with P&L Appropriation), and Proprietorship, with optional + Notes off by default.",
+    "mode": "deterministic",
     "passes": false
   },
   {
     "id": 8,
     "name": "Exporters & thin API",
     "description": "Add export/ + api/ support for vertical Schedule III and Indian horizontal T-shape (Liabilities left, Assets right) exports to Excel, CSV, and PDF.",
+    "mode": "deterministic",
     "passes": false
   },
   {
     "id": 9,
     "name": "Tier 2/3 Hardening Pass",
     "description": "Harden Excel Trial Balance footer handling and validate parent subtotal exclusion, exact Decimal amounts, clutter skipping, and audit metadata with additional fixture samples.",
+    "mode": "deterministic",
     "passes": true
   },
   {
     "id": 10,
     "name": "Tier 2/3 Real-World Export Hardening",
     "description": "Support legacy .xls Trial Balances, extract only Closing Balance columns when Opening/Transactions columns exist, and loudly flag or reject any 'Difference in Opening Balances' line.",
+    "mode": "deterministic",
     "passes": true
+  },
+  {
+    "id": 11,
+    "name": "High-variance backtest runner",
+    "mode": "hybrid",
+    "passes": false,
+    "description": "Add a backtest runner over a high-variance corpus that logs structured failure attribution (layer: ingest/ai/engine/export, nature: deterministic_bug vs probabilistic_miss, and exact reason) to guide fixes."
   }
 ]
