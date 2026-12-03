@@ -1,7 +1,7 @@
 """Read a common single-sheet Excel trial balance into canonical records.
 
 The reader intentionally uses only the Python standard library. It supports
-the Open XML workbook format (.xlsx), including shared and inline strings.
+the Open XML workbook format (.xlsx) and legacy BIFF workbooks (.xls).
 """
 
 from __future__ import annotations
@@ -33,6 +33,29 @@ def _column_index(reference: str) -> int:
 
 
 def _workbook_rows(path: Path) -> list[list[object]]:
+    if path.suffix.lower() == ".xls":
+        try:
+            import xlrd
+        except ImportError as exc:  # pragma: no cover - dependency is declared
+            raise RuntimeError("reading .xls requires xlrd") from exc
+        book = xlrd.open_workbook(str(path), on_demand=True)
+        if book.nsheets == 0:
+            raise ValueError("workbook has no worksheets")
+        sheet = book.sheet_by_index(0)
+        rows = []
+        for row_index in range(sheet.nrows):
+            row = []
+            for col_index in range(sheet.ncols):
+                cell = sheet.cell(row_index, col_index)
+                value = cell.value
+                if cell.ctype == xlrd.XL_CELL_EMPTY:
+                    value = None
+                elif cell.ctype == xlrd.XL_CELL_NUMBER:
+                    value = str(value)
+                row.append(value)
+            rows.append(row)
+        book.release_resources()
+        return rows
     with ZipFile(path) as archive:
         workbook = ET.fromstring(archive.read("xl/workbook.xml"))
         rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
@@ -121,7 +144,7 @@ def read_excel_trial_balance(
     financial_year_end: date | None = None,
     timestamp: datetime | None = None,
 ) -> TrialBalance:
-    """Read an .xlsx trial balance; caller supplies stable source/audit context."""
+    """Read an .xls or .xlsx trial balance with stable source/audit context."""
     path = Path(path)
     rows = _workbook_rows(path)
     header_row = None
@@ -130,16 +153,18 @@ def read_excel_trial_balance(
         normalized = [_text(cell).lower().replace("\n", " ") for cell in row]
         account_col = next((i for i, cell in enumerate(normalized)
                             if any(word in cell for word in ("particular", "account", "ledger", "name"))), None)
+        closing_col = next((i for i, cell in enumerate(normalized)
+                            if "closing balance" in cell or "closing bal" in cell), None)
         debit_col = next((i for i, cell in enumerate(normalized) if "debit" in cell or cell == "dr"), None)
         credit_col = next((i for i, cell in enumerate(normalized) if "credit" in cell or cell == "cr"), None)
-        if account_col is not None and (debit_col is not None or credit_col is not None):
-            header_row, header_index = row, (account_col, debit_col, credit_col)
+        if account_col is not None and (debit_col is not None or credit_col is not None or closing_col is not None):
+            header_row, header_index = row, (account_col, debit_col, credit_col, closing_col)
             break
     if header_row is None or header_index is None:
         raise ValueError("could not find account and debit/credit columns")
-    account_col, debit_col, credit_col = header_index
+    account_col, debit_col, credit_col, closing_col = header_index
     # Optional single amount column uses inline Dr/Cr tags; standard separate columns take priority.
-    amount_col = next((i for i, cell in enumerate(header_row)
+    amount_col = closing_col if closing_col is not None else next((i for i, cell in enumerate(header_row)
                        if any(token in _text(cell).lower() for token in ("balance", "amount"))), None)
     parsed: list[tuple[int, str, Decimal, Decimal]] = []
     header_position = next(i for i, row in enumerate(rows) if row is header_row)
@@ -148,13 +173,22 @@ def read_excel_trial_balance(
         name = raw_name.strip()
         if not name or _FOOTER.search(name):
             continue
+        if re.search(r"\bdifference\s+in\s+opening\s+balances?\b", name, re.I):
+            raise ValueError(f"unreconciled Difference in Opening Balances detected: {name.strip()}")
         values = [_text(cell) for cell in row]
         if not any(values):
             continue
         if name.lower() in {"particulars", "account name", "ledger name"}:
             continue
         debit = credit = Decimal("0")
-        if debit_col is not None or credit_col is not None:
+        if closing_col is not None:
+            raw = row[closing_col] if closing_col < len(row) else None
+            value = _amount(raw)
+            if value < 0:
+                credit = abs(value)
+            else:
+                debit = value
+        elif debit_col is not None or credit_col is not None:
             debit_value = row[debit_col] if debit_col is not None and debit_col < len(row) else None
             credit_value = row[credit_col] if credit_col is not None and credit_col < len(row) else None
             debit_raw, credit_raw = _amount(debit_value), _amount(credit_value)

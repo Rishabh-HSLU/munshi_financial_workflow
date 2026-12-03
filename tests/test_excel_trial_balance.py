@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -48,6 +49,33 @@ class ExcelTrialBalanceTests(unittest.TestCase):
         self.assertEqual(tb.header.entity_name, "Example Manufacturing Pvt Ltd")
         self.assertEqual(tb.header.financial_year_start, date(2025, 4, 1))
         self.assertEqual(tb.header.financial_year_end, date(2026, 3, 31))
+
+    @patch("src.ingest.excel_trial_balance._workbook_rows", return_value=[
+        ["Entity", None, None, None, None],
+        ["Particulars", "Opening Balance", "Transactions Debit", "Transactions Credit", "Closing Balance"],
+        ["Cash", "999 Dr", "100 Dr", "50 Cr", "50 Dr"],
+        ["Capital", "999 Cr", "50 Cr", "100 Dr", "50 Cr"],
+    ])
+    def test_closing_balance_only_ignores_opening_and_transactions(self, _rows):
+        tb = read_excel_trial_balance(
+            Path("sample.xlsx"), source_doc_id="closing-only",
+            financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
+        )
+        self.assertEqual([(line.current_year_debit, line.current_year_credit) for line in tb.lines],
+                         [(Decimal("50"), Decimal("0")), (Decimal("0"), Decimal("50"))])
+
+    @patch("src.ingest.excel_trial_balance._workbook_rows", return_value=[
+        ["Particulars", "Debit", "Credit"],
+        ["Cash", "100", "-"],
+        ["Capital", "-", "100"],
+        ["Difference in Opening Balances", "25", "-"],
+    ])
+    def test_opening_difference_is_rejected_loudly(self, _rows):
+        with self.assertRaisesRegex(ValueError, "unreconciled Difference in Opening Balances"):
+            read_excel_trial_balance(
+                Path("sample.xlsx"), source_doc_id="opening-difference",
+                financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
+            )
 
 
 if __name__ == "__main__":
