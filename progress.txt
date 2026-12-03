@@ -1,1 +1,3 @@
 Session 1 initialization is complete.
+
+Session 2: Implemented Feature 1, Canonical ledger schema. Added validated Trial Balance header and ledger line models with Decimal-only money, exact Current Year and optional Previous Year debit-credit equality, and required timezone-aware audit metadata. Added unit tests and a sensor smoke check to `./init.sh`. Verification: `UV_CACHE_DIR=/tmp/munshi-uv-cache ./init.sh` passed all checks and 8 tests. The default uv cache was read-only in this environment, so checks used `/tmp/munshi-uv-cache`.

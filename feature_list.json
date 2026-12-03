@@ -3,7 +3,7 @@
     "id": 1,
     "name": "Canonical ledger schema",
     "description": "Represent Current Year, Previous Year, timestamp, and source_doc_id in the canonical ledger schema.",
-    "passes": false
+    "passes": true
   },
   {
     "id": 2,
