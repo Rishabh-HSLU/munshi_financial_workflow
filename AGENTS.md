@@ -49,3 +49,6 @@ Run checks and tests with `./init.sh`. It uses `uv`; never use `pip`.
 - **Sensor 1 (No Parent-Group Double Counting):** When a sheet contains parent group subtotals above child ledgers, ingest only the leaf ledgers so grand totals never double.
 - **Sensor 2 (Indian Numbering & Dr/Cr Parsing):** Parse lakhs/crores commas, inline Dr/Cr tags, separate Debit/Credit columns, and blanks/dashes into exact fixed-point decimals with zero floats.
 - **Sensor 3 (Header Clutter Resilience):** Automatically skip top banner rows (company name, address, date) and bottom footers/grand totals, while attaching `source_doc_id` and a timezone-aware timestamp to every line.
+- **Sensor 4 (Legacy .xls Support):** Parse legacy `.xls` fixtures from `tests/fixtures/` as cleanly as `.xlsx` fixtures.
+- **Sensor 5 (Closing-Balance-Only Extraction):** When a sheet has Opening Balance, Transactions, and Closing Balance columns, ingest only Closing Balance and ignore Opening Balance and Transactions.
+- **Sensor 6 (Opening-Difference Flagging):** If a Trial Balance contains a “Difference in Opening Balances” row, flag or reject it loudly instead of treating it as a normal account.
