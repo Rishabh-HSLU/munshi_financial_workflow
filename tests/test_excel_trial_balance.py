@@ -8,6 +8,7 @@ from src.ingest.excel_trial_balance import read_excel_trial_balance
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "indian_trial_balance.xlsx"
+HARDENING_FIXTURE = Path(__file__).parent / "fixtures" / "tier2_hardening_trial_balance.xlsx"
 
 
 class ExcelTrialBalanceTests(unittest.TestCase):
@@ -49,6 +50,19 @@ class ExcelTrialBalanceTests(unittest.TestCase):
         self.assertEqual(tb.header.entity_name, "Example Manufacturing Pvt Ltd")
         self.assertEqual(tb.header.financial_year_start, date(2025, 4, 1))
         self.assertEqual(tb.header.financial_year_end, date(2026, 3, 31))
+
+    def test_tier2_fixture_rejects_plain_total_footer_and_keeps_all_sensors(self):
+        tb = read_excel_trial_balance(
+            HARDENING_FIXTURE, source_doc_id="hardening-sample",
+            timestamp=datetime(2026, 4, 1, 8, tzinfo=timezone.utc),
+        )
+        self.assertEqual([line.account_name for line in tb.lines],
+                         ["Cash in Hand", "Bank", "Capital", "Drawings"])
+        self.assertEqual(sum((line.current_year_debit for line in tb.lines), Decimal(0)), Decimal("250000"))
+        self.assertEqual(sum((line.current_year_credit for line in tb.lines), Decimal(0)), Decimal("250000"))
+        self.assertTrue(all(type(line.current_year_debit) is Decimal for line in tb.lines))
+        self.assertTrue(all(line.source_doc_id == "hardening-sample" for line in tb.lines))
+        self.assertTrue(all(line.timestamp.tzinfo is not None for line in tb.lines))
 
     @patch("src.ingest.excel_trial_balance._workbook_rows", return_value=[
         ["Entity", None, None, None, None],

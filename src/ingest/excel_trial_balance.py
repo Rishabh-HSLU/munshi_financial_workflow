@@ -19,7 +19,7 @@ from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalan
 _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
        "p": "http://schemas.openxmlformats.org/package/2006/relationships"}
-_FOOTER = re.compile(r"\b(grand\s+total|total\s+debit|total\s+credit|carried\s+forward|brought\s+forward|page\s+\d+)\b", re.I)
+_FOOTER = re.compile(r"(?:^\s*total(?:\s+(?:debit|credit))?\s*$|\bgrand\s+total\b|\bcarried\s+forward\b|\bbrought\s+forward\b|\bpage\s+\d+\b)", re.I)
 
 
 def _column_index(reference: str) -> int:

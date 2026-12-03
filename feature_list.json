@@ -46,5 +46,11 @@
     "name": "Exporters & thin API",
     "description": "Add export/ + api/ support for vertical Schedule III and Indian horizontal T-shape (Liabilities left, Assets right) exports to Excel, CSV, and PDF.",
     "passes": false
+  },
+  {
+    "id": 9,
+    "name": "Tier 2/3 Hardening Pass",
+    "description": "Harden Excel Trial Balance footer handling and validate parent subtotal exclusion, exact Decimal amounts, clutter skipping, and audit metadata with additional fixture samples.",
+    "passes": true
   }
 ]
