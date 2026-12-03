@@ -52,5 +52,11 @@
     "name": "Tier 2/3 Hardening Pass",
     "description": "Harden Excel Trial Balance footer handling and validate parent subtotal exclusion, exact Decimal amounts, clutter skipping, and audit metadata with additional fixture samples.",
     "passes": true
+  },
+  {
+    "id": 10,
+    "name": "Tier 2/3 Real-World Export Hardening",
+    "description": "Support legacy .xls Trial Balances, extract only Closing Balance columns when Opening/Transactions columns exist, and loudly flag or reject any 'Difference in Opening Balances' line.",
+    "passes": true
   }
 ]

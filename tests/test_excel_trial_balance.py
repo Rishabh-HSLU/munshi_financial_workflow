@@ -1,5 +1,4 @@
 import unittest
-from unittest.mock import patch
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -9,6 +8,9 @@ from src.ingest.excel_trial_balance import read_excel_trial_balance
 
 FIXTURE = Path(__file__).parent / "fixtures" / "indian_trial_balance.xlsx"
 HARDENING_FIXTURE = Path(__file__).parent / "fixtures" / "tier2_hardening_trial_balance.xlsx"
+LEGACY_FIXTURE = Path(__file__).parent / "fixtures" / "legacy_trial_balance.xls"
+CLOSING_FIXTURE = Path(__file__).parent / "fixtures" / "closing_balance_trial_balance.xlsx"
+OPENING_DIFFERENCE_FIXTURE = Path(__file__).parent / "fixtures" / "opening_difference_trial_balance.xlsx"
 
 
 class ExcelTrialBalanceTests(unittest.TestCase):
@@ -64,30 +66,30 @@ class ExcelTrialBalanceTests(unittest.TestCase):
         self.assertTrue(all(line.source_doc_id == "hardening-sample" for line in tb.lines))
         self.assertTrue(all(line.timestamp.tzinfo is not None for line in tb.lines))
 
-    @patch("src.ingest.excel_trial_balance._workbook_rows", return_value=[
-        ["Entity", None, None, None, None],
-        ["Particulars", "Opening Balance", "Transactions Debit", "Transactions Credit", "Closing Balance"],
-        ["Cash", "999 Dr", "100 Dr", "50 Cr", "50 Dr"],
-        ["Capital", "999 Cr", "50 Cr", "100 Dr", "50 Cr"],
-    ])
-    def test_closing_balance_only_ignores_opening_and_transactions(self, _rows):
+    def test_legacy_xls_fixture_parses_like_xlsx(self):
+        tb = read_excel_trial_balance(LEGACY_FIXTURE, source_doc_id="legacy-xls")
+        self.assertEqual([line.account_name for line in tb.lines],
+                         ["Cash in Hand", "Bank", "Capital", "Drawings"])
+        self.assertEqual(sum((line.current_year_debit for line in tb.lines), Decimal(0)), Decimal("225000"))
+        self.assertEqual(sum((line.current_year_credit for line in tb.lines), Decimal(0)), Decimal("225000"))
+        self.assertTrue(all(type(line.current_year_debit) is Decimal for line in tb.lines))
+        self.assertTrue(all(line.source_doc_id == "legacy-xls" for line in tb.lines))
+        self.assertTrue(all(line.timestamp.tzinfo is not None for line in tb.lines))
+
+    def test_real_workbook_uses_closing_balance_only(self):
         tb = read_excel_trial_balance(
-            Path("sample.xlsx"), source_doc_id="closing-only",
-            financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
+            CLOSING_FIXTURE, source_doc_id="closing-only",
+            timestamp=datetime(2026, 4, 1, 8, tzinfo=timezone.utc),
         )
         self.assertEqual([(line.current_year_debit, line.current_year_credit) for line in tb.lines],
                          [(Decimal("50"), Decimal("0")), (Decimal("0"), Decimal("50"))])
+        self.assertTrue(all(line.source_doc_id == "closing-only" for line in tb.lines))
+        self.assertTrue(all(line.timestamp.tzinfo is not None for line in tb.lines))
 
-    @patch("src.ingest.excel_trial_balance._workbook_rows", return_value=[
-        ["Particulars", "Debit", "Credit"],
-        ["Cash", "100", "-"],
-        ["Capital", "-", "100"],
-        ["Difference in Opening Balances", "25", "-"],
-    ])
-    def test_opening_difference_is_rejected_loudly(self, _rows):
+    def test_real_workbook_opening_difference_is_rejected_loudly(self):
         with self.assertRaisesRegex(ValueError, "unreconciled Difference in Opening Balances"):
             read_excel_trial_balance(
-                Path("sample.xlsx"), source_doc_id="opening-difference",
+                OPENING_DIFFERENCE_FIXTURE, source_doc_id="opening-difference",
                 financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
             )
 
