@@ -1,0 +1,9 @@
+ledger,head,sub_head,contra,cy,py
+Bank,Cash and cash equivalents,Bank balances,false,167.005,105
+Equipment,"Property, plant and equipment",Equipment,false,40,40
+Accumulated depreciation,"Property, plant and equipment",Equipment,true,-10,-8
+Customer credit,Trade receivables,Customers,false,-2,-1
+Share issue,Share capital,Ordinary shares,false,-100,-100
+Suppliers,Trade payables,Suppliers,false,-15,-6
+Sales,Revenue,Trading,false,-100.005,-60
+Costs,Expenses,Operating,false,20,30

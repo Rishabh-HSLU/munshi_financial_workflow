@@ -1,0 +1,6 @@
+ledger,head,sub_head,contra,cy,py
+Bank,Cash and cash equivalents,Bank balances,false,64,
+Owner capital,Proprietor's capital,Owner,false,-100,
+Owner drawings,Proprietor's drawings,Owner,true,6,
+Sales,Revenue,Trading,false,-10,
+Costs,Expenses,Operating,false,40,

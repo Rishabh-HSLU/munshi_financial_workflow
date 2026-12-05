@@ -6,12 +6,9 @@ from decimal import Decimal, InvalidOperation
 import json
 from typing import Literal
 
-from src.schema import approved_heads
+from src.schema import MAPPING_REVIEW_THRESHOLD, approved_heads
 
 from .gateway import call_ai
-
-
-MAPPING_REVIEW_THRESHOLD = Decimal("0.80")
 
 
 @dataclass(frozen=True, slots=True)

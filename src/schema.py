@@ -1,6 +1,10 @@
 """Canonical Balance Sheet heads shared by mapping and compilation."""
 
+from decimal import Decimal
 from types import MappingProxyType
+
+
+MAPPING_REVIEW_THRESHOLD = Decimal("0.80")
 
 
 _BUSINESS_HEADS = (

@@ -1,0 +1,7 @@
+ledger,head,sub_head,contra,cy,py
+Bank,Cash and cash equivalents,Bank balances,false,122,149
+Alice capital,Partners' capital accounts,Alice,false,-60,-60
+Ben capital,Partners' capital accounts,Ben,false,-40,-40
+Alice drawings,Partners' drawings,Alice,true,8,1
+Sales,Revenue,Trading,false,-65,-60
+Costs,Expenses,Operating,false,35,10

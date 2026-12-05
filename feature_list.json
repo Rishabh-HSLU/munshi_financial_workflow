@@ -44,9 +44,9 @@
   {
     "id": 7,
     "name": "Multi-entity Balance Sheet compiler",
-    "description": "Add an engine/ compiler for Company (Schedule III), Partnership (with P&L Appropriation), and Proprietorship, with optional + Notes off by default.",
+    "description": "Compile canonical CY/PY statements with ledger drilldown for Company (Schedule III Division I), Partnership (with P&L Appropriation), and Proprietorship, with draft quarantine and exact reconciliation.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": 8,
