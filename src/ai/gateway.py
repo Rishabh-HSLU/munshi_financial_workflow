@@ -1,0 +1,171 @@
+"""OpenAI-compatible chat gateway with append-only Decimal usage accounting."""
+
+from dataclasses import asdict, dataclass
+from decimal import Decimal, InvalidOperation
+import json
+import os
+from pathlib import Path
+import urllib.error
+import urllib.request
+from typing import Any
+
+
+ZERO = Decimal("0")
+
+
+@dataclass(frozen=True, slots=True)
+class AIResponse:
+    content: str
+    model_name: str
+    input_tokens: int
+    output_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
+class UsageRecord:
+    user_id: str
+    source_doc_id: str
+    feature: str
+    model_name: str
+    input_tokens: int
+    output_tokens: int
+    raw_usd_cost: Decimal
+    inr_cost: Decimal
+    status: str
+
+    def __post_init__(self) -> None:
+        if isinstance(self.input_tokens, bool) or not isinstance(self.input_tokens, int) or self.input_tokens < 0:
+            raise ValueError("input_tokens must be a non-negative integer")
+        if isinstance(self.output_tokens, bool) or not isinstance(self.output_tokens, int) or self.output_tokens < 0:
+            raise ValueError("output_tokens must be a non-negative integer")
+        for field in ("raw_usd_cost", "inr_cost"):
+            value = getattr(self, field)
+            if isinstance(value, float) or not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+                raise ValueError(f"{field} must be a finite non-negative Decimal")
+        if self.status not in {"success", "failure"}:
+            raise ValueError("status must be success or failure")
+
+
+class AIGatewayError(RuntimeError):
+    """Raised when configuration or a provider request fails."""
+
+
+def _decimal_env(name: str, *, required: bool = False) -> Decimal:
+    raw = os.getenv(name)
+    if raw is None or not raw.strip():
+        if required:
+            raise AIGatewayError(f"{name} is required for live AI calls; set a positive decimal exchange rate")
+        return ZERO
+    try:
+        value = Decimal(raw)
+    except InvalidOperation as exc:
+        raise AIGatewayError(f"{name} must be a strict positive Decimal, got {raw!r}") from exc
+    if not value.is_finite() or value <= 0:
+        raise AIGatewayError(f"{name} must be a strict positive Decimal, got {raw!r}")
+    return value
+
+
+def _cost_rate(value: Decimal, name: str) -> Decimal:
+    if isinstance(value, float) or not isinstance(value, Decimal) or not value.is_finite() or value < 0:
+        raise ValueError(f"{name} must be a finite non-negative Decimal")
+    return value
+
+
+def _append_record(record: UsageRecord) -> None:
+    path = Path(os.getenv("AI_USAGE_LEDGER", "ai_usage.jsonl"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = asdict(record)
+    payload["raw_usd_cost"] = str(record.raw_usd_cost)
+    payload["inr_cost"] = str(record.inr_cost)
+    with path.open("a", encoding="utf-8") as ledger:
+        ledger.write(json.dumps(payload, sort_keys=True) + "\n")
+
+
+def _call_provider(messages: list[dict[str, str]], *, mock: bool) -> AIResponse:
+    if mock:
+        return AIResponse("Mock response", os.getenv("AI_MODEL", "mock-model"), 0, 0)
+    base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
+    api_key = os.getenv("AI_API_KEY", "").strip()
+    model = os.getenv("AI_MODEL", "").strip()
+    if not base_url or not api_key or not model:
+        raise AIGatewayError("Live AI requires AI_BASE_URL, AI_API_KEY, and AI_MODEL")
+    request_body = json.dumps({"model": model, "messages": messages}).encode("utf-8")
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions", data=request_body,
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as response:
+            result: dict[str, Any] = json.loads(response.read().decode("utf-8"))
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        raise AIGatewayError(f"AI provider request failed: {exc}") from exc
+    try:
+        choice = result["choices"][0]["message"]["content"]
+        usage = result["usage"]
+        prompt_tokens, completion_tokens = usage["prompt_tokens"], usage["completion_tokens"]
+        response_model = result.get("model", model)
+        if (isinstance(prompt_tokens, bool) or not isinstance(prompt_tokens, int) or prompt_tokens < 0
+                or isinstance(completion_tokens, bool) or not isinstance(completion_tokens, int) or completion_tokens < 0):
+            raise TypeError("provider token counts must be non-negative integers")
+        if not isinstance(choice, str):
+            raise TypeError("provider message content must be text")
+        return AIResponse(choice, response_model, prompt_tokens, completion_tokens)
+    except (KeyError, IndexError, TypeError) as exc:
+        raise AIGatewayError(f"AI provider returned an invalid chat completion: {exc}") from exc
+
+
+def call_ai(
+    messages: list[dict[str, str]], *, user_id: str | None, source_doc_id: str = "",
+    feature: str, input_usd_per_1k: Decimal = ZERO, output_usd_per_1k: Decimal = ZERO,
+) -> AIResponse:
+    """Call mock or OpenAI-compatible provider and always append one usage row.
+
+    Live token prices are exact Decimal USD per 1,000 tokens. Mock calls cost zero.
+    """
+    mock = os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
+    model = os.getenv("AI_MODEL", "mock-model" if mock else "unknown")
+    response: AIResponse | None = None
+    failure: Exception | None = None
+    input_tokens = output_tokens = 0
+    raw_usd = ZERO
+    try:
+        input_rate = _cost_rate(input_usd_per_1k, "input_usd_per_1k")
+        output_rate = _cost_rate(output_usd_per_1k, "output_usd_per_1k")
+        if not isinstance(user_id, str) or not user_id.strip():
+            raise ValueError("user_id is required; pass an explicit user ID or 'system' for internal backtests")
+        if not isinstance(feature, str) or not feature.strip():
+            raise ValueError("feature must be non-empty")
+        if not isinstance(source_doc_id, str):
+            raise ValueError("source_doc_id must be text")
+        exchange_rate = ZERO if mock else _decimal_env("USD_TO_INR_RATE", required=True)
+        response = _call_provider(messages, mock=mock)
+        model = response.model_name
+        input_tokens, output_tokens = response.input_tokens, response.output_tokens
+        raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
+        inr_cost = raw_usd * exchange_rate
+    except Exception as exc:
+        failure = exc
+        # Read the rate for valid accounting when available; malformed/missing live rates
+        # still produce a deterministic zero-valued failure row before raising.
+        try:
+            exchange_rate = ZERO if mock else _decimal_env("USD_TO_INR_RATE")
+        except AIGatewayError:
+            exchange_rate = ZERO
+        inr_cost = raw_usd * exchange_rate
+    record = UsageRecord(
+        user_id=user_id.strip() if isinstance(user_id, str) and user_id.strip() else "(missing)",
+        source_doc_id=source_doc_id,
+        feature=feature if isinstance(feature, str) else "(invalid)",
+        model_name=model,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        raw_usd_cost=raw_usd,
+        inr_cost=inr_cost,
+        status="failure" if failure else "success",
+    )
+    _append_record(record)
+    if failure:
+        raise failure
+    assert response is not None
+    return response

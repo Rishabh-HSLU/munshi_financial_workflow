@@ -75,5 +75,12 @@
     "mode": "hybrid",
     "passes": false,
     "description": "Add a backtest runner over a high-variance corpus that logs structured failure attribution (layer: ingest/ai/engine/export, nature: deterministic_bug vs probabilistic_miss, and exact reason) to guide fixes."
+  },
+  {
+    "id": 12,
+    "name": "AI Economics & Usage Ledger",
+    "mode": "deterministic",
+    "passes": true,
+    "description": "Add a provider-agnostic OpenAI-compatible AI gateway with an offline mock and exact Decimal usage/cost ledger records for every success and failure."
   }
 ]

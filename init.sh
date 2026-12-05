@@ -9,10 +9,14 @@ if ! command -v pdftotext >/dev/null 2>&1; then
 fi
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/munshi-uv-cache}"
+export AI_PROVIDER=mock
+export USD_TO_INR_RATE=85.00
 
 uv sync
 uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
+uv run python checks/lint_ai_boundary.py
+uv run python checks/lint_ai_usage.py
 uv run python checks/lint_trial_balance_sensors.py
 uv run python checks/lint_artifact_locations.py
 uv run python -m unittest discover -s tests
