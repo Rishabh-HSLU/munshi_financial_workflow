@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from base64 import b64encode
+from collections.abc import Callable
 from datetime import date, datetime, timezone
 from decimal import Decimal
 from io import BytesIO
@@ -24,6 +25,15 @@ from src.ai import call_ai, decode_json_response
 _FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|carried\s+over|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
 _NUM = re.compile(r"\(?\s*(?:₹|INR\s*)?-?[\d,]+(?:\.\d+)?\s*\)?\s*(?:Dr|Cr)?\.?$", re.I)
 _VISION_AMOUNT = re.compile(r"(-?[0-9]+(?:\.[0-9]+)?)(Dr|Cr)?", re.I)
+# Predefined Tally groups, including legacy display variants.
+_TALLY_GROUPS = frozenset({
+    "branch/divisions", "branch / divisions", "capital account", "current assets", "current liabilities",
+    "direct expenses", "direct incomes", "fixed assets", "indirect expenses", "indirect incomes",
+    "investments", "loans (liability)", "misc. expenses (asset)", "purchase accounts", "sales accounts",
+    "suspense a/c", "bank accounts", "bank od a/c", "bank occ a/c", "cash-in-hand", "deposits (asset)",
+    "duties & taxes", "loans & advances (asset)", "provisions", "reserves & surplus", "secured loans",
+    "stock-in-hand", "sundry creditors", "sundry debtors", "unsecured loans",
+})
 
 
 def _extract_pages(path: Path) -> list[str]:
@@ -79,14 +89,18 @@ def read_pdf_trial_balance(
     financial_year_end: date,
     timestamp: datetime | None = None,
     user_id: str | None = None,
+    scanned_tally_layout: str | None = None,
+    on_text_extracted: Callable[[list[str]], None] | None = None,
 ) -> TrialBalance:
     """Read a PDF deterministically first, using the AI gateway only as a fallback."""
     path = Path(path)
     pages = _extract_pages(path)
+    if on_text_extracted and any(page.strip() for page in pages):
+        on_text_extracted(pages)
     extracted_text = "\n".join(pages)
     if len(extracted_text.strip()) < 20:
         return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
-                                 financial_year_end, timestamp, user_id, len(pages))
+                                 financial_year_end, timestamp, user_id, len(pages), scanned_tally_layout)
     if not pages:
         raise ValueError("PDF has no pages")
     signed = _signed_closing_rows(pages)
@@ -169,7 +183,7 @@ def read_pdf_trial_balance(
             rows.append((name, debit, credit, indent))
     if not rows:
         return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
-                                 financial_year_end, timestamp, user_id, len(pages))
+                                 financial_year_end, timestamp, user_id, len(pages), scanned_tally_layout)
     # PDFs often use indentation to distinguish group names; remove such groups when a deeper
     # indented account follows before the next peer.
     # Parent groups without numeric amounts were already treated as wrapped names; common group
@@ -241,7 +255,73 @@ class _VisionDiscrepancy(ValueError):
         super().__init__(f"AI PDF closing balances do not reconcile: {json.dumps(totals)}")
 
 
-def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id, page_count):
+def _tally_closing_rows(rows: list, layout: str) -> list[dict]:
+    """Project scanned Tally rows onto the common debit and credit fields."""
+    if layout not in ("signed_closing", "closing_pair"):
+        raise ValueError(f"Unknown scanned Tally layout {layout!r}")
+    data = []
+    fields = {"closing"} if layout == "signed_closing" else {"debit", "credit"}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError(f"Invalid {layout} Tally row")
+        name = row.get("account_name")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("Tally row requires a ledger name")
+        reject_opening_difference(name)
+        if _FOOTER.search(name) or name.strip().casefold() == "total":
+            continue
+        if row.keys() - {"depth"} != {"account_name"} | fields:
+            raise ValueError(f"Invalid {layout} Tally row")
+        data.append(row)
+
+    closing_rows = []
+    for row in data:
+        if layout == "closing_pair":
+            debit, credit = row["debit"], row["credit"]
+        else:
+            cell = row["closing"]
+            if cell is None or (isinstance(cell, str) and cell.strip() in {"", "-", "—", "–"}):
+                continue
+            side = re.search(r"(Dr|Cr)\s*$", cell, re.I) if isinstance(cell, str) else None
+            if not side:
+                raise ValueError(f"Signed Tally closing cell requires Dr or Cr for {row['account_name']!r}")
+            debit, credit = (cell, "0") if side[1].lower() == "dr" else ("0", cell)
+        closing_rows.append({"account_name": row["account_name"], "debit": debit, "credit": credit})
+    return closing_rows
+
+
+def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine]) -> list[LedgerAccountLine]:
+    balances = [(line.current_year_debit, line.current_year_credit) for line in lines]
+    subtree_end = list(range(1, len(lines) + 1))
+    # Work bottom-up so a proven child subtotal counts once, even when it has its own children.
+    for index in range(len(lines) - 1, -1, -1):
+        debit, credit = balances[index]
+        if debit > 0 and not credit:
+            side, remaining = 0, debit
+        elif credit > 0 and not debit:
+            side, remaining = 1, credit
+        else:
+            continue
+
+        group = " ".join(lines[index].account_name.casefold().split()) in _TALLY_GROUPS
+        child = index + 1
+        child_count = 0
+        while child < len(lines):
+            amount = balances[child][side]
+            if amount <= 0 or balances[child][1 - side] or amount > remaining:
+                break
+            remaining -= amount
+            child_count += 1
+            child = subtree_end[child]
+            if not remaining:
+                if group or child_count >= 2:
+                    subtree_end[index] = child
+                break
+
+    return [line for index, line in enumerate(lines) if subtree_end[index] == index + 1]
+
+
+def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id, page_count, tally_layout):
     """Request structured rows through the sole AI gateway, validating before it logs success."""
     audit_time = timestamp or datetime.now(timezone.utc)
     result: list[TrialBalance] = []
@@ -254,20 +334,24 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             raise ValueError(f"AI PDF extraction returned invalid JSON: {exc}") from exc
         if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
             raise ValueError("AI PDF extraction must contain a rows array")
+        rows = _tally_closing_rows(payload["rows"], tally_layout) if tally_layout else payload["rows"]
         lines = []
-        for item in payload["rows"]:
+        for item in rows:
             if not isinstance(item, dict) or set(item) != {"account_name", "debit", "credit"}:
                 raise ValueError("each AI row must contain exactly account_name, debit, and credit")
             if not isinstance(item["account_name"], str):
                 raise TypeError("AI account_name must be text")
             reject_opening_difference(item["account_name"])
-        for item in payload["rows"]:
+        for item in rows:
             if _FOOTER.search(item["account_name"]) or item["account_name"].strip().casefold() == "total":
                 continue
             debit = _vision_amount(item["debit"], "dr")
             credit = _vision_amount(item["credit"], "cr")
             lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
-        printed = _vision_grand_total(payload.get("grand_total"))
+        if tally_layout:
+            lines = _deduplicate_tally_subtotals(lines)
+        # A single signed closing column cannot contain a debit/credit footer pair.
+        printed = None if tally_layout == "signed_closing" else _vision_grand_total(payload.get("grand_total"))
         if printed is None and feedback is not None:
             printed = feedback["grand_total"]
 
@@ -317,6 +401,21 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
         'Return JSON {"rows":[{"account_name":string,"debit":decimal-string,"credit":decimal-string}],'
         '"grand_total":{"debit":decimal-string,"credit":decimal-string} or null}.'
     )
+    if tally_layout:
+        cells = (
+            'one "closing" field copied from the rightmost Closing Balance cell including its Dr/Cr '
+            'suffix, or null for an empty cell. Ignore opening balances and transactions. Set grand_total to null'
+            if tally_layout == "signed_closing" else
+            '"debit" and "credit" fields from the two Closing Balance columns as decimal strings or null. '
+            'Copy the printed closing Grand Total into grand_total as a separate {"debit":string,"credit":string} pair'
+        )
+        prompt = (
+            'Transcribe this scanned Tally table into {"rows":[...],"grand_total":...}. Include all visible '
+            'ledger and group rows in printed order, including opening differences. Exclude headers, carry rows '
+            'and footers. Preserve the printed row labels. For each row return "account_name" and ' + cells + '. '
+            'Check the digits and Dr/Cr side against the closing column on the same printed row, including '
+            'for group subtotals. Never compute balances or totals.'
+        )
     images = _render_page_images(path, page_count)
     for attempt in range(2):
         try:

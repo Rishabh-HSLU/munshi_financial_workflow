@@ -6,6 +6,7 @@
   "inputs": [
     {
       "pdf": "trial_balance.pdf",
+      "scanned_tally_layout": "closing_pair",
       "source_pages": [
         6
       ],

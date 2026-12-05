@@ -4,3 +4,4 @@ __pycache__/
 .env
 
 /reports/
+/tests/fixtures/backtest_drafts/

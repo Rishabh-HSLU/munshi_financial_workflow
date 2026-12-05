@@ -64,6 +64,7 @@ class CallPolicy(Protocol):
     mock: bool
     max_output_tokens: int
 
+    def observe_response(self, feature: str, content: str) -> None: ...
     def mock_response(self, feature: str) -> str: ...
     def before_request(self, model: str, input_rate: Decimal, output_rate: Decimal,
                        exchange_rate: Decimal) -> None: ...
@@ -238,6 +239,8 @@ def call_ai(
         inr_cost = raw_usd * exchange_rate
         usage_known = True
         response = _completion(result, model, input_tokens, output_tokens)
+        if policy:
+            policy.observe_response(feature, response.content)
         if validate_response is not None:
             validate_response(response.content)
     except Exception as exc:

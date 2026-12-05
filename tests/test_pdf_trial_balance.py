@@ -16,22 +16,75 @@ CORPUS = FIXTURE.parent / "backtest"
 
 
 class PdfTrialBalanceTests(unittest.TestCase):
-    def read(self):
+    def read(self, **kwargs):
         return read_pdf_trial_balance(
             FIXTURE, source_doc_id="test", user_id="system",
-            financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
+            financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31), **kwargs,
         )
 
-    def vision(self, rows, *, response_template="{}", **metadata):
+    def vision(self, rows, *, response_template="{}", layout=None, **metadata):
         with patch("src.ingest.pdf_trial_balance._extract_pages", return_value=[""]), \
              patch("src.ingest.pdf_trial_balance._render_page_images", return_value=[]), \
              patch("src.ingest.pdf_trial_balance.call_ai") as gateway:
             gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](
                 response_template.format(json.dumps({"rows": rows, **metadata}))
             )
-            trial = self.read()
+            trial = self.read(scanned_tally_layout=layout)
         self.assertEqual(gateway.call_args.kwargs["response_format"], {"type": "json_object"})
         return trial, gateway.call_args.args[0][0]["content"][0]["text"]
+
+    def test_tally_deduplicates_nested_subtotals_with_flat_depths(self):
+        rows = [
+            ("Operating Assets", "1,100.30 Dr"), ("Bank Accounts", "1,000.10 Dr"),
+            ("Main Bank", "1,000.10 Dr"), ("Sundry Debtors", "100.20 Dr"),
+            ("Capital Account", "1,100.30 Cr"), ("Share Capital", "1,100.30 Cr"),
+            ("Settled creditor", None),
+        ]
+        structured = [dict(account_name=name, depth=0, closing=cell) for name, cell in rows]
+        trial, _ = self.vision(structured, layout="signed_closing",
+                               grand_total={"debit": "230", "credit": "230"})
+        self.assertEqual([(line.account_name, line.current_year_debit, line.current_year_credit)
+                          for line in trial.lines], [
+            ("Main Bank", Decimal("1000.10"), Decimal(0)), ("Sundry Debtors", Decimal("100.20"), Decimal(0)),
+            ("Share Capital", Decimal(0), Decimal("1100.30")),
+        ])
+
+    def test_tally_strips_summary_rows_and_validates_separate_printed_total(self):
+        pair = [{"account_name": "Brought Forward"},
+                {"account_name": "Sales Accounts", "debit": None, "credit": "250"},
+                {"account_name": "Product sales", "debit": None, "credit": "250"},
+                {"account_name": "Carried Over", "debit": "illegible", "credit": "250"},
+                {"account_name": "Bank Accounts", "debit": "250", "credit": None},
+                {"account_name": "Grand Total", "debit": "250", "credit": "250"}]
+        trial, _ = self.vision(pair, layout="closing_pair", grand_total={"debit": "250", "credit": "250"})
+        self.assertEqual([line.account_name for line in trial.lines], ["Product sales", "Bank Accounts"])
+        with self.assertRaisesRegex(ValueError, "do not reconcile"):
+            self.vision(pair, layout="closing_pair", grand_total={"debit": "500", "credit": "500"})
+
+    def test_tally_keeps_equal_ordinary_ledgers_despite_guessed_depth(self):
+        rows = [dict(account_name="Rent Expense", depth=0, closing="50,000 Dr"),
+                dict(account_name="Salary Expense", depth=1, closing="50,000 Dr"),
+                dict(account_name="Capital", depth=0, closing="1,00,000 Cr")]
+        trial, _ = self.vision(rows, layout="signed_closing")
+        self.assertEqual([(line.account_name, line.current_year_debit) for line in trial.lines[:2]],
+                         [("Rent Expense", Decimal(50000)), ("Salary Expense", Decimal(50000))])
+
+    def test_tally_keeps_known_groups_without_consecutive_exact_same_side_matches(self):
+        rows = [dict(account_name="Fixed Assets", depth=0, closing="50.01 Dr"),
+                dict(account_name="Equipment", depth=1, closing="50.00 Dr"),
+                dict(account_name="Current Liabilities", depth=0, closing="50.00 Cr"),
+                dict(account_name="Rental deposit", depth=1, closing="49.99 Dr"),
+                dict(account_name="Rent payable", depth=1, closing="50.00 Cr"),
+                dict(account_name="Capital", depth=0, closing="50.00 Cr")]
+        trial, _ = self.vision(rows, layout="signed_closing")
+        self.assertEqual([line.account_name for line in trial.lines], [row["account_name"] for row in rows])
+
+    def test_tally_rejects_unsigned_transactions_and_opening_difference_parent(self):
+        with self.assertRaisesRegex(ValueError, "requires Dr or Cr"):
+            self.vision([dict(account_name="Capital", depth=0, closing="500")], layout="signed_closing")
+        with self.assertRaises(OpeningDifferenceError):
+            self.vision([dict(account_name="Difference in Opening Balances", depth=0, closing=None),
+                         dict(account_name="Cash", depth=1, closing="42 Dr")], layout="signed_closing")
 
     def test_vision_accepts_markdown_fenced_json(self):
         rows = [

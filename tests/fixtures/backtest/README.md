@@ -14,6 +14,12 @@ uv run python -m checks.backtest --mode live --max-inr-budget 50
 
 The cap defaults to INR 50 per invocation. The gateway reserves worst-case input and output cost before transmission, then settles against F12 usage. Unknown usage keeps the reservation and stops subsequent live requests. The full input context reservation may block a request even when its eventual charge would have fit. Live mode writes `reports/backtest_latest.json` and defaults to `reports/backtest_usage.jsonl`. Mock mode writes `reports/backtest_mock.json` and defaults to `reports/backtest_mock_usage.jsonl`. F12 honors `AI_USAGE_LEDGER` in either mode. An exit code of 1 means at least one deterministic bug was found.
 
+A case with unresolved F6 mappings earns `pass_draft_review` when F7 quarantines the ledgers and F8 produces all three watermarked exports. The report links the generated files under `tests/fixtures/backtest_drafts/` and lists the pending names by period. F11 checks the leaf reference for both final and draft statements. The final assets reference applies only to completed classifications.
+
+Live cases and failed or review-bound mock cases link to a run-specific JSON trace under `reports/debug/<case_id>/`. Each period records the available F3 and F6 completions in attempt order, including rejected responses, plus extracted ledgers, mapping overrides and review decisions when those stages complete.
+
+For scanned Tally trees, the manifest records the observed column layout. Picard and Solar91 have a single signed closing column and a transaction footer. SVT has separate closing debit and credit columns and a closing footer. Vision transcribes rows in document order. F3 strips footer rows, removes expanded subtotals using exact same-side closing sums, and validates the surviving balances. A single matching child is sufficient for a predefined Tally group. Other subtotals require at least two consecutive children.
+
 Each of the eight active case directories has a `manifest.json` with publisher URL, original hash, input page locations, and expected outcome. Page numbers are one-based. The original PDFs are in `raw/`. Mock OCR rows and mappings are source-derived fixtures for testing the handoff through validation and compilation. The Salafi mock provides the offending ledger label to exercise the opening-difference guard. Reference mappings are for regression testing and have no CA sign-off.
 
 | Case | Original trial balance pages | Expected check |

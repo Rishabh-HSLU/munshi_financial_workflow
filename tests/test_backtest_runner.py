@@ -91,6 +91,65 @@ class BacktestRunnerTests(unittest.TestCase):
             self.assertEqual({row["user_id"] for row in records}, {"system"})
             self.assertEqual({row["inr_cost"] for row in records}, {"0"})
 
+    def test_ca_review_continues_through_verified_draft_exports(self):
+        case = "napc_radiance_llp"
+        original = CaseCalls.mock_response
+
+        def response(calls, feature):
+            if feature == "F6":
+                calls.mock_mapping["NAPC Limited"]["confidence"] = "0.79"
+                calls.mock_mapping["Radiance Realty Developers India Limited"]["head"] = None
+                # A pending asset makes the final expected-assets checkpoint inapplicable.
+                calls.mock_mapping["Axis Bank A/c 917020060044023"]["confidence"] = "0.42"
+            return original(calls, feature)
+
+        with TemporaryDirectory() as tmp, redirect_stdout(StringIO()):
+            root = Path(tmp)
+            report = root / "reports" / "backtest.json"
+            with patch.object(CaseCalls, "mock_response", response), \
+                 patch("checks.backtest.DRAFT_ROOT", root / "fixtures"), \
+                 patch.dict(os.environ, {"AI_USAGE_LEDGER": str(root / "usage.jsonl")}):
+                self.assertEqual(run_corpus(CORPUS, report, mode="mock", max_inr_budget=Decimal(0),
+                                            case_ids=(case,)), 0)
+                row, = json.loads(report.read_text())["cases"]
+                self.assertEqual((row["status"], row["layer"], row["nature"]), ("pass_draft_review", "export", None))
+                draft, = row["draft_periods"]
+                self.assertFalse(draft["is_final_ready"])
+                self.assertEqual(set(draft["exports"]), {"csv", "xlsx", "pdf"})
+                self.assertTrue(all(Path(path).stat().st_size for path in draft["exports"].values()))
+                csv_text = Path(draft["exports"]["csv"]).read_text()
+                for name in draft["pending_ca_review"]:
+                    self.assertTrue(any(line.startswith("Pending CA Review,") and name in line
+                                        for line in csv_text.splitlines()))
+                debug = Path(row["debug_artifact"])
+                self.assertEqual(debug.parent, report.parent / "debug" / case)
+                trace, = json.loads(debug.read_text())["periods"].values()
+                self.assertEqual(trace["F3"][0]["rows"], trace["extracted_ledgers"])
+                self.assertEqual(trace["F6"][0]["NAPC Limited"]["confidence"], "0.79")
+                self.assertEqual(trace["pending_review"], draft["pending_ca_review"])
+                with patch("checks.backtest.render_csv", return_value=b"unmarked draft"):
+                    self.assertEqual(run_corpus(CORPUS, report, mode="mock", max_inr_budget=Decimal(0),
+                                                case_ids=(case,)), 1)
+                failed, = json.loads(report.read_text())["cases"]
+                self.assertEqual((failed["layer"], failed["nature"]), ("export", "deterministic_bug"))
+                self.assertIn("watermark", failed["reason"])
+
+    def test_failed_scan_saves_both_raw_attempts_before_validation(self):
+        case = "picard_angst_pvt_ltd"
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            replies = [
+                json.dumps({"rows": [{"account_name": "Cash", "depth": 0, "closing": f"{amount} Dr"}],
+                            "grand_total": None}) for amount in (12, 21)
+            ]
+            with patch.object(CaseCalls, "mock_response", side_effect=replies), \
+                 patch.dict(os.environ, {"AI_USAGE_LEDGER": str(root / "usage.jsonl")}):
+                row = run_case(CORPUS / case, mode="mock", budget=Budget(Decimal(0)), debug_root=root / "debug")
+            self.assertEqual((row.status, row.layer), ("fail", "ingest"))
+            trace, = json.loads(Path(row.debug_artifact).read_text())["periods"].values()
+            self.assertEqual(trace["F3"], [json.loads(reply) for reply in replies])
+            self.assertEqual(trace["F6"], [])
+
     def test_attribution_detects_export_regression_and_continues(self):
         with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
             report = Path(directory) / "backtest_latest.json"

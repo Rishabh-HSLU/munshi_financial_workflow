@@ -1,21 +1,26 @@
 """F11 corpus runner. Run with python -m checks.backtest."""
 
 import argparse
-from dataclasses import asdict, dataclass
+import csv
+from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
+import subprocess
+from tempfile import NamedTemporaryFile, mkdtemp
 
-from src.ai import AIGatewayError, suggest_head_mappings
+from openpyxl import load_workbook
+
+from src.ai import AIGatewayError, decode_json_response, suggest_head_mappings
 from src.ai.gateway import use_call_policy
 from src.engine.adjustments import apply_adjustments
 from src.engine.balance_sheet import LedgerMapping, PartnerTerms, compile_balance_sheet
 from src.engine.suspense_validator import OpeningDifferenceError, validate_trial_balance
-from src.export.presentation import prepare_statement
+from src.export.presentation import DRAFT_STAMP, Presentation, prepare_statement
 from src.export.renderers import render_csv, render_pdf, render_xlsx
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 from src.schema import BALANCE_SHEET_HEADS
@@ -23,6 +28,7 @@ from src.schema import BALANCE_SHEET_HEADS
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests/fixtures/backtest"
 REPORT = ROOT / "reports/backtest_latest.json"
+DRAFT_ROOT = CORPUS.parent / "backtest_drafts"
 ZERO = Decimal(0)
 # Bound multimodal input by the supported model's full context, independently
 # of page count, image dimensions, or provider tokenization.
@@ -77,13 +83,33 @@ class CaseCalls:
         self.period = {}
         self.mock_mapping = {}
         self.calls = 0
+        self.periods = {}
+        self.trace = {}
+
+    def observe_response(self, feature: str, content: str) -> None:
+        try:
+            response = decode_json_response(content)
+        except ValueError:
+            response = content
+        self.trace.setdefault(feature, []).append(response)
+        self.trace.setdefault("raw_completions", {}).setdefault(feature, []).append(content)
 
     def mock_response(self, feature: str) -> str:
         self.calls += 1
         if feature == "F3":
             if "mock_rows" not in self.period:
                 raise FixtureError("No verified mock transcription for the scanned or unreadable Trial Balance")
-            return json.dumps({"rows": self.period["mock_rows"], "grand_total": None})
+            rows = self.period["mock_rows"]
+            layout = self.period.get("scanned_tally_layout")
+            if layout == "signed_closing":
+                rows = [
+                    {"account_name": row["account_name"], "depth": 0,
+                     "closing": row["debit"] + " Dr" if Decimal(row["debit"]) else row["credit"] + " Cr"}
+                    for row in rows
+                ]
+            elif layout == "closing_pair":
+                rows = [dict(row, depth=0) for row in rows]
+            return json.dumps({"rows": rows, "grand_total": None})
         return json.dumps(self.mock_mapping)
 
     def before_request(self, model: str, input_rate: Decimal, output_rate: Decimal,
@@ -106,6 +132,8 @@ class CaseResult:
     nature: str | None
     reason: str
     cost_inr: str
+    draft_periods: tuple[dict, ...] = ()
+    debug_artifact: str | None = None
 
 
 def _load_case(directory: Path) -> dict:
@@ -128,6 +156,8 @@ def _load_case(directory: Path) -> dict:
             raise FixtureError(f"Input PDF is outside the case: {pdf.name}")
         if pdf.suffix != ".pdf" or not pdf.is_file():
             raise FixtureError(f"Missing Trial Balance PDF: {pdf.name}")
+        if period.get("scanned_tally_layout") not in (None, "signed_closing", "closing_pair"):
+            raise FixtureError(f"Unsupported scanned Tally layout for {pdf.name}")
         period["pdf"] = pdf
         period["fy_start"] = date.fromisoformat(period["fy_start"])
         period["fy_end"] = date.fromisoformat(period["fy_end"])
@@ -144,8 +174,59 @@ def _amount(value: str) -> Decimal:
     return amount
 
 
-def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
+def _path_label(path: Path) -> str:
+    return str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
+
+
+def _save_draft(view: Presentation, case_id: str, period_end: date, pending: list[str]) -> dict[str, str]:
+    outputs = {"csv": render_csv(view), "xlsx": render_xlsx(view), "pdf": render_pdf(view)}
+    csv_rows = list(csv.reader(StringIO(outputs["csv"].decode("utf-8"))))
+    quarantined = {row[2].strip() for row in csv_rows if len(row) > 2 and row[0] == "Pending CA Review"}
+    if (not csv_rows or not all(row and row[-1] == DRAFT_STAMP for row in csv_rows)
+            or not set(pending).issubset(quarantined)):
+        raise ValueError("CSV draft watermark or quarantine missing")
+    workbook = load_workbook(BytesIO(outputs["xlsx"]), read_only=True)
+    try:
+        if ("Pending CA Review" not in workbook.sheetnames
+                or not all(sheet["A1"].value == DRAFT_STAMP for sheet in workbook)):
+            raise ValueError("Excel draft watermark or quarantine missing")
+    finally:
+        workbook.close()
+    pdf_text = subprocess.run(["pdftotext", "-", "-"], input=outputs["pdf"],
+                              check=True, capture_output=True).stdout.decode("utf-8")
+    pages = pdf_text.removesuffix("\f").split("\f")
+    if not all(DRAFT_STAMP in page for page in pages) or "Pending CA Review" not in pdf_text:
+        raise ValueError("PDF draft watermark or quarantine missing")
+
+    parent = DRAFT_ROOT / case_id
+    parent.mkdir(parents=True, exist_ok=True)
+    directory = Path(mkdtemp(prefix=f"{period_end}-", dir=parent))
+    paths = {}
+    for extension, content in outputs.items():
+        path = directory / f"statement.{extension}"
+        path.write_bytes(content)
+        paths[extension] = _path_label(path)
+    return paths
+
+
+def run_case(directory: Path, *, mode: str, budget: Budget, debug_root: Path | None = None) -> CaseResult:
     calls = CaseCalls(mode, budget)
+    drafts = []
+    row = _grade_case(directory, calls, drafts)
+    if mode == "live" or row.status == "fail" or drafts:
+        parent = (debug_root or REPORT.parent / "debug") / directory.name
+        parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, prefix=f"{mode}-",
+                                suffix=".json", delete=False) as output:
+            json.dump({"case_id": directory.name, "mode": mode, "status": row.status,
+                       "reason": row.reason, "periods": calls.periods}, output, ensure_ascii=False, indent=2)
+            output.write("\n")
+        row = replace(row, debug_artifact=_path_label(Path(output.name)))
+    return replace(row, draft_periods=tuple(drafts))
+
+
+def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseResult:
+    budget = calls.budget
     start = budget.spent
     layer = "ingest"
     stage_calls = 0
@@ -176,6 +257,8 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
                 calls.period = period
                 period_end = period["fy_end"]
                 source_id = f"{directory.name}:{period_end}"
+                trace = {"F3": [], "F6": []}
+                calls.trace = calls.periods[source_id] = trace
                 layer, stage_calls = "ingest", calls.calls
                 if outcome == "fixture_contract_error":
                     raise FixtureError(period.get("incomplete_reason") or "Fixture is marked incomplete")
@@ -183,7 +266,8 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
                     trial = read_pdf_trial_balance(
                         period["pdf"], source_doc_id=source_id, user_id="system",
                         entity_name=directory.name, financial_year_start=period["fy_start"],
-                        financial_year_end=period_end,
+                        financial_year_end=period_end, scanned_tally_layout=period.get("scanned_tally_layout"),
+                        on_text_extracted=lambda pages: trace.update(text_pages=pages),
                     )
                 except OpeningDifferenceError as exc:
                     if outcome == "reject_opening_difference" and manifest["expected_reason"].casefold() in str(exc).casefold():
@@ -191,6 +275,10 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
                         continue
                     raise
 
+                trace["extracted_ledgers"] = [
+                    {"account_name": line.account_name, "debit": str(line.current_year_debit),
+                     "credit": str(line.current_year_credit)} for line in trial.lines
+                ]
                 layer = "validate"
                 validation = validate_trial_balance(trial)
                 if outcome == "reject_opening_difference":
@@ -218,6 +306,7 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
                         name: {"head": head, "confidence": "1", "rationale": "Mapping from the case reference."}
                         for name, head in heads.items()
                     }
+                trace["overrides"] = period.get("overrides", {})
                 suggestions = suggest_head_mappings(
                     context, entity_type=manifest["entity_type"], user_id="system", source_doc_id=source_id,
                 )
@@ -225,16 +314,25 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
                     suggestion.ledger_name for suggestion in suggestions
                     if suggestion.requires_review or suggestion.head == "Partners' drawings"
                 ]
-                if pending:
-                    failures.append(result("fail", f"Mapping requires CA review: {', '.join(pending)}",
-                                           "probabilistic_miss"))
-                    continue
-
+                trace["pending_review"] = pending
                 layer = "compile"
+                # A drawings suggestion has no partner sub-head. Leave it unmapped for CA allocation.
                 statement = compile_balance_sheet(
                     adjusted, entity_type=manifest["entity_type"], mappings=overrides,
-                    suggestions=suggestions, partners=partners,
+                    suggestions=[s for s in suggestions if s.head != "Partners' drawings"], partners=partners,
+                    mode="draft" if pending else "final",
                 )
+                if pending:
+                    bucket = statement.pending_ca_review
+                    if statement.is_final_ready or bucket is None or bucket.name != "Pending CA Review":
+                        raise ValueError("F7 draft requires a non-final statement with a Pending CA Review bucket")
+                    layer = "export"
+                    view = prepare_statement(statement, allow_draft=True)
+                    paths = _save_draft(view, directory.name, period_end, pending)
+                    drafts.append({"fy_end": str(period_end), "is_final_ready": statement.is_final_ready,
+                                   "pending_ca_review": pending, "exports": paths})
+                    continue
+
                 assets = period.get("expected_assets")
                 if assets is not None and statement.total_assets.cy != assets:
                     reason = f"Compiled assets {statement.total_assets.cy} differ from reference {assets}"
@@ -264,6 +362,8 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
         primary = next((failure for failure in failures if failure.nature == "deterministic_bug"), failures[0])
         return CaseResult(directory.name, "fail", primary.layer, primary.nature,
                           " | ".join(failure.reason for failure in failures), str(budget.spent - start))
+    if drafts:
+        return result("pass_draft_review", "Verified watermarked CSV, Excel and PDF with Pending CA Review")
     reason = {
         "validate": "Trial Balance validated",
         "export": "Compiled and rendered CSV, Excel and PDF",
@@ -297,7 +397,8 @@ def run_corpus(
         if unknown:
             raise FixtureError(f"Unknown backtest case ID(s): {', '.join(sorted(unknown))}")
         directories = {available[case_id] for case_id in case_ids}
-    results = [run_case(directory, mode=mode, budget=budget) for directory in sorted(directories, key=_case_order)]
+    results = [run_case(directory, mode=mode, budget=budget, debug_root=report.parent / "debug")
+               for directory in sorted(directories, key=_case_order)]
     payload = {
         "mode": mode,
         "max_inr_budget": str(budget.limit),
@@ -315,7 +416,7 @@ def run_corpus(
     print(f"{'CASE':31} {'STATUS':6} {'LAYER':11} {'INR':>10}  ATTRIBUTION")
     for result in results:
         print(f"{result.case_id:31} {result.status:6} {result.layer:11} {result.cost_inr:>10}  {result.nature or '-'}")
-    print(f"{sum(row.status == 'pass' for row in results)}/{len(results)} passed. Total INR {budget.spent:f}.")
+    print(f"{sum(row.status in ('pass', 'pass_draft_review') for row in results)}/{len(results)} passed. Total INR {budget.spent:f}.")
     if budget.stopped:
         print(budget.stopped)
     return int(any(row.nature == "deterministic_bug" for row in results))
