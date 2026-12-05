@@ -1,6 +1,7 @@
 import unittest
 from PIL import Image
-from base64 import b64decode
+from base64 import b64decode, b64encode
+from io import BytesIO
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
@@ -9,7 +10,7 @@ from struct import unpack
 from unittest.mock import patch
 
 from src.engine.suspense_validator import OpeningDifferenceError
-from src.ingest.pdf_trial_balance import _closing_column_guide, _extract_pages, _render_page_images, read_pdf_trial_balance
+from src.ingest.pdf_trial_balance import _ocr_table_reference, _closing_column_guide, _extract_pages, _render_page_images, read_pdf_trial_balance
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "multipage_trial_balance.pdf"
@@ -82,6 +83,22 @@ class PdfTrialBalanceTests(unittest.TestCase):
         self.assertEqual(len(images), 1)
         png = b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
         self.assertEqual(unpack(">II", png[16:24]), guide.size)
+
+    def test_retry_reference_keeps_empty_cells_and_distinct_money_columns(self):
+        with BytesIO() as png:
+            Image.new("L", (150, 50)).save(png, format="PNG")
+            url = "data:image/png;base64," + b64encode(png.getvalue()).decode()
+        with patch("src.ingest.pdf_trial_balance.shutil.which", return_value="ocr"), \
+             patch("src.ingest.pdf_trial_balance.subprocess.run") as ocr:
+            ocr.return_value.stdout = (
+                b"block_num\tpar_num\tline_num\tleft\ttext\n"
+                b"1\t1\t1\t1\tCash\n1\t1\t1\t30\t42\n1\t1\t2\t1\tClosed\n"
+                b"1\t2\t1\t1\tCapital\n1\t2\t1\t60\t42\n"
+            )
+            lines = _ocr_table_reference([{"image_url": {"url": url}}]).splitlines()
+        self.assertEqual(lines[0].index("42"), 30)
+        self.assertEqual(lines[1].strip(), "Closed")
+        self.assertEqual(lines[2].index("42"), 60)
 
     def test_tally_strips_summary_rows_and_validates_separate_printed_total(self):
         pair = [{"account_name": "Brought Forward"},

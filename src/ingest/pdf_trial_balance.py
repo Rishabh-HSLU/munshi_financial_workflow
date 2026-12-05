@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from collections.abc import Callable
 import csv
 from datetime import date, datetime, timezone
@@ -277,6 +277,34 @@ def _render_page_images(path: Path, page_count: int, *, signed_guide: bool = Fal
         return images
 
 
+def _ocr_table_reference(images: list[dict]) -> str:
+    """Render local OCR word coordinates on a fixed-width grid for a second visual reading."""
+    executable = shutil.which("tesseract")
+    if not executable:
+        return ""
+    pages = []
+    for image in images:
+        png = b64decode(image["image_url"]["url"].split(",", 1)[1])
+        with Image.open(BytesIO(png)) as page:
+            pixels_per_space = max(1, page.width / 150)
+        try:
+            result = subprocess.run([executable, "stdin", "stdout", "--psm", "6", "tsv"],
+                                    input=png, capture_output=True, check=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        lines = {}
+        for word in csv.DictReader(StringIO(result.stdout.decode()), delimiter="\t", quoting=csv.QUOTE_NONE):
+            token = word.get("text", "").strip()
+            if not token:
+                continue
+            key = (word["block_num"], word["par_num"], word["line_num"])
+            line = lines.get(key, "")
+            column = round(int(word["left"]) / pixels_per_space)
+            lines[key] = line.ljust(max(column, len(line) + bool(line))) + token
+        pages.append("\n".join(lines.values()))
+    return "\n\n".join(pages).strip("\n")
+
+
 def _vision_amount(value: object, side: str, *, allow_blank: bool = True) -> Decimal:
     if value is None and allow_blank:
         return Decimal(0)
@@ -509,6 +537,19 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             if attempt == 1:
                 raise
             feedback = exc.feedback
+            reference = _ocr_table_reference(images) if tally_layout else ""
+            if reference:
+                # An independent reading is more helpful here than repeating misaligned rows.
+                totals = {key: value for key, value in feedback.items() if key != "rows"}
+                prompt += (
+                    "\nThe first reading failed reconciliation: " + json.dumps(totals)
+                    + "\nRead the page again. Use the following fixed-width OCR as a row index. "
+                    "Use word positions and indentation to locate the printed children, blank cells "
+                    "and debit/credit columns. Verify each digit against the image. OCR may misread "
+                    "digits and punctuation. Never invent a balancing entry. Return only the requested "
+                    "JSON schema, without the discrepancy fields.\n" + reference
+                )
+                continue
             prompt += (
                 "\nRe-inspect the scan using the exact discrepancies and prior extraction below. "
                 "Locate the misread digit, wrong column or side, missed row, or duplicated subtotal. "
