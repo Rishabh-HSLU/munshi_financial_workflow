@@ -22,11 +22,11 @@ class PdfTrialBalanceTests(unittest.TestCase):
             financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
         )
 
-    def vision(self, rows):
+    def vision(self, rows, **metadata):
         with patch("src.ingest.pdf_trial_balance._extract_pages", return_value=[""]), \
              patch("src.ingest.pdf_trial_balance._render_page_images", return_value=[]), \
              patch("src.ingest.pdf_trial_balance.call_ai") as gateway:
-            gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](json.dumps({"rows": rows, "grand_total": None}))
+            gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](json.dumps({"rows": rows, **metadata}))
             trial = self.read()
         return trial, gateway.call_args.args[0][0]["content"][0]["text"]
 
@@ -48,6 +48,29 @@ class PdfTrialBalanceTests(unittest.TestCase):
                             "parent-group subtotal when its indented children", "plain unformatted decimal string",
                             "Grand Total appears only under Transactions"):
             self.assertIn(instruction, prompt)
+
+    def test_vision_validates_rows_with_missing_or_unreadable_grand_total(self):
+        rows = [
+            {"account_name": "Cash", "debit": "123456.78", "credit": "0"},
+            {"account_name": "Capital", "debit": "0", "credit": "123456.78"},
+        ]
+        for metadata in (
+            {},
+            {"grand_total": None},
+            {"grand_total": "illegible"},
+            {"grand_total": {"debit": "123456.78"}},
+            {"grand_total": {"debit": "123456.78", "credit": None}},
+            {"grand_total": {"debit": "123456.78", "credit": "—"}},
+            {"grand_total": {"debit": "123456.78", "credit": "illegible"}},
+            {"grand_total": {"debit": "₹ 1,23,456.78 Dr", "credit": "1 23 456.78 Cr"}},
+        ):
+            with self.subTest(metadata=metadata):
+                trial, prompt = self.vision(rows, **metadata)
+                self.assertEqual(trial.lines[0].current_year_debit, Decimal("123456.78"))
+                self.assertNotIn("Prior extraction", prompt)
+
+        with self.assertRaisesRegex(ValueError, '"debit_minus_printed": "-1.00"'):
+            self.vision(rows, grand_total={"debit": "₹ 1,23,457.78 Dr", "credit": "1 23 457.78 Cr"})
 
     def test_vision_rejects_wrong_side_invalid_amount_and_json_numbers(self):
         for debit, error in [("50 Cr", ValueError), ("-50 Dr", ValueError), ("NaN", ValueError),
@@ -91,12 +114,21 @@ class PdfTrialBalanceTests(unittest.TestCase):
     def test_image_only_scans_and_salafi_render_settings(self):
         for case in ("napc_radiance_llp", "picard_angst_pvt_ltd"):
             self.assertFalse(any(page.strip() for page in _extract_pages(CORPUS / case / "trial_balance.pdf")))
-        images = _render_page_images(CORPUS / "raw" / "salafi_scanned_opening_diff.pdf")
-        self.assertEqual(len(images), 1)
-        png = b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
-        width, height, bit_depth, color_type = unpack(">IIBB", png[16:26])
-        self.assertEqual((width, height), (1488, 2105))
-        self.assertEqual((bit_depth, color_type), (8, 0))
+        scans = (
+            (CORPUS / "raw" / "salafi_scanned_opening_diff.pdf", 1, (1488, 2105)),
+            (FIXTURE, 2, (1530, 1980)),
+            (CORPUS / "apeejay_audited_tb" / "trial_balance_2023.pdf", 3, (1116, 1575)),
+        )
+        for pdf, count, dimensions in scans:
+            with self.subTest(pdf=pdf.name):
+                page_count = len(_extract_pages(pdf))
+                self.assertEqual(page_count, count)
+                images = _render_page_images(pdf, page_count)
+                self.assertEqual(len(images), count)
+                png = b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
+                width, height, bit_depth, color_type = unpack(">IIBB", png[16:26])
+                self.assertEqual((width, height), dimensions)
+                self.assertEqual((bit_depth, color_type), (8, 0))
 
     def test_multipage_leaf_closing_balances_and_audit_metadata(self):
         tb = read_pdf_trial_balance(

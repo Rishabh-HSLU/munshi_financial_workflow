@@ -31,7 +31,7 @@ def _extract_pages(path: Path) -> list[str]:
     if executable is None:
         raise RuntimeError("reading PDFs requires the Poppler pdftotext utility")
     result = subprocess.run([executable, "-layout", str(path), "-"], check=True, capture_output=True, text=True)
-    return result.stdout.split("\f")
+    return result.stdout.removesuffix("\f").split("\f")
 
 
 def _columns(line: str) -> list[str]:
@@ -86,7 +86,7 @@ def read_pdf_trial_balance(
     extracted_text = "\n".join(pages)
     if len(extracted_text.strip()) < 20:
         return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
-                                 financial_year_end, timestamp, user_id)
+                                 financial_year_end, timestamp, user_id, len(pages))
     if not pages:
         raise ValueError("PDF has no pages")
     signed = _signed_closing_rows(pages)
@@ -169,7 +169,7 @@ def read_pdf_trial_balance(
             rows.append((name, debit, credit, indent))
     if not rows:
         return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
-                                 financial_year_end, timestamp, user_id)
+                                 financial_year_end, timestamp, user_id, len(pages))
     # PDFs often use indentation to distinguish group names; remove such groups when a deeper
     # indented account follows before the next peer.
     # Parent groups without numeric amounts were already treated as wrapped names; common group
@@ -185,13 +185,14 @@ def read_pdf_trial_balance(
     return TrialBalance(TrialBalanceHeader(entity_name or path.stem, financial_year_start, financial_year_end), lines)
 
 
-def _render_page_images(path: Path) -> list[dict]:
+def _render_page_images(path: Path, page_count: int) -> list[dict]:
     executable = shutil.which("pdftoppm")
     if executable is None:
         raise RuntimeError("scanned PDFs require the Poppler pdftoppm utility")
+    dpi = "135" if page_count >= 3 else "180"
     with TemporaryDirectory() as directory:
         prefix = Path(directory) / "page"
-        subprocess.run([executable, "-r", "180", "-gray", str(path.resolve()), str(prefix)],
+        subprocess.run([executable, "-r", dpi, "-gray", str(path.resolve()), str(prefix)],
                        check=True, capture_output=True)
         pages = sorted(prefix.parent.glob("page-*.pgm"), key=lambda page: int(page.stem.split("-")[-1]))
         if not pages:
@@ -205,13 +206,13 @@ def _render_page_images(path: Path) -> list[dict]:
         return images
 
 
-def _vision_amount(value: object, side: str) -> Decimal:
-    if value is None:
+def _vision_amount(value: object, side: str, *, allow_blank: bool = True) -> Decimal:
+    if value is None and allow_blank:
         return Decimal(0)
     if not isinstance(value, str):
         raise TypeError("AI debit and credit must be exact Decimal strings or null")
     normalized = re.sub(r"[,₹\s]", "", value)
-    if normalized in {"", "-", "—", "–"}:
+    if allow_blank and normalized in {"", "-", "—", "–"}:
         return Decimal(0)
     match = _VISION_AMOUNT.fullmatch(normalized)
     if not match:
@@ -222,6 +223,17 @@ def _vision_amount(value: object, side: str) -> Decimal:
     return Decimal(amount)
 
 
+def _vision_grand_total(value: object) -> dict[str, str] | None:
+    if not isinstance(value, dict):
+        return None
+    try:
+        debit = _vision_amount(value.get("debit"), "dr", allow_blank=False)
+        credit = _vision_amount(value.get("credit"), "cr", allow_blank=False)
+    except (TypeError, ValueError):
+        return None
+    return {"debit": str(debit), "credit": str(credit)}
+
+
 class _VisionDiscrepancy(ValueError):
     def __init__(self, feedback: dict):
         self.feedback = feedback
@@ -229,7 +241,7 @@ class _VisionDiscrepancy(ValueError):
         super().__init__(f"AI PDF closing balances do not reconcile: {json.dumps(totals)}")
 
 
-def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id):
+def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id, page_count):
     """Request structured rows through the sole AI gateway, validating before it logs success."""
     audit_time = timestamp or datetime.now(timezone.utc)
     result: list[TrialBalance] = []
@@ -240,9 +252,8 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
             raise ValueError(f"AI PDF extraction returned invalid JSON: {exc}") from exc
-        if (not isinstance(payload, dict) or set(payload) != {"rows", "grand_total"}
-                or not isinstance(payload["rows"], list)):
-            raise ValueError("AI PDF extraction must contain a rows array and grand_total")
+        if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+            raise ValueError("AI PDF extraction must contain a rows array")
         lines = []
         for item in payload["rows"]:
             if not isinstance(item, dict) or set(item) != {"account_name", "debit", "credit"}:
@@ -256,16 +267,9 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             debit = _vision_amount(item["debit"], "dr")
             credit = _vision_amount(item["credit"], "cr")
             lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
-        printed = payload["grand_total"]
-        if printed is not None:
-            if (not isinstance(printed, dict) or set(printed) != {"debit", "credit"}
-                    or not all(isinstance(value, str) and _VISION_AMOUNT.fullmatch(value)
-                               for value in printed.values())):
-                raise ValueError("AI grand_total must be null or contain printed debit and credit decimal strings")
-            printed_debit = _vision_amount(printed["debit"], "dr")
-            printed_credit = _vision_amount(printed["credit"], "cr")
-        elif feedback and feedback["grand_total"] is not None:
-            raise ValueError("AI PDF retry omitted the previously reported closing Grand Total")
+        printed = _vision_grand_total(payload.get("grand_total"))
+        if printed is None and feedback is not None:
+            printed = feedback["grand_total"]
 
         debit_sum = sum((line.current_year_debit for line in lines), Decimal(0))
         credit_sum = sum((line.current_year_credit for line in lines), Decimal(0))
@@ -277,6 +281,8 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             "rows": payload["rows"],
         }
         if printed is not None:
+            printed_debit = Decimal(printed["debit"])
+            printed_credit = Decimal(printed["credit"])
             discrepancy.update(
                 debit_minus_printed=str(debit_sum - printed_debit),
                 credit_minus_printed=str(credit_sum - printed_credit),
@@ -311,7 +317,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
         'Return JSON {"rows":[{"account_name":string,"debit":decimal-string,"credit":decimal-string}],'
         '"grand_total":{"debit":decimal-string,"credit":decimal-string} or null}.'
     )
-    images = _render_page_images(path)
+    images = _render_page_images(path, page_count)
     for attempt in range(2):
         try:
             call_ai(

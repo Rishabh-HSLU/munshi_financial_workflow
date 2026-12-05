@@ -272,13 +272,24 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
     return result("pass", reason)
 
 
+def _case_order(directory: Path) -> tuple[bool, int, int, str]:
+    try:
+        inputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["inputs"]
+        page_count = sum(len(period["source_pages"]) for period in inputs)
+        input_bytes = sum((directory / period["pdf"]).stat().st_size for period in inputs)
+    except (OSError, KeyError, TypeError, ValueError):
+        # run_case reports fixture errors through the normal attribution path.
+        return True, 0, 0, directory.name
+    return False, page_count, input_bytes, directory.name
+
+
 def run_corpus(corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal) -> int:
     budget = Budget(max_inr_budget)
     directories = {path.parent for path in corpus.glob("*/manifest.json")}
     directories.update(corpus / path.stem for path in (corpus / "raw").glob("*.pdf"))
     if not directories:
         raise FixtureError(f"No backtest cases found in {corpus}")
-    results = [run_case(directory, mode=mode, budget=budget) for directory in sorted(directories)]
+    results = [run_case(directory, mode=mode, budget=budget) for directory in sorted(directories, key=_case_order)]
     payload = {
         "mode": mode,
         "max_inr_budget": str(budget.limit),

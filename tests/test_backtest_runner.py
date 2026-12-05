@@ -49,6 +49,11 @@ class BacktestRunnerTests(unittest.TestCase):
             network.assert_not_called()
             payload = json.loads(report.read_text())
             rows = {case["case_id"]: case for case in payload["cases"]}
+            self.assertEqual(list(rows), [
+                "solar91_pvt_ltd", "picard_angst_pvt_ltd", "napc_radiance_llp",
+                "svt_partnership", "salafi_scanned_opening_diff", "isai_ragam_multipage_tb",
+                "mes_institute_multipage_tb", "apeejay_audited_tb",
+            ])
             self.assertEqual(exit_code, 0)
             self.assertEqual(len(rows), 8)
             self.assertEqual(payload["total_cost_inr"], "0")
