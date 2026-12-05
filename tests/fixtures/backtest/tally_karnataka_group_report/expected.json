@@ -1,0 +1,43 @@
+{
+  "case_id": "tally_karnataka_group_report",
+  "entity_name": "Karnataka State Backward Classes Development Corporation",
+  "entity_type": "institution",
+  "language": "en",
+  "source_type": "government_tally_evidence",
+  "source_url": "https://www.ksbcdconline.org/PDF/01032016.pdf",
+  "source_sha256": "ba5a6281fe0c3624d3d4f704a5691cc4a4a3a19a2d28b98bee5100b30f0fde53",
+  "ca_verified": false,
+  "input_file": "01032016.pdf",
+  "source_locator": {
+    "pdf_pages": [
+      9
+    ],
+    "file_page_count": 18,
+    "page_evidence": [
+      {
+        "page": 9,
+        "selectable_text": true,
+        "embedded_images": 2
+      }
+    ]
+  },
+  "test_scope": "Original Tally group summary screenshot embedded in the corporation integration manual.",
+  "currency": "INR",
+  "expected_outcome": null,
+  "expected_net_profit": null,
+  "expected_total_assets": null,
+  "reference_basis": "PDF page 9, printed page 8. The FY 2014–15 screenshot gives grouped totals without full leaf-ledger detail.",
+  "expected_warnings": [
+    "OCR is needed for report cells even though page prose has selectable text."
+  ],
+  "expected_blocks": [],
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Use group totals as extraction checkpoints and request ledger detail before classifying."
+  ],
+  "published_checkpoints": {
+    "trial_balance_debit": "445448767.51",
+    "trial_balance_credit": "445448767.51"
+  }
+}

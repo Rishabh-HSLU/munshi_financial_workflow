@@ -1,0 +1,230 @@
+{
+  "case_id": "trial_balance_ndmc_2019_20",
+  "entity_name": "New Delhi Municipal Council",
+  "entity_type": "municipal",
+  "language": "en",
+  "source_type": "government_trial_balance",
+  "source_url": "https://www.ndmc.gov.in/departments/departments/accounts/annual%20financial%202019-2020/Trial%20balance%202019-2020.pdf",
+  "source_sha256": "f9ade04553cad65becbffac92caadc8df801d54c09a069ed1d26ae63f1c07744",
+  "ca_verified": false,
+  "input_file": "Trial balance 2019-2020.pdf",
+  "source_locator": {
+    "pdf_pages": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32
+    ],
+    "file_page_count": 32,
+    "page_evidence": [
+      {
+        "page": 1,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 2,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 3,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 4,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 5,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 6,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 7,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 8,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 9,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 10,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 11,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 12,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 13,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 14,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 15,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 16,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 17,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 18,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 19,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 20,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 21,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 22,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 23,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 24,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 25,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 26,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 27,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 28,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 29,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 30,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 31,
+        "selectable_text": true,
+        "embedded_images": 0
+      },
+      {
+        "page": 32,
+        "selectable_text": true,
+        "embedded_images": 0
+      }
+    ]
+  },
+  "test_scope": "Original 32-page selectable-text account-code trial balance with repeated headings and 1,010 numbered rows.",
+  "currency": "INR",
+  "expected_outcome": null,
+  "expected_net_profit": null,
+  "expected_total_assets": null,
+  "reference_basis": "PDF page 32 gives equal published total debits and credits. The files list account flows and codes for a municipal entity.",
+  "expected_warnings": [],
+  "expected_blocks": [
+    "Current statutory compiler has no municipal reporting taxonomy."
+  ],
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Keep account code and description together and distinguish debit/credit flows from closing positions."
+  ],
+  "published_checkpoints": {
+    "trial_balance_debit": "682642561315.46",
+    "trial_balance_credit": "682642561315.46",
+    "numbered_rows": 1010
+  }
+}

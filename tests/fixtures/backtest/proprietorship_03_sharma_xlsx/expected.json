@@ -1,0 +1,48 @@
+{
+  "case_id": "proprietorship_03_sharma_xlsx",
+  "entity_name": "Sharma Traders",
+  "entity_type": "proprietorship",
+  "language": "en",
+  "source_type": "publisher_worked_example",
+  "source_url": "https://scalesaathi.in/wp-content/uploads/2026/10/trial-balance-format-excel.xlsx",
+  "source_sha256": "489dc49e22bfc97e817e18b1da6de8c0862f8d8cd5ff709d7c174dbb334ec836",
+  "ca_verified": false,
+  "input_file": "trial-balance-format-excel.xlsx",
+  "source_locator": {
+    "sheet": "5 Sharma Traders"
+  },
+  "test_scope": "Original spreadsheet with formula-driven adjustments, introductory tabs, and designated input sheet.",
+  "currency": "INR",
+  "expected_outcome": "final",
+  "expected_net_profit": "246500",
+  "expected_total_assets": "901500",
+  "reference_basis": "Publisher labels the shop fictional. The workbook tie-out gives exact expected amounts after GST setoff.",
+  "expected_warnings": [],
+  "expected_blocks": [],
+  "adjustments": [
+    {
+      "purpose": "Apply the published furniture and computer depreciation.",
+      "amount": "36000"
+    },
+    {
+      "purpose": "Accrue rent and electricity at the amounts specified on the sheet.",
+      "amount": "10000"
+    },
+    {
+      "purpose": "Recognise closing inventory from the worked example.",
+      "amount": "340000"
+    },
+    {
+      "purpose": "Set off input tax credit against output tax as used in the published asset tie-out.",
+      "amount": "18500"
+    }
+  ],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Keep unadjusted, adjustment and adjusted columns distinct. Select the worked-example sheet."
+  ],
+  "published_checkpoints": {
+    "unadjusted_debit_credit_each": "3913500",
+    "adjusted_debit_credit_each": "3923500"
+  }
+}

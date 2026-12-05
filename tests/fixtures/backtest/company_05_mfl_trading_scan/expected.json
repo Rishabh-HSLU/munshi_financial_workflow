@@ -1,0 +1,40 @@
+{
+  "case_id": "company_05_mfl_trading_scan",
+  "entity_name": "MFL Trading Private Limited",
+  "entity_type": "company_ind_as",
+  "language": "en",
+  "source_type": "company_filing_scan",
+  "source_url": "https://milkfoodltd.com/img/downloads/Balance-Sheet-of-Subsidiary-2024-MFL-TRADING.pdf",
+  "source_sha256": "4d6c83007e47d00c53b1e17a8e44744c7f78ab28cca35bd0d7415f9def4f8c3c",
+  "ca_verified": false,
+  "input_file": "Balance-Sheet-of-Subsidiary-2024-MFL-TRADING.pdf",
+  "source_locator": {
+    "pdf_pages": [
+      14
+    ],
+    "file_page_count": 26,
+    "page_evidence": [
+      {
+        "page": 14,
+        "selectable_text": false,
+        "embedded_images": 1
+      }
+    ]
+  },
+  "test_scope": "OCR on a scan of a Tally-style report published with audited financials.",
+  "currency": "INR",
+  "expected_outcome": null,
+  "expected_net_profit": "-20848",
+  "expected_total_assets": "0",
+  "reference_basis": "The signed FY 2023–24 statements show a loss of INR 20,848 and nil assets. The filing identifies Ind AS.",
+  "expected_warnings": [],
+  "expected_blocks": [
+    "Outside the current Division I compiler scope. Use the audited filing for OCR and extraction review."
+  ],
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Distinguish audit-fee expense from audit fees payable. Separate P&L carry-forward and current expense."
+  ],
+  "published_checkpoints": {}
+}

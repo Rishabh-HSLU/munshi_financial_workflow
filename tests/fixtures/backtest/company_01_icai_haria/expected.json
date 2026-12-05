@@ -1,0 +1,56 @@
+{
+  "case_id": "company_01_icai_haria",
+  "entity_name": "Haria Chemicals Ltd.",
+  "entity_type": "company_schedule_iii",
+  "language": "en",
+  "source_type": "icai_study_material",
+  "source_url": "https://resource.cdn.icai.org/74715bos60485-inter-p1-cp11-u1.pdf",
+  "source_sha256": "45e19089d716af7ba5c6046a9d4a6ea0cacd8aa87115909b0bcd35258bf3a031",
+  "ca_verified": false,
+  "input_file": "74715bos60485-inter-p1-cp11-u1.pdf",
+  "source_locator": {
+    "pdf_pages": [
+      29,
+      30
+    ],
+    "file_page_count": 72,
+    "page_evidence": [
+      {
+        "page": 29,
+        "selectable_text": true,
+        "embedded_images": 12
+      },
+      {
+        "page": 30,
+        "selectable_text": true,
+        "embedded_images": 12
+      }
+    ]
+  },
+  "test_scope": "Company final accounts exercise with a trial balance spanning pages and a stock adjustment.",
+  "currency": "INR",
+  "expected_outcome": "final",
+  "expected_net_profit": "601000",
+  "expected_total_assets": "4666000",
+  "reference_basis": "Illustration 3. The published balance sheet and P&L on PDF pages 30–31 supply the INR totals. One period.",
+  "expected_warnings": [],
+  "expected_blocks": [],
+  "adjustments": [
+    {
+      "purpose": "Recognise closing stock at the published count and valuation.",
+      "debit_account": "Closing inventory",
+      "credit_account": "Changes in inventories",
+      "amount": "823000"
+    }
+  ],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Depreciation provision is accumulated depreciation against machinery.",
+    "Opening inventory goes to inventory movement. Closing inventory is a balance sheet asset."
+  ],
+  "published_checkpoints": {
+    "trial_balance_debit": "8535000",
+    "trial_balance_credit": "8535000",
+    "total_income": "4324000"
+  }
+}

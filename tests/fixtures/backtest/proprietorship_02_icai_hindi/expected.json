@@ -1,0 +1,53 @@
+{
+  "case_id": "proprietorship_02_icai_hindi",
+  "entity_name": "Shri Mohan",
+  "entity_type": "proprietorship",
+  "language": "hi",
+  "source_type": "icai_study_material",
+  "source_url": "https://resource.cdn.icai.org/88866bos-aps2798-ch7u1.pdf",
+  "source_sha256": "567a65e0f7e5e0c72b433e73c7e5f6d972eb8defd87446e22bc06fafa591e2ba",
+  "ca_verified": false,
+  "input_file": "88866bos-aps2798-ch7u1.pdf",
+  "source_locator": {
+    "pdf_pages": [
+      47
+    ],
+    "file_page_count": 77,
+    "page_evidence": [
+      {
+        "page": 47,
+        "selectable_text": true,
+        "embedded_images": 0
+      }
+    ]
+  },
+  "test_scope": "Original Devanagari layout and embedded-font extraction in a sole-proprietor trial balance.",
+  "currency": "INR",
+  "expected_outcome": "final",
+  "expected_net_profit": "152000",
+  "expected_total_assets": "994000",
+  "reference_basis": "Illustration 10, PDF pages 47–49. INR amounts from the published solution.",
+  "expected_warnings": [
+    "Compare extracted Devanagari labels with the rendered page before mapping."
+  ],
+  "expected_blocks": [],
+  "adjustments": [
+    {
+      "purpose": "Recognise the published closing inventory.",
+      "amount": "180000"
+    },
+    {
+      "purpose": "Record 10% furniture depreciation.",
+      "amount": "35000"
+    },
+    {
+      "purpose": "Apply the indicated GST setoff and leave the residual output IGST payable.",
+      "residual_output_igst": "2000"
+    }
+  ],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Identify inventory and furniture from Hindi labels. Separate input and output GST."
+  ],
+  "published_checkpoints": {}
+}

@@ -1,0 +1,40 @@
+{
+  "case_id": "tally_comparative_screenshot",
+  "entity_name": "ABC Company",
+  "entity_type": "unspecified",
+  "language": "en",
+  "source_type": "university_tally_teaching_sample",
+  "source_url": "https://baou.edu.in/assets/pdf/Tally-2.pdf",
+  "source_sha256": "1931634d7ae5a6c46a31f579adc3c5c5259bdf89a07965517d26083030417d68",
+  "ca_verified": false,
+  "input_file": "Tally-2.pdf",
+  "source_locator": {
+    "pdf_pages": [
+      178
+    ],
+    "file_page_count": 204,
+    "page_evidence": [
+      {
+        "page": 178,
+        "selectable_text": true,
+        "embedded_images": 3
+      }
+    ]
+  },
+  "test_scope": "Embedded Tally report images showing group, detailed and side-by-side report layouts.",
+  "currency": "INR",
+  "expected_outcome": null,
+  "expected_net_profit": null,
+  "expected_total_assets": null,
+  "reference_basis": "Publisher tutorial with example data. The comparison repeats the same date range; use it to test column recognition.",
+  "expected_warnings": [
+    "The screenshots include abbreviated opening-difference labels. Verify amounts visually before assigning an opening-balance oracle."
+  ],
+  "expected_blocks": [],
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_mapping_review": [
+    "Locate each screenshot as a separate report region. Exclude workbook prose from the ledger table."
+  ],
+  "published_checkpoints": {}
+}
