@@ -1,0 +1,143 @@
+"""Run locally with uv run uvicorn src.api.main:app.
+
+POST /ingest accepts multipart file, source_doc_id, and optional entity/date
+metadata. POST /compile accepts canonical trial_balance, entity_type, mappings,
+and optional partners, adjustments, and mode. POST /export/{format} accepts
+the same compile body and layout, unit, and allow_draft query parameters.
+"""
+
+from datetime import date
+from decimal import Decimal
+from pathlib import Path
+from subprocess import CalledProcessError
+from tempfile import TemporaryDirectory
+from typing import Annotated, Literal
+from zipfile import BadZipFile
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter
+from xlrd import XLRDError
+
+from src.engine.adjustments import Adjustment, apply_adjustments
+from src.engine.balance_sheet import (
+    CompiledBalanceSheet, LedgerMapping, PartnerTerms, compile_balance_sheet,
+)
+from src.engine.trial_balance import TrialBalance
+from src.export import ExportFormat, export_statement
+from src.export.presentation import Layout, Unit
+from src.ingest.excel_trial_balance import read_excel_trial_balance
+from src.ingest.pdf_trial_balance import read_pdf_trial_balance
+
+app = FastAPI()
+trial_balance_json = TypeAdapter(TrialBalance)
+statement_json = TypeAdapter(CompiledBalanceSheet)
+
+
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request, exc: RequestValidationError):
+    # Do not echo unvalidated monetary inputs back as JSON numbers.
+    return JSONResponse(status_code=422, content={"detail": [
+        {key: error[key] for key in ("loc", "msg", "type")} for error in exc.errors()
+    ]})
+
+
+def _require_decimal_strings(value):
+    # The compile body has no JSON number fields. Booleans are flags.
+    if isinstance(value, dict):
+        for item in value.values():
+            _require_decimal_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            _require_decimal_strings(item)
+    elif not isinstance(value, (str, bool, type(None))):
+        raise ValueError("Money and ratios must be exact Decimal strings")
+    return value
+
+
+class MappingSuggestion(BaseModel):
+    ledger_name: str
+    head: str | None
+    confidence: Decimal
+
+
+class CompileRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    trial_balance: TrialBalance
+    entity_type: Literal["company_schedule_iii", "partnership", "proprietorship"]
+    mappings: dict[str, LedgerMapping]
+    partners: dict[str, PartnerTerms] | None = None
+    suggestions: tuple[MappingSuggestion, ...] = ()
+    adjustments: tuple[Adjustment, ...] = ()
+    mode: Literal["final", "draft"] = "final"
+
+
+CompileBody = Annotated[CompileRequest, BeforeValidator(_require_decimal_strings)]
+
+
+def _compile(body: CompileRequest) -> CompiledBalanceSheet:
+    try:
+        source = apply_adjustments(body.trial_balance, body.adjustments) if body.adjustments else body.trial_balance
+        return compile_balance_sheet(source, entity_type=body.entity_type, mappings=body.mappings,
+                                     suggestions=body.suggestions, partners=body.partners, mode=body.mode)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@app.post("/ingest", response_model=TrialBalance)
+def ingest(
+    file: Annotated[UploadFile, File()],
+    source_doc_id: Annotated[str, Form()],
+    entity_name: Annotated[str | None, Form()] = None,
+    financial_year_start: Annotated[date | None, Form()] = None,
+    financial_year_end: Annotated[date | None, Form()] = None,
+    user_id: Annotated[str | None, Form()] = None,
+):
+    extension = Path(file.filename or "").suffix.lower()
+    if extension not in {".xlsx", ".xls", ".pdf"}:
+        raise HTTPException(415, "Upload an .xlsx, .xls, or .pdf Trial Balance")
+    if extension == ".pdf" and (financial_year_start is None or financial_year_end is None):
+        raise HTTPException(422, "PDF ingestion requires both financial year dates")
+    kwargs = dict(source_doc_id=source_doc_id, entity_name=entity_name,
+                  financial_year_start=financial_year_start, financial_year_end=financial_year_end)
+    try:
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / f"trial_balance{extension}"
+            with path.open("wb") as output:
+                while chunk := file.file.read(65536):
+                    output.write(chunk)
+            if extension == ".pdf":
+                result = read_pdf_trial_balance(path, user_id=user_id, **kwargs)
+            else:
+                result = read_excel_trial_balance(path, **kwargs)
+    except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(trial_balance_json.dump_json(result), media_type="application/json")
+
+
+@app.post("/compile", response_model=CompiledBalanceSheet)
+def compile_statements(body: CompileBody):
+    return Response(statement_json.dump_json(_compile(body)), media_type="application/json")
+
+
+@app.post("/export/{file_format}")
+def export(
+    file_format: ExportFormat, body: CompileBody, layout: Layout = "vertical",
+    unit: Unit | None = None, allow_draft: Literal["true", "false"] = "false",
+):
+    statement = _compile(body)
+    try:
+        result = export_statement(statement, file_format, layout=layout, unit=unit, allow_draft=allow_draft == "true")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return Response(result.content, media_type=result.media_type, headers={
+        "Content-Disposition": f'attachment; filename="financial-statements.{file_format}"',
+        "X-Rounding-Warning-Count": str(len(result.rounding_warnings)),
+    })

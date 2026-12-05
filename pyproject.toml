@@ -3,5 +3,15 @@ name = "munshi-financial-workflow"
 version = "0.1.0"
 requires-python = ">=3.13"
 dependencies = [
+    "fastapi>=0.165.2",
+    "fpdf2>=2.9.0",
+    "openpyxl>=3.1.5",
+    "python-multipart>=0.0.34",
+    "uvicorn>=0.55.0",
     "xlrd>=2.0.2",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.0",
 ]

@@ -53,7 +53,7 @@
     "name": "Exporters & thin API",
     "description": "Add export/ + api/ support for vertical Schedule III and Indian horizontal T-shape (Liabilities left, Assets right) exports to Excel, CSV, and PDF.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": 9,

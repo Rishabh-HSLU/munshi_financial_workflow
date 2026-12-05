@@ -1,0 +1,205 @@
+"""Prepare a shared, independently rounded view of F7 statements."""
+
+from dataclasses import dataclass, field
+from decimal import Decimal, Inexact, Rounded, ROUND_HALF_UP, localcontext
+from typing import Literal
+
+from src.engine.balance_sheet import CompiledBalanceSheet, LedgerDetail, PeriodAmounts, StatementNode
+
+Layout = Literal["vertical", "horizontal"]
+Unit = Literal["rupees", "hundreds", "thousands", "lakhs", "millions", "crores"]
+UNIT_POWERS = {"rupees": 0, "hundreds": 2, "thousands": 3, "lakhs": 5, "millions": 6, "crores": 7}
+CENT = Decimal("0.01")
+DRAFT_STAMP = "DRAFT — NOT FOR STATUTORY FILING"
+HEADERS = ("Particulars", "Note", "CY", "PY")
+WARNING_HEADERS = ("Code", "Subtotal", "Period", "Rounded subtotal", "Rounded children", "Difference")
+
+
+@dataclass(frozen=True, slots=True)
+class RoundingWarning:
+    subtotal: str
+    period: str
+    rounded_subtotal: Decimal
+    rounded_children: Decimal
+    difference: Decimal
+    code: Literal["rounding_warning"] = field(init=False, default="rounding_warning")
+
+    def row(self) -> tuple[str, ...]:
+        return (
+            self.code, self.subtotal, self.period, format(self.rounded_subtotal, "f"),
+            format(self.rounded_children, "f"), format(self.difference, "f"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Table:
+    title: str
+    headers: tuple[str, ...]
+    rows: tuple[tuple[str, ...], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Presentation:
+    entity: str
+    period: str
+    unit: Unit
+    layout: Layout
+    draft: bool
+    balance_sides: tuple[Table, Table]
+    other_tables: tuple[Table, ...]
+    rounding_warnings: tuple[RoundingWarning, ...]
+
+    @property
+    def tables(self) -> tuple[Table, ...]:
+        left, right = self.balance_sides
+        if self.layout == "horizontal":
+            count = max(len(left.rows), len(right.rows))
+            blank = ("",) * len(HEADERS)
+            left_rows = left.rows[:-1] + (blank,) * (count - len(left.rows)) + left.rows[-1:]
+            right_rows = right.rows[:-1] + (blank,) * (count - len(right.rows)) + right.rows[-1:]
+            rows = tuple(left_row + right_row for left_row, right_row in zip(left_rows, right_rows))
+            headers = ("Equity and Liabilities", *HEADERS[1:], "Assets", *HEADERS[1:])
+        else:
+            headers, rows = HEADERS, left.rows + right.rows
+        return (Table("Balance Sheet", headers, rows), *self.other_tables)
+
+
+def prepare_statement(
+    statement: CompiledBalanceSheet, *, layout: Layout = "vertical",
+    unit: Unit | None = None, allow_draft: bool = False,
+) -> Presentation:
+    """Apply presentation gates, then build the same display values for every format."""
+    if layout not in ("vertical", "horizontal"):
+        raise ValueError("Layout must be vertical or horizontal")
+    draft = not statement.is_final_ready
+    if draft and allow_draft is not True:
+        raise ValueError("Draft export requires explicit allow_draft=true")
+
+    revenue, expenses = statement.profit_and_loss.children
+    company = statement.entity_type == "company_schedule_iii"
+    if company and not draft:
+        if layout != "vertical":
+            raise ValueError("Final Schedule III requires the vertical layout")
+        # F7 groups all income under Revenue. The current period selects the unit.
+        allowed = (
+            ("hundreds", "thousands", "lakhs", "millions")
+            if revenue.amounts.cy < Decimal("1000000000") else ("lakhs", "millions", "crores")
+        )
+        if unit is not None and unit not in allowed:
+            raise ValueError(f"Final Schedule III unit must be one of: {', '.join(allowed)}")
+        unit = unit or "lakhs"
+    unit = unit if unit is not None else "rupees"
+    if unit not in UNIT_POWERS:
+        raise ValueError(f"Unsupported display unit: {unit}")
+
+    quarantine = statement.pending_ca_review
+    for period in ("cy", "py"):
+        difference = getattr(statement.balance_difference, period)
+        if difference is None:
+            continue
+        expected = (
+            getattr(quarantine.amounts, period).copy_negate() if draft and quarantine else Decimal(0)
+        )
+        if difference != expected or (
+            not draft and getattr(statement.total_assets, period)
+            != getattr(statement.total_equity_and_liabilities, period)
+        ):
+            raise ValueError("Balance Sheet has an unreconciled exact difference")
+
+    power = UNIT_POWERS[unit]
+    warnings = []
+    notes = []
+    note_number = 0
+
+    def scaled(value: Decimal) -> Decimal:
+        with localcontext() as context:
+            context.prec = max(len(value.as_tuple().digits), value.adjusted() - power + 4, 4)
+            context.traps[Inexact] = context.traps[Rounded] = False
+            rounded = value.scaleb(-power).quantize(CENT, rounding=ROUND_HALF_UP)
+        return rounded if rounded else rounded.copy_abs()
+
+    def row(label: str, amounts: PeriodAmounts, note: str = "") -> tuple[str, ...]:
+        return (label, note, format(scaled(amounts.cy), "f"),
+                "" if amounts.py is None else format(scaled(amounts.py), "f"))
+
+    def check(
+        path: str, total: PeriodAmounts, children: tuple[StatementNode | LedgerDetail, ...],
+        *, subtract_last: bool = False,
+    ) -> None:
+        for attr in ("cy", "py"):
+            exact = getattr(total, attr)
+            if exact is None or not children:
+                continue
+            rounded = scaled(exact)
+            parts = [scaled(getattr(child.amounts, attr)) for child in children]
+            if subtract_last:
+                parts[-1] = parts[-1].copy_negate()
+            with localcontext() as context:
+                context.prec = max(len(v.as_tuple().digits) for v in (rounded, *parts)) + len(str(len(parts))) + 2
+                children_sum = sum(parts, Decimal("0.00"))
+                difference = children_sum - rounded
+            if difference.copy_abs() >= CENT:
+                warnings.append(RoundingWarning(path, attr.upper(), rounded, children_sum, difference))
+
+    def drilldown(node: StatementNode, path: str, indent: str, note: str):
+        check(path, node.amounts, node.children)
+        for child in node.children:
+            yield row(indent + child.name, child.amounts, note)
+            if isinstance(child, StatementNode):
+                yield from drilldown(child, f"{path} / {child.name}", indent + "  ", note)
+            elif child.quarantine_reason:
+                yield (indent + "  " + child.quarantine_reason, "", "", "")
+
+    def reference(node: StatementNode, path: str, label: str | None = None) -> tuple[str, ...]:
+        nonlocal note_number
+        note = ""
+        if node.children:
+            note_number += 1
+            note = str(note_number)
+            notes.append(row(path, node.amounts, note))
+            notes.extend(drilldown(node, path, "  ", note))
+        return row(label or node.name, node.amounts, note)
+
+    def section_rows(section: StatementNode):
+        check(f"Balance Sheet / {section.name}", section.amounts, section.children)
+        yield row(section.name, section.amounts)
+        for head in section.children:
+            yield reference(head, f"{section.name} / {head.name}", "  " + head.name)
+
+    assets, equity, liabilities = statement.sections
+    left = Table("Equity and Liabilities", HEADERS, (
+        *section_rows(equity), *section_rows(liabilities),
+        row("Total Equity and Liabilities", statement.total_equity_and_liabilities),
+    ))
+    right = Table("Assets", HEADERS, (
+        *section_rows(assets), row("Total Assets", statement.total_assets),
+    ))
+    check("Balance Sheet / Total Equity and Liabilities",
+          statement.total_equity_and_liabilities, (equity, liabilities))
+
+    pnl = Table("Statement of P&L", HEADERS, (
+        reference(revenue, "Statement of P&L / Total Income", "Total Income"),
+        reference(expenses, "Statement of P&L / Total Expenses", "Total Expenses"),
+        row("Net Profit or Loss", statement.net_profit),
+    ))
+    check("Statement of P&L / Net Profit or Loss",
+          statement.net_profit, (revenue, expenses), subtract_last=True)
+    tables = [pnl]
+    if appropriation := statement.appropriation:
+        tables.append(Table(appropriation.name, HEADERS, (
+            *drilldown(appropriation, appropriation.name, "", ""),
+            row("Total Appropriated", appropriation.amounts),
+        )))
+    tables.append(Table("Notes to Accounts", HEADERS, tuple(notes)))
+    if quarantine:
+        tables.append(Table("Pending CA Review", HEADERS, (
+            row("Exact difference (displayed in selected units)", statement.balance_difference),
+            row("Quarantined balances (debit-positive)", quarantine.amounts),
+            *drilldown(quarantine, quarantine.name, "  ", ""),
+        )))
+    if warnings:
+        tables.append(Table("Rounding Warnings", WARNING_HEADERS, tuple(warning.row() for warning in warnings)))
+
+    start, end = statement.financial_year
+    return Presentation(statement.entity_name, f"{start.isoformat()} to {end.isoformat()}",
+                        unit, layout, draft, (left, right), tuple(tables), tuple(warnings))

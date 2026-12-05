@@ -18,6 +18,7 @@ uv sync
 uv run python checks/lint_agent_docs.py
 uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
+uv run python checks/lint_export_imports.py
 uv run python checks/lint_ai_boundary.py
 uv run python checks/lint_ai_usage.py
 uv run python checks/lint_secret_hygiene.py

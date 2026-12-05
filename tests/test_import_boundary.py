@@ -17,6 +17,10 @@ class EngineImportBoundaryTests(unittest.TestCase):
 
         self.assertEqual(imports_ai(Path.cwd() / "src/engine/example.py", tree), [])
 
+    def test_reports_named_and_relative_ai_imports_in_exporters(self):
+        tree = ast.parse("from src import ai as provider\nfrom ... import ai\nfrom ...ai import gateway")
+        self.assertEqual(len(imports_ai(Path.cwd() / "src/export/nested/example.py", tree)), 3)
+
 
 if __name__ == "__main__":
     unittest.main()
