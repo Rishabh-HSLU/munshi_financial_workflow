@@ -32,7 +32,7 @@
     "name": "Adjustments engine",
     "description": "Add an engine/ for Depreciation, Accruals/Provisions, and Deferred Tax that requires a written purpose.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": 6,

@@ -21,6 +21,7 @@ uv run python checks/lint_secret_hygiene.py
 uv run python checks/lint_ai_routing.py
 uv run python checks/lint_trial_balance_sensors.py
 uv run python checks/lint_suspense_validator.py
+uv run python checks/lint_adjustments_sensor.py
 uv run python checks/lint_pdf_ai_sensor.py
 uv run python checks/lint_artifact_locations.py
 uv run python -m unittest discover -s tests
