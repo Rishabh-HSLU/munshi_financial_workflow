@@ -25,7 +25,7 @@
     "name": "Core math & suspense validator",
     "description": "Add an engine/ validator that checks debits = credits and flags Suspense A/c or opening differences.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": 5,
