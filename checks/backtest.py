@@ -28,7 +28,8 @@ ZERO = Decimal(0)
 # of page count, image dimensions, or provider tokenization.
 CONTEXT_LIMITS = {
     "command-a-vision-07-2025": 128 * 1024,
-    "command-a-plus-05-2026": 256 * 1024,
+    # https://docs.cohere.com/v2/changelog/command-a-plus-05-2026
+    "command-a-plus-05-2026": 128 * 1024,
 }
 
 
@@ -247,7 +248,9 @@ def run_case(directory: Path, *, mode: str, budget: Budget) -> CaseResult:
                 for render in (render_csv, render_xlsx, render_pdf):
                     if not render(view):
                         raise ValueError(f"{render.__name__} returned an empty export")
-            except (FixtureError, BudgetStop) as exc:
+            except BudgetStop as exc:
+                failures.append(result("fail", str(exc), "budget_stop"))
+            except FixtureError as exc:
                 failures.append(result("fail", str(exc), "fixture_contract_error"))
             except Exception as exc:
                 used_ai = calls.calls > stage_calls and not calls.mock
@@ -308,8 +311,10 @@ def main() -> int:
         limit = _amount(args.max_inr_budget)
     except (InvalidOperation, ValueError):
         parser.error("--max-inr-budget must be a finite, non-negative decimal")
-    os.environ.setdefault("AI_USAGE_LEDGER", str(REPORT.parent / "backtest_usage.jsonl"))
-    return run_corpus(CORPUS, REPORT, mode=args.mode, max_inr_budget=limit)
+    report = REPORT if args.mode == "live" else REPORT.with_name("backtest_mock.json")
+    ledger_name = "backtest_usage.jsonl" if args.mode == "live" else "backtest_mock_usage.jsonl"
+    os.environ.setdefault("AI_USAGE_LEDGER", str(report.with_name(ledger_name)))
+    return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit)
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ dependencies = [
     "fastapi>=0.165.2",
     "fpdf2>=2.9.0",
     "openpyxl>=3.1.5",
+    "pillow",
     "python-multipart>=0.0.34",
     "uvicorn>=0.55.0",
     "xlrd>=2.0.2",

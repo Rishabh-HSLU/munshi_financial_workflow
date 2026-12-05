@@ -5,12 +5,15 @@ from __future__ import annotations
 from base64 import b64encode
 from datetime import date, datetime, timezone
 from decimal import Decimal
+from io import BytesIO
 import json
 from pathlib import Path
 import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+
+from PIL import Image
 
 from src.engine.suspense_validator import reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
@@ -20,6 +23,7 @@ from src.ai import call_ai
 
 _FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|carried\s+over|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
 _NUM = re.compile(r"\(?\s*(?:₹|INR\s*)?-?[\d,]+(?:\.\d+)?\s*\)?\s*(?:Dr|Cr)?\.?$", re.I)
+_VISION_AMOUNT = re.compile(r"(-?[0-9]+(?:\.[0-9]+)?)(Dr|Cr)?", re.I)
 
 
 def _extract_pages(path: Path) -> list[str]:
@@ -173,7 +177,7 @@ def read_pdf_trial_balance(
     leaves: list[tuple[str, Decimal, Decimal]] = []
     for index, row in enumerate(rows):
         name, debit, credit, indent = row
-        has_child = any(later[3] > indent for later in rows[index + 1:])
+        has_child = index + 1 < len(rows) and rows[index + 1][3] > indent
         if not has_child:
             leaves.append((name, debit, credit))
     audit_time = timestamp or datetime.now(timezone.utc)
@@ -187,17 +191,36 @@ def _render_page_images(path: Path) -> list[dict]:
         raise RuntimeError("scanned PDFs require the Poppler pdftoppm utility")
     with TemporaryDirectory() as directory:
         prefix = Path(directory) / "page"
-        subprocess.run([executable, "-r", "150", "-png", str(path.resolve()), str(prefix)],
+        # Letter and A4 pages fit within two 512px-wide vision tiles at 120 DPI.
+        subprocess.run([executable, "-r", "120", "-gray", str(path.resolve()), str(prefix)],
                        check=True, capture_output=True)
-        pages = sorted(prefix.parent.glob("page-*.png"), key=lambda page: int(page.stem.split("-")[-1]))
+        pages = sorted(prefix.parent.glob("page-*.pgm"), key=lambda page: int(page.stem.split("-")[-1]))
         if not pages:
             raise ValueError("Poppler rendered no PDF pages")
-        return [
-            {"type": "image_url", "image_url": {
-                "url": "data:image/png;base64," + b64encode(page.read_bytes()).decode("ascii"),
-            }}
-            for page in pages
-        ]
+        images = []
+        for page in pages:
+            with Image.open(page) as image, BytesIO() as png:
+                image.save(png, format="PNG")
+                url = "data:image/png;base64," + b64encode(png.getvalue()).decode("ascii")
+            images.append({"type": "image_url", "image_url": {"url": url}})
+        return images
+
+
+def _vision_amount(value: object, side: str) -> Decimal:
+    if value is None:
+        return Decimal(0)
+    if not isinstance(value, str):
+        raise TypeError("AI debit and credit must be exact Decimal strings or null")
+    normalized = re.sub(r"[,₹\s]", "", value)
+    if normalized in {"", "-", "—", "–"}:
+        return Decimal(0)
+    match = _VISION_AMOUNT.fullmatch(normalized)
+    if not match:
+        raise ValueError("AI debit and credit must be valid Decimal strings")
+    amount, suffix = match.groups()
+    if suffix and (suffix.lower() != side or amount.startswith("-")):
+        raise ValueError("AI Dr/Cr suffix conflicts with its closing balance field or sign")
+    return Decimal(amount)
 
 
 def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id):
@@ -207,30 +230,39 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
 
     def validate(content: str) -> None:
         try:
-            payload = json.loads(content, parse_float=lambda _: (_ for _ in ()).throw(TypeError("AI money values must be decimal strings")))
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise ValueError(f"AI PDF extraction returned invalid JSON or money types: {exc}") from exc
+            payload = json.loads(content)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"AI PDF extraction returned invalid JSON: {exc}") from exc
         if not isinstance(payload, dict) or set(payload) != {"rows"} or not isinstance(payload["rows"], list):
             raise ValueError("AI PDF extraction must be an object containing only a rows array")
         lines = []
         for item in payload["rows"]:
             if not isinstance(item, dict) or set(item) != {"account_name", "debit", "credit"}:
                 raise ValueError("each AI row must contain exactly account_name, debit, and credit")
-            if not isinstance(item["debit"], str) or not isinstance(item["credit"], str):
-                raise TypeError("AI debit and credit must be exact Decimal strings")
-            try:
-                debit, credit = Decimal(item["debit"]), Decimal(item["credit"])
-            except Exception as exc:
-                raise ValueError("AI debit and credit must be valid Decimal strings") from exc
-            line = LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time)
-            reject_opening_difference(line.account_name)
-            lines.append(line)
+            if not isinstance(item["account_name"], str):
+                raise TypeError("AI account_name must be text")
+            reject_opening_difference(item["account_name"])
+        for item in payload["rows"]:
+            if _FOOTER.search(item["account_name"]) or item["account_name"].strip().casefold() == "total":
+                continue
+            debit = _vision_amount(item["debit"], "dr")
+            credit = _vision_amount(item["credit"], "cr")
+            lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
         result.append(TrialBalance(
             TrialBalanceHeader(entity_name or path.stem, fy_start, fy_end), tuple(lines)
         ))
 
     prompt = (
-        "Extract leaf ledger accounts and Closing Balance only from these PDF pages. "
+        "Read the Closing Balance columns ONLY. For a four-column report "
+        "(Opening Balance, Transactions Debit, Transactions Credit, Closing Balance), "
+        "use only the rightmost Closing Balance and ignore Opening Balance and all Transactions. "
+        "For a single Closing Balance column, put its magnitude in debit for Dr or credit for Cr "
+        "and put 0 in the other field. For separate closing debit and credit columns, use those columns. "
+        "Skip headings, Brought Forward, Carried Over, page totals, grand totals, and parent-group subtotals. "
+        "Preserve full leaf ledger names as printed and omit zero closing balances. "
+        "Always include any Difference in Opening Balances row, even if zero, so it can be rejected. "
+        'Return every amount as a plain unformatted decimal string such as "123456.78" or "0", '
+        "without commas, currency symbols, spaces, or Dr/Cr suffixes. "
         'Return JSON {"rows":[{"account_name":string,"debit":decimal-string,"credit":decimal-string}]}.'
     )
     call_ai(

@@ -8,11 +8,35 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.backtest import Budget, BudgetStop, CaseCalls, CORPUS, run_case, run_corpus
+from checks.backtest import Budget, BudgetStop, CaseCalls, CORPUS, main, run_case, run_corpus
 from src.ai.gateway import call_ai, use_call_policy
 
 
 class BacktestRunnerTests(unittest.TestCase):
+    def test_plus_reservation_fits_live_budget_and_block_is_attributed(self):
+        budget = Budget(Decimal("50"))
+        CaseCalls("live", budget).before_request(
+            "command-a-plus-05-2026", Decimal("0.0025"), Decimal("0.010"), Decimal(85),
+        )
+        self.assertEqual(budget.reserved, Decimal("34.816"))
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {
+            "AI_USAGE_LEDGER": str(Path(directory) / "usage.jsonl"), "USD_TO_INR_RATE": "85",
+            "AI_MODEL_F3": "command-a-vision-07-2025",
+        }), patch("src.ai.gateway._call_provider") as provider:
+            row = run_case(CORPUS / "salafi_scanned_opening_diff", mode="live", budget=Budget(Decimal(0)))
+        provider.assert_not_called()
+        self.assertEqual(row.nature, "budget_stop")
+
+    def test_mock_cli_keeps_live_report_and_usage_separate(self):
+        with TemporaryDirectory() as directory:
+            live = Path(directory) / "backtest_latest.json"
+            with patch("checks.backtest.REPORT", live), patch("sys.argv", ["backtest", "--mode", "mock"]), \
+                 patch.dict(os.environ, {}, clear=True), patch("checks.backtest.run_corpus", return_value=0) as run:
+                self.assertEqual(main(), 0)
+                self.assertEqual(os.environ["AI_USAGE_LEDGER"], str(live.with_name("backtest_mock_usage.jsonl")))
+            run.assert_called_once_with(CORPUS, live.with_name("backtest_mock.json"),
+                                        mode="mock", max_inr_budget=Decimal("50"))
+
     def test_mock_corpus_uses_no_network_and_scores_all_eight_cases(self):
         with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
             report = Path(directory) / "backtest_latest.json"

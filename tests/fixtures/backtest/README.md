@@ -12,7 +12,7 @@ uv run python -m checks.backtest --mode mock
 uv run python -m checks.backtest --mode live --max-inr-budget 50
 ```
 
-The cap defaults to INR 50 per invocation. The gateway reserves worst-case input and output cost before transmission, then settles against F12 usage. Unknown usage keeps the reservation and stops subsequent live requests. The full input context reservation may block a request even when its eventual charge would have fit. The report is written to `reports/backtest_latest.json`. F12 appends to `reports/backtest_usage.jsonl` by default and honors `AI_USAGE_LEDGER`. An exit code of 1 means at least one deterministic bug was found.
+The cap defaults to INR 50 per invocation. The gateway reserves worst-case input and output cost before transmission, then settles against F12 usage. Unknown usage keeps the reservation and stops subsequent live requests. The full input context reservation may block a request even when its eventual charge would have fit. Live mode writes `reports/backtest_latest.json` and defaults to `reports/backtest_usage.jsonl`. Mock mode writes `reports/backtest_mock.json` and defaults to `reports/backtest_mock_usage.jsonl`. F12 honors `AI_USAGE_LEDGER` in either mode. An exit code of 1 means at least one deterministic bug was found.
 
 Each of the eight active case directories has a `manifest.json` with publisher URL, original hash, input page locations, and expected outcome. Page numbers are one-based. The original PDFs are in `raw/`. Mock OCR rows and mappings are source-derived fixtures for testing the handoff through validation and compilation. The Salafi mock provides the offending ledger label to exercise the opening-difference guard. Reference mappings are for regression testing and have no CA sign-off.
 

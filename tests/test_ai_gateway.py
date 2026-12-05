@@ -62,9 +62,10 @@ class AIGatewayTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *args): return False
             def read(self): return json.dumps(completion).encode()
-        with patch("src.ai.gateway.urllib.request.urlopen", return_value=Response()):
+        with patch("src.ai.gateway.urllib.request.urlopen", return_value=Response()) as request:
             call_ai([], user_id="u", source_doc_id="d", feature="f",
                     input_usd_per_1k=Decimal("0.01"), output_usd_per_1k=Decimal("0.02"))
+        self.assertEqual(request.call_args.kwargs["timeout"], 120)
         row = self.records()[0]
         self.assertEqual(Decimal(row["raw_usd_cost"]), Decimal("0.002"))
         self.assertEqual(Decimal(row["inr_cost"]), Decimal("0.17000"))
