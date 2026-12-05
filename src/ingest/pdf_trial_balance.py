@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, timezone
 from decimal import Decimal
+import json
 from pathlib import Path
 import re
 import shutil
@@ -11,6 +12,7 @@ import subprocess
 
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.ingest.excel_trial_balance import _amount
+from src.ai import call_ai
 
 
 _FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
@@ -38,10 +40,15 @@ def read_pdf_trial_balance(
     financial_year_start: date,
     financial_year_end: date,
     timestamp: datetime | None = None,
+    user_id: str | None = None,
 ) -> TrialBalance:
-    """Read a text based PDF whose table has account and closing debit/credit columns."""
+    """Read a PDF deterministically first, using the AI gateway only as a fallback."""
     path = Path(path)
     pages = _extract_pages(path)
+    extracted_text = "\n".join(pages)
+    if len(extracted_text.strip()) < 20:
+        return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
+                                 financial_year_end, timestamp, user_id)
     if not pages:
         raise ValueError("PDF has no pages")
     rows: list[tuple[str, Decimal, Decimal, int]] = []
@@ -116,7 +123,8 @@ def read_pdf_trial_balance(
             # to infer from PDF semantics; an indented parent with children is removed below.
             rows.append((name, debit, credit, indent))
     if not rows:
-        raise ValueError("no ledger account rows found in PDF")
+        return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
+                                 financial_year_end, timestamp, user_id)
     # PDFs often use indentation to distinguish group names; remove such groups when a deeper
     # indented account follows before the next peer.
     # Parent groups without numeric amounts were already treated as wrapped names; common group
@@ -130,3 +138,37 @@ def read_pdf_trial_balance(
     audit_time = timestamp or datetime.now(timezone.utc)
     lines = tuple(LedgerAccountLine(name, debit, credit, source_doc_id, audit_time) for name, debit, credit in leaves)
     return TrialBalance(TrialBalanceHeader(entity_name or path.stem, financial_year_start, financial_year_end), lines)
+
+
+def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id):
+    """Request structured rows through the sole AI gateway, validating before it logs success."""
+    audit_time = timestamp or datetime.now(timezone.utc)
+    result: list[TrialBalance] = []
+
+    def validate(content: str) -> None:
+        try:
+            payload = json.loads(content, parse_float=lambda _: (_ for _ in ()).throw(TypeError("AI money values must be decimal strings")))
+        except (json.JSONDecodeError, TypeError) as exc:
+            raise ValueError(f"AI PDF extraction returned invalid JSON or money types: {exc}") from exc
+        if not isinstance(payload, dict) or set(payload) != {"rows"} or not isinstance(payload["rows"], list):
+            raise ValueError("AI PDF extraction must be an object containing only a rows array")
+        lines = []
+        for item in payload["rows"]:
+            if not isinstance(item, dict) or set(item) != {"account_name", "debit", "credit"}:
+                raise ValueError("each AI row must contain exactly account_name, debit, and credit")
+            if not isinstance(item["debit"], str) or not isinstance(item["credit"], str):
+                raise TypeError("AI debit and credit must be exact Decimal strings")
+            try:
+                debit, credit = Decimal(item["debit"]), Decimal(item["credit"])
+            except Exception as exc:
+                raise ValueError("AI debit and credit must be valid Decimal strings") from exc
+            lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
+        result.append(TrialBalance(
+            TrialBalanceHeader(entity_name or path.stem, fy_start, fy_end), tuple(lines)
+        ))
+
+    call_ai(
+        [{"role": "user", "content": f"Extract leaf ledger accounts and Closing Balance only from PDF {path.name}. Return JSON {{\"rows\":[{{\"account_name\":string,\"debit\":decimal-string,\"credit\":decimal-string}}]}}."}],
+        user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
+    )
+    return result[0]

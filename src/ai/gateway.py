@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Any, Callable
 
 
 ZERO = Decimal("0")
@@ -83,7 +83,7 @@ def _append_record(record: UsageRecord) -> None:
 
 def _call_provider(messages: list[dict[str, str]], *, mock: bool) -> AIResponse:
     if mock:
-        return AIResponse("Mock response", os.getenv("AI_MODEL", "mock-model"), 0, 0)
+        return AIResponse(os.getenv("AI_MOCK_RESPONSE", "Mock response"), os.getenv("AI_MODEL", "mock-model"), 0, 0)
     base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
     api_key = os.getenv("AI_API_KEY", "").strip()
     model = os.getenv("AI_MODEL", "").strip()
@@ -118,6 +118,7 @@ def _call_provider(messages: list[dict[str, str]], *, mock: bool) -> AIResponse:
 def call_ai(
     messages: list[dict[str, str]], *, user_id: str | None, source_doc_id: str = "",
     feature: str, input_usd_per_1k: Decimal = ZERO, output_usd_per_1k: Decimal = ZERO,
+    validate_response: Callable[[str], None] | None = None,
 ) -> AIResponse:
     """Call mock or OpenAI-compatible provider and always append one usage row.
 
@@ -142,6 +143,8 @@ def call_ai(
         response = _call_provider(messages, mock=mock)
         model = response.model_name
         input_tokens, output_tokens = response.input_tokens, response.output_tokens
+        if validate_response is not None:
+            validate_response(response.content)
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate
     except Exception as exc:

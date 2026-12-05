@@ -16,12 +16,15 @@ def main() -> int:
         print(f"Missing or invalid mode for feature(s): {', '.join(invalid)}")
         return 1
     violations = []
+    f3_hybrid = any(feature.get("id") == 3 and feature.get("mode") == "hybrid" for feature in features)
     for package in (ROOT / "src" / "engine", ROOT / "src" / "ingest"):
         for path in package.rglob("*.py"):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
             for node in ast.walk(tree):
                 names = ([alias.name for alias in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
-                if any(name == "ai" or name.startswith(("ai.", "src.ai", "..ai")) for name in names):
+                allowed_f3_gateway = f3_hybrid and path == ROOT / "src" / "ingest" / "pdf_trial_balance.py"
+                if any((name == "ai" or name.startswith(("ai.", "src.ai", "..ai"))) and not
+                       (allowed_f3_gateway and name == "src.ai") for name in names):
                     violations.append(f"{path.relative_to(ROOT)}:{node.lineno}")
     if violations:
         print("AI imports in deterministic engine/ingest code: " + ", ".join(violations))

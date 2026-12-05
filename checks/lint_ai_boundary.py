@@ -25,11 +25,13 @@ def imports(path: Path) -> list[tuple[str, int]]:
 
 def main() -> int:
     violations = []
+    f3_gateway = ROOT / "src" / "ingest" / "pdf_trial_balance.py"
     for path in sorted((ROOT / "src").rglob("*.py")):
         in_ai = AI in path.parents or path == AI
         for name, line in imports(path):
             root_name = name.split(".", 1)[0]
-            if not in_ai and (root_name in CLIENTS or name == "src.ai" or name.startswith("src.ai.")):
+            allowed_f3_gateway = path == f3_gateway and name == "src.ai"
+            if not in_ai and (root_name in CLIENTS or ((name == "src.ai" or name.startswith("src.ai.")) and not allowed_f3_gateway)):
                 violations.append(f"{path.relative_to(ROOT)}:{line}: {name}")
             if in_ai and (name == "engine" or name.startswith("engine.") or name == "src.engine" or name.startswith("src.engine.")):
                 violations.append(f"{path.relative_to(ROOT)}:{line}: {name}")
