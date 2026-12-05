@@ -1,4 +1,21 @@
 {
+  "entity_name": "Isai Ragam",
+  "party_names": [
+    "Angel Travel Hub",
+    "B.I.Vincent Raj",
+    "Gems Traders",
+    "Jai Musicals",
+    "Keerthika Travels",
+    "Musicc Park",
+    "Nilas Textiles & Readymades",
+    "Raak Nursing & Paramedical College",
+    "Sakthi Murugan Company",
+    "Sampoorna Amusement Park",
+    "Shreejee Musicals",
+    "Srevaari Electrical & Hardwares",
+    "Sri Shanmuga Textiles",
+    "Zion Music"
+  ],
   "entity_type": "nonprofit",
   "source_url": "https://112.wpcdnnode.com/isairagam.org/wp-content/uploads/isai-ragam_trial-balance_april-2024-to-march-2025.pdf",
   "source_sha256": "3530630431d8d6de2eda36827287acb41af1a8dc0008f6e2c2efeab89fbaac3c",

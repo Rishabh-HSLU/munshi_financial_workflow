@@ -28,7 +28,7 @@ from src.schema import BALANCE_SHEET_HEADS
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests/fixtures/backtest"
 REPORT = ROOT / "reports/backtest_latest.json"
-DRAFT_ROOT = CORPUS.parent / "backtest_drafts"
+DRAFT_ROOT = REPORT.parent / "backtest_drafts"
 ZERO = Decimal(0)
 # Bound multimodal input by the supported model's full context, independently
 # of page count, image dimensions, or provider tokenization.

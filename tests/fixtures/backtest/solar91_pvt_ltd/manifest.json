@@ -1,4 +1,6 @@
 {
+  "entity_name": "Solar91 Project Four",
+  "party_names": ["Solar91 Cleantech Pvt Ltd", "Plus Pac Holding Pvt Ltd", "Hanuman Singh", "Navrtn Singh", "Axis Bank"],
   "entity_type": "company_schedule_iii",
   "source_url": "https://www.solar91.com/investor-files/financials-full-set-project4.pdf",
   "source_sha256": "1446d2be2f8332349178e6e7c64e5fc9a250c2a390b1ec90e1e2e7b1184d4b9f",

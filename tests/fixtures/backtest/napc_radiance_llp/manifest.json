@@ -1,4 +1,6 @@
 {
+  "entity_name": "NAPC Radiance",
+  "party_names": ["Axis Bank"],
   "entity_type": "partnership",
   "source_url": "https://www.radiancerealty.in/images/statutory-compliance/LLP_2021-22.pdf",
   "source_sha256": "776b88d6aadc7485d7047593b1f781eedb9839b5c2214af5682033f7f09ceb42",

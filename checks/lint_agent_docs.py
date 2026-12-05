@@ -1,22 +1,120 @@
-"""Keep the project map and runtime prerequisites visible in AGENTS.md."""
+"""Check the AGENTS.md map and the placement of generated files."""
 
 from pathlib import Path
+import re
+import subprocess
 
 
-def main() -> None:
-    root = Path(__file__).resolve().parents[1]
-    guide = (root / "AGENTS.md").read_text(encoding="utf-8")
-    assert len(guide.splitlines()) <= 50, "Keep AGENTS.md to 50 lines or fewer"
-    _, separator, remainder = guide.partition("```text\n")
-    tree, closing_fence, _ = remainder.partition("\n```")
-    assert separator and closing_fence, "Keep the folder map in a fenced text block"
-    for directory in ("api", "export"):
-        assert any(f"{directory}/" in line and "planned, empty" in line for line in tree.splitlines())
+ROOT = Path(__file__).resolve().parents[1]
+LINE_CAP = 150
+REPORTS = Path("reports")
+LOCAL_DIRECTORIES = {".agents", ".aws", ".codex", ".git", ".idea", ".venv"}
+TREE_ENTRY = re.compile(r"((?:│   |    )*(?:[├└]── )?)([\w.-]+)(/?)")
+ARTIFACT_DIRECTORY = {"debug", "diagnostics", "dumps", "report", "reports", "traces", "backtest_drafts"}
+ARTIFACT_NAME = re.compile(
+    r"(?:^|[._-])(?:debug|diagnostics?|dumps?|reports?|traces?)(?:[._-]|$)"
+    r"|^backtest(?:[._-].+)?\.(?:json|jsonl)$|\.log(?:\.\d+)?$|\.jsonl$",
+    re.IGNORECASE,
+)
+
+
+def documented_paths(guide: str) -> dict[Path, bool]:
+    lines = guide.splitlines()
+    if len(lines) > LINE_CAP:
+        raise ValueError(f"Keep AGENTS.md to {LINE_CAP} lines or fewer ({len(lines)} found).")
+    _, opening, remainder = guide.partition("```text\n")
+    tree, closing, _ = remainder.partition("\n```")
+    if not opening or not closing or not tree:
+        raise ValueError("Keep the directory map in a fenced text block in AGENTS.md.")
+
+    entries = {}
+    parents = []
+    for line in tree.splitlines():
+        match = TREE_ENTRY.fullmatch(line)
+        if not match or match[2] in {".", ".."}:
+            raise ValueError(f"Invalid AGENTS.md tree entry: {line!r}")
+        prefix, name, directory = match.groups()
+        depth = len(prefix) // 4
+        if depth > len(parents) or (prefix and not prefix.endswith("── ")):
+            raise ValueError(f"Missing parent directory in the AGENTS.md tree: {line!r}")
+        parents = parents[:depth]
+        path = Path(*parents, name)
+        if path in entries:
+            raise ValueError(f"Duplicate AGENTS.md tree entry: {path}")
+        entries[path] = bool(directory)
+        if directory:
+            parents.append(name)
+    return entries
+
+
+def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
+    actual = {path.relative_to(root) for path in root.iterdir()
+              if path.is_dir() and path.name not in LOCAL_DIRECTORIES | {"__pycache__"}}
+    for directory, subdirectories, files in (root / "src").walk():
+        if "__pycache__" in subdirectories:
+            subdirectories.remove("__pycache__")
+        actual.update((directory / name).relative_to(root) for name in subdirectories)
+        actual.update((directory / name).relative_to(root) for name in files if name.endswith(".py"))
+
+    violations = [f"Undocumented path: {path}" for path in sorted(actual - entries.keys())]
+    for path, directory in sorted(entries.items()):
+        if path == REPORTS and directory and not (root / path).exists():
+            continue
+        full_path = root / path
+        if not (full_path.is_dir() if directory else full_path.is_file()):
+            kind = "directory" if directory else "file"
+            violations.append(f"Documented {kind} is missing: {path}")
+    if entries.get(REPORTS) is not True:
+        violations.append("Document reports/ in the AGENTS.md tree.")
+    return violations
+
+
+def hygiene_violations(root: Path) -> list[str]:
+    violations = []
+    ignored = subprocess.run(["git", "check-ignore", "--no-index", "--quiet", "reports/"],
+                             cwd=root, check=False)
+    if ignored.returncode != 0:
+        violations.append("Git must ignore reports/. Add '/reports/' to .gitignore.")
+    if (root / REPORTS).is_symlink():
+        violations.append("reports/ must be a directory inside the repository.")
+    tracked = subprocess.run(["git", "ls-files", "-z", "--", "reports"],
+                             cwd=root, check=True, capture_output=True, text=True).stdout
+    violations.extend(f"Remove generated file from the Git index: {path}"
+                      for path in tracked.split("\0") if path)
+
+    for directory, subdirectories, files in root.walk():
+        excluded = {"__pycache__"}
+        if directory == root:
+            excluded |= LOCAL_DIRECTORIES | {REPORTS.name}
+        subdirectories[:] = [name for name in subdirectories if name not in excluded]
+        for name in files:
+            path = (directory / name).relative_to(root)
+            in_artifact_directory = any(part.casefold() in ARTIFACT_DIRECTORY for part in path.parts[:-1])
+            named_artifact = path.suffix != ".py" and ARTIFACT_NAME.search(name)
+            if in_artifact_directory or named_artifact:
+                violations.append(f"Move generated debug/report file to reports/: {path}")
+    return sorted(violations)
+
+
+def main() -> int:
+    guide = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    try:
+        entries = documented_paths(guide)
+    except ValueError as exc:
+        print(f"Doc-drift & hygiene sensor failed: {exc}")
+        return 1
+    violations = tree_violations(ROOT, entries) + hygiene_violations(ROOT)
     for requirement in ("Python 3.13+", "uv", "pdftotext", "pdftoppm",
                         "AI_BASE_URL", "reads environment variables", "does not auto-load `.env`"):
-        assert requirement in guide, f"AGENTS.md must document {requirement}"
-    print("AGENTS.md map and tooling sensor: OK")
+        if requirement not in guide:
+            violations.append(f"AGENTS.md must document {requirement}.")
+    if violations:
+        print("Doc-drift & hygiene sensor failed. Update AGENTS.md to match the repo and keep generated files in reports/.")
+        print("\n".join(violations))
+        return 1
+    print("Doc-drift & hygiene sensor: OK")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

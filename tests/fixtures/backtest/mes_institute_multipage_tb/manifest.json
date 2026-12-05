@@ -1,4 +1,6 @@
 {
+  "entity_name": "MES Institute of Management",
+  "party_names": ["The Mysore Education Society", "Mysore Education Society"],
   "entity_type": "educational_institution",
   "source_url": "https://mesiom.in/wp-content/uploads/2024/03/4.4.1-audited-and-extract.pdf",
   "source_sha256": "feb5b0d94c458d9011b40996a8e82c5fe01439f7da5e59527cdf3edbe85a3a7a",

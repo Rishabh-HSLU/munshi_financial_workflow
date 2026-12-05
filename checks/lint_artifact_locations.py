@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Reject spreadsheet, PDF, and CSV files outside tests/fixtures."""
+"""Keep spreadsheet, PDF, and CSV files in fixtures or generated reports."""
 
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[1]
-ALLOWED = (Path("tests") / "fixtures").as_posix()
+ALLOWED = (Path("tests/fixtures"), Path("reports"))
 FORBIDDEN_SUFFIXES = {".xlsx", ".xls", ".pdf", ".csv"}
 
 
@@ -14,11 +14,11 @@ def main() -> int:
     for path in ROOT.rglob("*"):
         if not path.is_file() or path.suffix.lower() not in FORBIDDEN_SUFFIXES:
             continue
-        relative = path.relative_to(ROOT).as_posix()
-        if not (relative == ALLOWED or relative.startswith(ALLOWED + "/")):
-            violations.append(relative)
+        relative = path.relative_to(ROOT)
+        if not any(relative.is_relative_to(directory) for directory in ALLOWED):
+            violations.append(relative.as_posix())
     if violations:
-        print("Restricted file types found outside tests/fixtures:")
+        print("Restricted file types found outside tests/fixtures and reports:")
         print("\n".join(sorted(violations)))
         return 1
     print("Restricted file locations: OK")
