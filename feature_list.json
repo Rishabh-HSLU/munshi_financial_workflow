@@ -36,10 +36,10 @@
   },
   {
     "id": 6,
-    "name": "Mock AI hook",
-    "description": "Add an ai/ hook that returns predictable placeholder mappings and adjustment purposes, separate from human overrides.",
+    "name": "AI Balance Sheet mapping and adjustment purposes",
+    "description": "Draft validated entity-specific Balance Sheet mappings and written adjustment purposes, with CA review and separate human overrides.",
     "mode": "probabilistic",
-    "passes": false
+    "passes": true
   },
   {
     "id": 7,

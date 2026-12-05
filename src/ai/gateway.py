@@ -191,7 +191,6 @@ def call_ai(
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate
         response = _completion(result, model, input_tokens, output_tokens)
-        model = response.model_name
         if validate_response is not None:
             validate_response(response.content)
     except Exception as exc:

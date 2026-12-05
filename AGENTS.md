@@ -6,6 +6,7 @@ init.sh
 feature_list.json
 progress.txt
 src/
+├── schema.py  (shared Balance Sheet heads)
 ├── ingest/
 ├── engine/
 ├── ai/
