@@ -1,26 +1,27 @@
 # F11 client PDF backtest
 
-Run the offline baseline from the project root.
+Run `./init.sh` for the full offline baseline. Run the corpus on its own from the project root with this command.
 
 ```bash
 uv run python -m checks.backtest --mode mock
 ```
 
-`./init.sh` runs the same mock command. To run live manually, export the Cohere compatibility URL, API key, and exchange rate described in `.env.example`, then run:
+Repeat `--case CASE_ID` to select cases by directory name. Each report covers the selected cases.
 
-```bash
-uv run python -m checks.backtest --mode live --max-inr-budget 50
-```
+Live runs require explicit authorization and the environment described in `.env.example`. Use `--mode live --max-inr-budget AMOUNT` with the authorized per-run cap. The runner reserves worst-case cost against the cap before each request and settles from F12 usage. Unknown usage keeps the reservation and stops subsequent live requests.
 
-The cap defaults to INR 50 per invocation. The gateway reserves worst-case input and output cost before transmission, then settles against F12 usage. Unknown usage keeps the reservation and stops subsequent live requests. The full input context reservation may block a request even when its eventual charge would have fit. Live mode writes `reports/backtest_latest.json` and defaults to `reports/backtest_usage.jsonl`. Mock mode writes `reports/backtest_mock.json` and defaults to `reports/backtest_mock_usage.jsonl`. F12 honors `AI_USAGE_LEDGER` in either mode. An exit code of 1 means at least one deterministic bug was found.
+| Mode | Report | Default usage ledger |
+| --- | --- | --- |
+| Mock | `reports/backtest_mock.json` | `reports/backtest_mock_usage.jsonl` |
+| Live | `reports/backtest_latest.json` | `reports/backtest_usage.jsonl` |
 
-A case with unresolved F6 mappings earns `pass_draft_review` when F7 quarantines the ledgers and F8 produces all three watermarked exports. The report links the generated files under `reports/backtest_drafts/` and lists the pending names by period. F11 checks the leaf reference for both final and draft statements. The final assets reference applies only to completed classifications.
+F12 honors `AI_USAGE_LEDGER` in either mode. The runner exits with code 1 if it finds a deterministic bug. Check the case statuses for fixture errors, model misses, and budget stops.
 
-Live cases and failed or review-bound mock cases link to a run-specific JSON trace under `reports/debug/<case_id>/`. Each period records the available F3 and F6 completions in attempt order, including rejected responses, plus extracted ledgers, mapping overrides and review decisions when those stages complete.
+The `debug_artifact` field links to a trace under `reports/debug/<case_id>/` for each live case and each failed or review-bound mock case. Traces record available F3 and F6 completions in attempt order, including rejected responses, and capture ledger and review data as each period progresses.
 
-For scanned Tally trees, the manifest records the observed column layout. Picard and Solar91 have a single signed closing column and a transaction footer. SVT has separate closing debit and credit columns and a closing footer. Vision transcribes rows in document order. F3 strips footer rows, removes expanded subtotals using exact same-side closing sums, and validates the surviving balances. A single matching child is sufficient for a predefined Tally group. Other subtotals require at least two consecutive children.
+A case with unresolved F6 mappings earns `pass_draft_review` when F7 quarantines the ledgers and F8 produces all three watermarked exports. The report lists pending ledgers by period and links to the exports under `reports/backtest_drafts/`. When the manifest supplies references, F11 checks leaf totals for both final and draft statements and checks total assets after classification is complete.
 
-Each of the eight active case directories has a `manifest.json` with publisher URL, original hash, input page locations, and expected outcome. Page numbers are one-based. The original PDFs are in `raw/`. Mock OCR rows and mappings are source-derived fixtures for testing the handoff through validation and compilation. The Salafi mock provides the offending ledger label to exercise the opening-difference guard. Reference mappings are for regression testing and have no CA sign-off.
+Each active `manifest.json` records the publisher URL, original hash, one-based input page numbers, and expected outcome. Scanned Tally cases also record their closing-column layout. The original PDFs are in `raw/`. Mock OCR rows and mappings exercise validation and compilation, including the Salafi opening-difference guard. Reference mappings are for regression testing and have no CA sign-off.
 
 | Case | Original trial balance pages | Expected check |
 | --- | --- | --- |

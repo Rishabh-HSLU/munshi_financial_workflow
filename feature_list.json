@@ -2,85 +2,85 @@
   {
     "id": 1,
     "name": "Canonical ledger schema",
-    "description": "Represent Current Year, Previous Year, timestamp, and source_doc_id in the canonical ledger schema.",
+    "description": "Validate canonical Trial Balance records with finite Decimal amounts, exact debit and credit equality for the current year and optional previous year, and a source ID and timezone-aware timestamp on each ledger line.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 2,
     "name": "Excel Trial Balance reader",
-    "description": "Add an ingest/ Excel Trial Balance reader that handles header clutter, Indian commas, Dr/Cr columns, and parent-group double counting.",
+    "description": "Read Excel Trial Balances into canonical leaf ledgers, handling header clutter, Indian digit grouping, Dr/Cr columns and tags, and indented parent subtotals.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 3,
     "name": "PDF Trial Balance reader",
-    "description": "Add an ingest/ PDF Trial Balance reader that handles multi-page tables, wrapped names, and carried-forward/grand-total rows.",
+    "description": "Extract closing leaf balances from PDF text with Poppler, handling multi-page tables, wrapped labels, and carry rows. Render pages for Vision when text is sparse or yields no ledger rows, then reconcile the extracted balances with deterministic checks.",
     "mode": "hybrid",
     "passes": true
   },
   {
     "id": 4,
     "name": "Core math & suspense validator",
-    "description": "Add an engine/ validator that checks debits = credits and flags Suspense A/c or opening differences.",
+    "description": "Validate exact period totals, audit negative-side normalization, reject opening differences, and block finalization for existing Suspense A/c or opt-in draft suspense plugs.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 5,
     "name": "Adjustments engine",
-    "description": "Add an engine/ for Depreciation, Accruals/Provisions, and Deferred Tax that requires a written purpose.",
+    "description": "Apply balanced current-year journal entries for depreciation, accruals and provisions, or deferred tax to a separate adjusted Trial Balance. Require a written purpose and retain the raw records and prior-year amounts.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 6,
     "name": "AI Balance Sheet mapping and adjustment purposes",
-    "description": "Draft validated entity-specific Balance Sheet mappings and written adjustment purposes, with CA review and separate human overrides.",
+    "description": "Draft written adjustment purposes and validate ledger mapping suggestions against approved entity heads. Flag missing heads or confidence below 0.80 for CA review and leave human overrides with the caller.",
     "mode": "probabilistic",
     "passes": true
   },
   {
     "id": 7,
     "name": "Multi-entity Balance Sheet compiler",
-    "description": "Compile canonical CY/PY statements with ledger drilldown for Company (Schedule III Division I), Partnership (with P&L Appropriation), and Proprietorship, with draft quarantine and exact reconciliation.",
+    "description": "Compile current-year and optional comparative Balance Sheets and P&L with ledger drilldown for Schedule III Division I companies, partnerships, and proprietorships. Include partner appropriation, draft quarantine, and exact reconciliation.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 8,
     "name": "Exporters & thin API",
-    "description": "Add export/ + api/ support for vertical Schedule III and Indian horizontal T-shape (Liabilities left, Assets right) exports to Excel, CSV, and PDF.",
+    "description": "Export Excel, CSV, and PDF with shared Decimal rounding, casting warnings, and opt-in watermarked drafts. Final Schedule III uses vertical presentation with income-based units. Partnership and proprietorship Balance Sheets also support a horizontal layout with equity and liabilities on the left. The stateless API delegates ingestion, compilation, and export.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 9,
     "name": "Tier 2/3 Hardening Pass",
-    "description": "Harden Excel Trial Balance footer handling and validate parent subtotal exclusion, exact Decimal amounts, clutter skipping, and audit metadata with additional fixture samples.",
+    "description": "Skip plain Total footers in Excel Trial Balances and verify leaf-only balances, exact Decimals, and audit metadata with the Tier 2 workbook fixture.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 10,
     "name": "Tier 2/3 Real-World Export Hardening",
-    "description": "Support legacy .xls Trial Balances, extract only Closing Balance columns when Opening/Transactions columns exist, and loudly flag or reject any 'Difference in Opening Balances' line.",
+    "description": "Read legacy .xls Trial Balances, select closing balances when opening and transaction columns are present, and reject Difference in Opening Balances rows. Cover all three behaviors with real workbook fixtures.",
     "mode": "deterministic",
     "passes": true
   },
   {
     "id": 11,
     "name": "High-variance backtest runner",
+    "description": "Run the eight-client PDF corpus with repeatable case filters in offline mock or live mode with F12-backed budget caps. Attribute failures by layer and nature, attach diagnostic traces, and verify watermarked draft exports with Pending CA Review.",
     "mode": "hybrid",
-    "passes": true,
-    "description": "Run the eight-client PDF corpus in offline mock or budget-capped live mode with F12 usage accounting and structured per-case failure attribution."
+    "passes": true
   },
   {
     "id": 12,
     "name": "AI Economics & Usage Ledger",
+    "description": "Meter the shared OpenAI-compatible gateway with exact Decimal USD and INR costs. Append attributed JSONL usage for successful and failed attempts, retain known billed usage on rejected responses, and support a zero-cost offline mock.",
     "mode": "deterministic",
-    "passes": true,
-    "description": "Add a provider-agnostic OpenAI-compatible AI gateway with an offline mock and exact Decimal usage/cost ledger records for every success and failure."
+    "passes": true
   }
 ]
