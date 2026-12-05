@@ -22,13 +22,26 @@ class PdfTrialBalanceTests(unittest.TestCase):
             financial_year_start=date(2025, 4, 1), financial_year_end=date(2026, 3, 31),
         )
 
-    def vision(self, rows, **metadata):
+    def vision(self, rows, *, response_template="{}", **metadata):
         with patch("src.ingest.pdf_trial_balance._extract_pages", return_value=[""]), \
              patch("src.ingest.pdf_trial_balance._render_page_images", return_value=[]), \
              patch("src.ingest.pdf_trial_balance.call_ai") as gateway:
-            gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](json.dumps({"rows": rows, **metadata}))
+            gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](
+                response_template.format(json.dumps({"rows": rows, **metadata}))
+            )
             trial = self.read()
+        self.assertEqual(gateway.call_args.kwargs["response_format"], {"type": "json_object"})
         return trial, gateway.call_args.args[0][0]["content"][0]["text"]
+
+    def test_vision_accepts_markdown_fenced_json(self):
+        rows = [
+            {"account_name": "Cash `[branch]`", "debit": "42", "credit": "0"},
+            {"account_name": "Capital", "debit": "0", "credit": "42"},
+        ]
+        for language in ("json", ""):
+            with self.subTest(language=language):
+                trial, _ = self.vision(rows, response_template=f"```{language}\n{{}}\n```")
+                self.assertEqual(len(trial.lines), 2)
 
     def test_vision_closing_only_prompt_and_indian_amounts(self):
         trial, prompt = self.vision([

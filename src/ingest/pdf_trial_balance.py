@@ -18,7 +18,7 @@ from PIL import Image
 from src.engine.suspense_validator import reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.ingest.excel_trial_balance import _amount
-from src.ai import call_ai
+from src.ai import call_ai, decode_json_response
 
 
 _FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|carried\s+over|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
@@ -249,7 +249,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
 
     def validate(content: str) -> None:
         try:
-            payload = json.loads(content)
+            payload = decode_json_response(content)
         except json.JSONDecodeError as exc:
             raise ValueError(f"AI PDF extraction returned invalid JSON: {exc}") from exc
         if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
@@ -323,6 +323,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             call_ai(
                 [{"role": "user", "content": [{"type": "text", "text": prompt}, *images]}],
                 user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
+                response_format={"type": "json_object"},
             )
             return result[0]
         except _VisionDiscrepancy as exc:

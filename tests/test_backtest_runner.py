@@ -37,7 +37,29 @@ class BacktestRunnerTests(unittest.TestCase):
                 self.assertEqual(main(), 0)
                 self.assertEqual(os.environ["AI_USAGE_LEDGER"], str(live.with_name("backtest_mock_usage.jsonl")))
             run.assert_called_once_with(CORPUS, live.with_name("backtest_mock.json"),
-                                        mode="mock", max_inr_budget=Decimal("50"))
+                                        mode="mock", max_inr_budget=Decimal("50"), case_ids=())
+
+    def test_cli_filters_to_requested_cases_and_rejects_unknown_ids(self):
+        selected = ["napc_radiance_llp", "picard_angst_pvt_ltd"]
+        args = ["backtest", "--mode", "mock", "--case", selected[0], "--case", selected[1]]
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()), \
+             patch("checks.backtest.REPORT", Path(directory) / "backtest_latest.json"), \
+             patch.dict(os.environ, {"AI_USAGE_LEDGER": str(Path(directory) / "usage.jsonl")}), \
+             patch("src.ai.gateway.urllib.request.urlopen") as network:
+            with patch("sys.argv", args):
+                self.assertEqual(main(), 0)
+            report = Path(directory) / "backtest_mock.json"
+            payload = json.loads(report.read_text())
+            self.assertCountEqual([case["case_id"] for case in payload["cases"]], selected)
+            self.assertEqual(Decimal(payload["total_cost_inr"]), 0)
+            with patch("sys.argv", [*args, "--case", "unknown"]), patch("sys.stderr", StringIO()) as stderr, \
+                 patch("checks.backtest.run_case") as run:
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn("Unknown backtest case ID(s): unknown", stderr.getvalue())
+                run.assert_not_called()
+            network.assert_not_called()
 
     def test_mock_corpus_uses_no_network_and_scores_all_eight_cases(self):
         with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
@@ -118,6 +140,7 @@ class BacktestRunnerTests(unittest.TestCase):
                         call_ai([], user_id="system", feature="F3")
                     provider.assert_called_once_with(
                         [], mock=False, model="command-a-vision-07-2025", max_output_tokens=8192,
+                        response_format=None,
                     )
             self.assertEqual(budget.spent, Decimal("2.125"))
             records = [json.loads(line) for line in ledger.read_text().splitlines()]

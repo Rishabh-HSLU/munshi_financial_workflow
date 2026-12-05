@@ -133,7 +133,8 @@ def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
 
 
 def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
-                   max_output_tokens: int | None = None) -> Any:
+                   max_output_tokens: int | None = None,
+                   response_format: dict[str, str] | None = None) -> Any:
     if mock:
         return {
             "choices": [{"message": {"content": os.getenv("AI_MOCK_RESPONSE", "Mock response")}}],
@@ -146,6 +147,8 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
     body = {"model": model, "messages": messages}
     if max_output_tokens is not None:
         body["max_tokens"] = max_output_tokens
+    if response_format is not None:
+        body["response_format"] = response_format
     request_body = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}/chat/completions", data=request_body,
@@ -185,6 +188,7 @@ def call_ai(
     messages: list[dict[str, Any]], *, user_id: str | None, source_doc_id: str = "",
     feature: str, input_usd_per_1k: Decimal | None = None, output_usd_per_1k: Decimal | None = None,
     validate_response: Callable[[str], None] | None = None,
+    response_format: dict[str, str] | None = None,
 ) -> AIResponse:
     """Call mock or OpenAI-compatible provider and always append one usage row.
 
@@ -225,9 +229,10 @@ def call_ai(
             policy.before_request(model, input_rate, output_rate, exchange_rate)
             reserved = True
             result = _call_provider(messages, mock=False, model=model,
-                                    max_output_tokens=policy.max_output_tokens)
+                                    max_output_tokens=policy.max_output_tokens,
+                                    response_format=response_format)
         else:
-            result = _call_provider(messages, mock=mock, model=model)
+            result = _call_provider(messages, mock=mock, model=model, response_format=response_format)
         input_tokens, output_tokens = _token_usage(result)
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate

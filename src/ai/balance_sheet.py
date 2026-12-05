@@ -9,6 +9,7 @@ from typing import Literal
 from src.schema import MAPPING_REVIEW_THRESHOLD, approved_heads
 
 from .gateway import call_ai
+from .json_response import decode_json_response
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,11 +40,21 @@ def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return result
 
 
-def _response_object(content: str) -> dict[str, object]:
+def _response_object(content: str, *, allow_mapping_array: bool = False) -> dict[str, object]:
     try:
-        result = json.loads(content, object_pairs_hook=_unique_object)
+        result = decode_json_response(content, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as exc:
         raise ValueError("F6 response must be a JSON object") from exc
+    if allow_mapping_array and isinstance(result, list):
+        mappings = {}
+        for row in result:
+            if not isinstance(row, dict) or not isinstance(row.get("ledger_name"), str):
+                raise ValueError("Each F6 mapping array item requires a ledger_name string")
+            name = row["ledger_name"]
+            if name in mappings:
+                raise ValueError(f"F6 response contains duplicate ledger name {name!r}")
+            mappings[name] = {key: value for key, value in row.items() if key != "ledger_name"}
+        return mappings
     if not isinstance(result, dict):
         raise ValueError("F6 response must be a JSON object")
     return result
@@ -89,7 +100,7 @@ def suggest_head_mappings(
     suggestions: list[HeadSuggestion] = []
 
     def validate(content: str) -> None:
-        response = _response_object(content)
+        response = _response_object(content, allow_mapping_array=True)
         if response.keys() != ledgers.keys():
             raise ValueError("F6 response must include each input ledger name exactly once")
         for name in ledgers:
@@ -120,6 +131,7 @@ def suggest_head_mappings(
             })},
         ],
         user_id=user_id, source_doc_id=source_doc_id, feature="F6", validate_response=validate,
+        response_format={"type": "json_object"},
     )
     return tuple(suggestions)
 

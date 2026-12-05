@@ -283,12 +283,20 @@ def _case_order(directory: Path) -> tuple[bool, int, int, str]:
     return False, page_count, input_bytes, directory.name
 
 
-def run_corpus(corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal) -> int:
+def run_corpus(
+    corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal, case_ids: tuple[str, ...] = (),
+) -> int:
     budget = Budget(max_inr_budget)
     directories = {path.parent for path in corpus.glob("*/manifest.json")}
     directories.update(corpus / path.stem for path in (corpus / "raw").glob("*.pdf"))
     if not directories:
         raise FixtureError(f"No backtest cases found in {corpus}")
+    if case_ids:
+        available = {directory.name: directory for directory in directories}
+        unknown = set(case_ids) - available.keys()
+        if unknown:
+            raise FixtureError(f"Unknown backtest case ID(s): {', '.join(sorted(unknown))}")
+        directories = {available[case_id] for case_id in case_ids}
     results = [run_case(directory, mode=mode, budget=budget) for directory in sorted(directories, key=_case_order)]
     payload = {
         "mode": mode,
@@ -317,6 +325,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("mock", "live"), required=True)
     parser.add_argument("--max-inr-budget", default="50")
+    parser.add_argument("--case", action="append", default=[], metavar="CASE_ID",
+                        help="Run only this case ID. Repeat to select multiple cases.")
     args = parser.parse_args()
     try:
         limit = _amount(args.max_inr_budget)
@@ -325,7 +335,10 @@ def main() -> int:
     report = REPORT if args.mode == "live" else REPORT.with_name("backtest_mock.json")
     ledger_name = "backtest_usage.jsonl" if args.mode == "live" else "backtest_mock_usage.jsonl"
     os.environ.setdefault("AI_USAGE_LEDGER", str(report.with_name(ledger_name)))
-    return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit)
+    try:
+        return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit, case_ids=tuple(args.case))
+    except FixtureError as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":
