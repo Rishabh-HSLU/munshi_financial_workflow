@@ -1,0 +1,276 @@
+{
+  "case_id": "proprietorship_01_icai_english",
+  "entity_name": "Shri Mittal",
+  "entity_type": "proprietorship",
+  "language": "en",
+  "source_type": "icai_exercise",
+  "source_url": "https://resource.cdn.icai.org/88110bos-aps2240-ch7u1.pdf#page=44",
+  "source_notes": "Foundation Accounting Ch. 7, Unit 1, Illustration 9, PDF pages 44–45. Combined TB rows split by side. Closing stock, GST setoff and answer amounts follow the worked solution.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2021-04-01",
+  "financial_year_end": "2022-03-31",
+  "adjustments": [
+    {
+      "adjustment_id": "A01",
+      "adjustment_type": "accrual_provision",
+      "source": "human",
+      "purpose": "Recognise the INR 100,000 closing stock and offset the trading inventory charge.",
+      "lines": [
+        {
+          "account_name": "Closing inventory",
+          "debit": "100000",
+          "credit": "0",
+          "period": "CY"
+        },
+        {
+          "account_name": "Inventory closing movement",
+          "debit": "0",
+          "credit": "100000",
+          "period": "CY"
+        }
+      ]
+    },
+    {
+      "adjustment_id": "A02",
+      "adjustment_type": "accrual_provision",
+      "source": "human",
+      "purpose": "Set off output IGST against eligible input CGST and SGST as specified in the worked example.",
+      "lines": [
+        {
+          "account_name": "Output IGST",
+          "debit": "15000",
+          "credit": "0",
+          "period": "CY"
+        },
+        {
+          "account_name": "Input CGST",
+          "debit": "0",
+          "credit": "9000",
+          "period": "CY"
+        },
+        {
+          "account_name": "Input SGST",
+          "debit": "0",
+          "credit": "6000",
+          "period": "CY"
+        }
+      ]
+    }
+  ],
+  "appropriation_rules": {},
+  "expected_outcome": "final",
+  "expected_net_profit": "183000",
+  "expected_total_assets": "1535000",
+  "expected_warnings": [],
+  "expected_blocks": [],
+  "expected_mappings": {
+    "Capital": {
+      "head": "Proprietor's capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Purchases": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Sales": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Opening inventory": {
+      "head": "Expenses",
+      "sub_head": "Inventory movement",
+      "is_contra": false
+    },
+    "Trade receivables": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade payables": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "14% bank loan": {
+      "head": "Long-term borrowings",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Bank overdraft": {
+      "head": "Short-term borrowings",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Salaries": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Advertising": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Other expenses": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Sales returns": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Purchase returns": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Furniture": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Building": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Cash in hand": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Input CGST": {
+      "head": "Other assets",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Input SGST": {
+      "head": "Other assets",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Output IGST": {
+      "head": "Other liabilities",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Closing inventory": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Inventory closing movement": {
+      "head": "Expenses",
+      "sub_head": "Inventory movement",
+      "is_contra": true
+    }
+  },
+  "expected_layouts": [
+    "vertical",
+    "horizontal"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Capital",
+      "debit": "0",
+      "credit": "870000"
+    },
+    {
+      "account_name": "Purchases",
+      "debit": "605000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Sales",
+      "debit": "0",
+      "credit": "1210000"
+    },
+    {
+      "account_name": "Opening inventory",
+      "debit": "72000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade receivables",
+      "debit": "90000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade payables",
+      "debit": "0",
+      "credit": "170000"
+    },
+    {
+      "account_name": "14% bank loan",
+      "debit": "0",
+      "credit": "200000"
+    },
+    {
+      "account_name": "Bank overdraft",
+      "debit": "0",
+      "credit": "112000"
+    },
+    {
+      "account_name": "Salaries",
+      "debit": "270000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Advertising",
+      "debit": "110000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Other expenses",
+      "debit": "60000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Sales returns",
+      "debit": "40000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Purchase returns",
+      "debit": "0",
+      "credit": "30000"
+    },
+    {
+      "account_name": "Furniture",
+      "debit": "450000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Building",
+      "debit": "890000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Cash in hand",
+      "debit": "2000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Input CGST",
+      "debit": "9000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Input SGST",
+      "debit": "9000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Output IGST",
+      "debit": "0",
+      "credit": "15000"
+    }
+  ]
+}

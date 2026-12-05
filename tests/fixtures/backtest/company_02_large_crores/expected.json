@@ -1,0 +1,259 @@
+{
+  "case_id": "company_02_large_crores",
+  "entity_name": "Narmada Packaging Private Limited",
+  "entity_type": "company_schedule_iii",
+  "language": "en",
+  "source_type": "synthetic",
+  "source_url": null,
+  "source_notes": "Locally constructed fixture.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_outcome": "final",
+  "expected_net_profit": "93598000",
+  "expected_total_assets": "541598000",
+  "expected_warnings": [
+    "F8 crores casting (children minus subtotal): Total Income -0.01, Assets -0.01, Liabilities +0.01."
+  ],
+  "expected_blocks": [
+    "F8 rejects rupees, hundreds and thousands for final Schedule III at this income."
+  ],
+  "expected_mappings": {
+    "Sales - packaging": {
+      "head": "Revenue",
+      "sub_head": "Operations",
+      "is_contra": false
+    },
+    "Interest received": {
+      "head": "Revenue",
+      "sub_head": "Other income",
+      "is_contra": false
+    },
+    "Materials consumed": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Factory payroll": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Freight and utilities": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Finance costs": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Depreciation expense": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Current tax expense": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Production equipment": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Accumulated depreciation": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Finished goods": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade receivables": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Bank current account": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Equity share capital": {
+      "head": "Share capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Opening retained earnings": {
+      "head": "Reserves and surplus",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Term loan": {
+      "head": "Long-term borrowings",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Working capital limit drawn": {
+      "head": "Short-term borrowings",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade payables": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Current tax payable": {
+      "head": "Short-term provisions",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Sales - packaging",
+      "debit": "0",
+      "credit": "999949000"
+    },
+    {
+      "account_name": "Interest received",
+      "debit": "0",
+      "credit": "149000"
+    },
+    {
+      "account_name": "Materials consumed",
+      "debit": "730000000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Factory payroll",
+      "debit": "95000000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Freight and utilities",
+      "debit": "28000000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Finance costs",
+      "debit": "9000000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Depreciation expense",
+      "debit": "13500000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Current tax expense",
+      "debit": "31000000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Production equipment",
+      "debit": "252000000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Accumulated depreciation",
+      "debit": "0",
+      "credit": "46500000"
+    },
+    {
+      "account_name": "Finished goods",
+      "debit": "126249000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade receivables",
+      "debit": "182100000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Bank current account",
+      "debit": "27749000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Equity share capital",
+      "debit": "0",
+      "credit": "100000000"
+    },
+    {
+      "account_name": "Opening retained earnings",
+      "debit": "0",
+      "credit": "67300000"
+    },
+    {
+      "account_name": "Term loan",
+      "debit": "0",
+      "credit": "154850000"
+    },
+    {
+      "account_name": "Working capital limit drawn",
+      "debit": "0",
+      "credit": "55000000"
+    },
+    {
+      "account_name": "Trade payables",
+      "debit": "0",
+      "credit": "40250000"
+    },
+    {
+      "account_name": "Current tax payable",
+      "debit": "0",
+      "credit": "30600000"
+    }
+  ],
+  "expected_total_income": "1000098000",
+  "allowed_display_units": [
+    "lakhs",
+    "millions",
+    "crores"
+  ],
+  "blocked_display_units": [
+    "rupees",
+    "hundreds",
+    "thousands"
+  ],
+  "expected_rounding_warnings": [
+    {
+      "unit": "crores",
+      "subtotal": "Statement of P&L / Total Income",
+      "period": "CY",
+      "rounded_subtotal": "100.01",
+      "rounded_children": "100.00",
+      "difference": "-0.01"
+    },
+    {
+      "unit": "crores",
+      "subtotal": "Balance Sheet / Assets",
+      "period": "CY",
+      "rounded_subtotal": "54.16",
+      "rounded_children": "54.15",
+      "difference": "-0.01"
+    },
+    {
+      "unit": "crores",
+      "subtotal": "Balance Sheet / Liabilities",
+      "period": "CY",
+      "rounded_subtotal": "28.07",
+      "rounded_children": "28.08",
+      "difference": "0.01"
+    }
+  ]
+}

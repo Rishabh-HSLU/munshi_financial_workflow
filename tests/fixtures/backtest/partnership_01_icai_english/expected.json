@@ -1,0 +1,199 @@
+{
+  "case_id": "partnership_01_icai_english",
+  "entity_name": "MNO Partnership (ICAI MTP adaptation)",
+  "entity_type": "partnership",
+  "language": "en",
+  "source_type": "icai_mtp_adapted",
+  "source_url": "https://boslive.icai.org/mock_test_paper/MTP_12_20_QUESTIONS_1696595034.pdf#page=2",
+  "source_notes": "ICAI MTP Q2(a), pre-transfer TB. Sales and operating costs disaggregate the published net profit. Opening capitals equal the stated capital balances. N remuneration is a fixture deed term.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2022-04-01",
+  "financial_year_end": "2023-03-31",
+  "adjustments": [],
+  "appropriation_rules": {
+    "M": {
+      "ratio_percent": "50",
+      "interest_on_capital": "13600",
+      "remuneration": "0"
+    },
+    "N": {
+      "ratio_percent": "30",
+      "interest_on_capital": "9000",
+      "remuneration": "18000"
+    },
+    "O": {
+      "ratio_percent": "20",
+      "interest_on_capital": "4600",
+      "remuneration": "0"
+    }
+  },
+  "expected_outcome": "final",
+  "expected_net_profit": "248600",
+  "expected_total_assets": "560000",
+  "expected_warnings": [],
+  "expected_blocks": [],
+  "expected_mappings": {
+    "Machinery at cost": {
+      "head": "Property, plant and equipment",
+      "sub_head": "Machinery",
+      "is_contra": false
+    },
+    "Accumulated depreciation on machinery": {
+      "head": "Property, plant and equipment",
+      "sub_head": "Machinery",
+      "is_contra": true
+    },
+    "Inventory": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade receivables": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade payables": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "M capital": {
+      "head": "Partners' capital accounts",
+      "sub_head": "M",
+      "is_contra": false
+    },
+    "N capital": {
+      "head": "Partners' capital accounts",
+      "sub_head": "N",
+      "is_contra": false
+    },
+    "O capital": {
+      "head": "Partners' capital accounts",
+      "sub_head": "O",
+      "is_contra": false
+    },
+    "M drawings": {
+      "head": "Partners' drawings",
+      "sub_head": "M",
+      "is_contra": true
+    },
+    "N drawings": {
+      "head": "Partners' drawings",
+      "sub_head": "N",
+      "is_contra": true
+    },
+    "O drawings": {
+      "head": "Partners' drawings",
+      "sub_head": "O",
+      "is_contra": true
+    },
+    "Cash at bank": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Sales": {
+      "head": "Revenue",
+      "sub_head": "Trading",
+      "is_contra": false
+    },
+    "Trading and operating costs": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Machinery at cost",
+      "debit": "200000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Accumulated depreciation on machinery",
+      "debit": "0",
+      "credit": "80000"
+    },
+    {
+      "account_name": "Inventory",
+      "debit": "137400",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade receivables",
+      "debit": "124000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade payables",
+      "debit": "0",
+      "credit": "169400"
+    },
+    {
+      "account_name": "M capital",
+      "debit": "0",
+      "credit": "136000"
+    },
+    {
+      "account_name": "N capital",
+      "debit": "0",
+      "credit": "90000"
+    },
+    {
+      "account_name": "O capital",
+      "debit": "0",
+      "credit": "46000"
+    },
+    {
+      "account_name": "M drawings",
+      "debit": "50000",
+      "credit": "0"
+    },
+    {
+      "account_name": "N drawings",
+      "debit": "46000",
+      "credit": "0"
+    },
+    {
+      "account_name": "O drawings",
+      "debit": "34000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Cash at bank",
+      "debit": "178600",
+      "credit": "0"
+    },
+    {
+      "account_name": "Sales",
+      "debit": "0",
+      "credit": "1248600"
+    },
+    {
+      "account_name": "Trading and operating costs",
+      "debit": "1000000",
+      "credit": "0"
+    }
+  ],
+  "expected_appropriation": {
+    "M": {
+      "residual_profit_share": "101700",
+      "drawings": "50000"
+    },
+    "N": {
+      "residual_profit_share": "61020",
+      "drawings": "46000"
+    },
+    "O": {
+      "residual_profit_share": "40680",
+      "drawings": "34000"
+    }
+  },
+  "appropriation_notes": "Interest is 10% of opening fixed capital. Apply N remuneration of INR 18,000 before splitting residual profit 5:3:2. Drawings reduce partner current accounts."
+}

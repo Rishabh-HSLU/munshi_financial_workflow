@@ -1,0 +1,187 @@
+{
+  "case_id": "company_03_messy_tally_xlsx",
+  "entity_name": "Vindhya Switchgear Private Limited",
+  "entity_type": "company_schedule_iii",
+  "language": "en",
+  "source_type": "tally_sample_adapted",
+  "source_url": "https://help.tallysolutions.com/wp-content/uploads/2023/11/Ledger-with-opening-balance-and-multiple-bill-wise-details.zip",
+  "source_notes": "TallyPrime public opening-balance import sample, Ledger tab rows 2–13. Four party balances reused as closing figures. Remaining balances and export formatting are fixture additions.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_outcome": "final",
+  "expected_net_profit": "621500",
+  "expected_total_assets": "1116500",
+  "expected_warnings": [
+    "F7 abnormal_sign: PNB collection account CY -18500 against Cash and cash equivalents. Review bank classification."
+  ],
+  "expected_blocks": [],
+  "expected_mappings": {
+    "ABC Company Limited": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "National Traders": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Anish Pvt Ltd": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Rahul Pvt Ltd": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "SBI current account": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "PNB collection account": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Finished stock": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Assembly equipment": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Sales - switchgear": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Materials consumed": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Factory wages": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Freight outward": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Share capital": {
+      "head": "Share capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Secured term loan": {
+      "head": "Long-term borrowings",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "ABC Company Limited",
+      "debit": "10000",
+      "credit": "0"
+    },
+    {
+      "account_name": "National Traders",
+      "debit": "0",
+      "credit": "15000"
+    },
+    {
+      "account_name": "Anish Pvt Ltd",
+      "debit": "7000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Rahul Pvt Ltd",
+      "debit": "8000",
+      "credit": "0"
+    },
+    {
+      "account_name": "SBI current account",
+      "debit": "125000",
+      "credit": "0"
+    },
+    {
+      "account_name": "PNB collection account",
+      "debit": "0",
+      "credit": "18500"
+    },
+    {
+      "account_name": "Finished stock",
+      "debit": "275000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Assembly equipment",
+      "debit": "710000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Sales - switchgear",
+      "debit": "0",
+      "credit": "1726500"
+    },
+    {
+      "account_name": "Materials consumed",
+      "debit": "845000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Factory wages",
+      "debit": "205000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Freight outward",
+      "debit": "55000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Share capital",
+      "debit": "0",
+      "credit": "400000"
+    },
+    {
+      "account_name": "Secured term loan",
+      "debit": "0",
+      "credit": "80000"
+    }
+  ],
+  "expected_normalized_lines": {
+    "Sales - switchgear": {
+      "debit": "0",
+      "credit": "1726500"
+    },
+    "Factory wages": {
+      "debit": "205000",
+      "credit": "0"
+    }
+  },
+  "expected_ignored_rows": [
+    "Sundry Debtors",
+    "Sundry Creditors",
+    "Bank Accounts",
+    "Other Ledgers",
+    "Grand Total"
+  ]
+}

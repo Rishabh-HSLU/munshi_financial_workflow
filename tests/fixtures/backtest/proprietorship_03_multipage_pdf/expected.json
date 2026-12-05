@@ -1,0 +1,160 @@
+{
+  "case_id": "proprietorship_03_multipage_pdf",
+  "entity_name": "Shree Balaji Grain Store",
+  "entity_type": "proprietorship",
+  "language": "en",
+  "source_type": "tally_format_adapted",
+  "source_url": "https://help.tallysolutions.com/tally/trial-balance-tally/",
+  "source_notes": "TallyHelp trial balance report options informed the layout. Grain-store amounts and PDF are locally constructed.",
+  "ca_verified": false,
+  "input_file": "trial_balance.pdf",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_outcome": "final",
+  "expected_net_profit": "175500",
+  "expected_total_assets": "457000",
+  "expected_warnings": [],
+  "expected_blocks": [],
+  "expected_mappings": {
+    "Cash in hand": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Bank of Baroda current account": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade receivables - village retailers": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Display shelves": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Accumulated depreciation": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Closing grain stock": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Proprietor capital": {
+      "head": "Proprietor's capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade payables - wholesale market": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Drawings": {
+      "head": "Proprietor's drawings",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Grain sales": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Grain cost of sales": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Rent and mandi handling": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Cash in hand",
+      "debit": "32750",
+      "credit": "0"
+    },
+    {
+      "account_name": "Bank of Baroda current account",
+      "debit": "104250",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade receivables - village retailers",
+      "debit": "87000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Display shelves",
+      "debit": "138000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Accumulated depreciation",
+      "debit": "0",
+      "credit": "24000"
+    },
+    {
+      "account_name": "Closing grain stock",
+      "debit": "119000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Proprietor capital",
+      "debit": "0",
+      "credit": "227500"
+    },
+    {
+      "account_name": "Trade payables - wholesale market",
+      "debit": "0",
+      "credit": "85800"
+    },
+    {
+      "account_name": "Drawings",
+      "debit": "31800",
+      "credit": "0"
+    },
+    {
+      "account_name": "Grain sales",
+      "debit": "0",
+      "credit": "869500"
+    },
+    {
+      "account_name": "Grain cost of sales",
+      "debit": "642000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Rent and mandi handling",
+      "debit": "52000",
+      "credit": "0"
+    }
+  ],
+  "expected_ingest": {
+    "method": "pdf_text",
+    "page_count": 2,
+    "amount_basis": "closing_balance_only",
+    "ignored": [
+      "repeated headers",
+      "opening balances",
+      "transactions",
+      "page totals"
+    ],
+    "wrapped_label": "Trade receivables - village retailers"
+  }
+}

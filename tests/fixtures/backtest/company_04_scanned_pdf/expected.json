@@ -1,0 +1,155 @@
+{
+  "case_id": "company_04_scanned_pdf",
+  "entity_name": "Kaveri Pump Repairs Private Limited",
+  "entity_type": "company_schedule_iii",
+  "language": "en",
+  "source_type": "synthetic",
+  "source_url": null,
+  "source_notes": "Locally constructed fixture.",
+  "ca_verified": false,
+  "input_file": "trial_balance.pdf",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_outcome": "final",
+  "expected_net_profit": "261250",
+  "expected_total_assets": "1293750",
+  "expected_warnings": [
+    "F3 text pass is empty and must fall back to Vision."
+  ],
+  "expected_blocks": [],
+  "expected_mappings": {
+    "Shop equipment": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Accumulated depreciation": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Spare parts stock": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade receivables": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Cash and bank": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Equity share capital": {
+      "head": "Share capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade payables": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Term loan": {
+      "head": "Long-term borrowings",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Repair service revenue": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Workshop payroll": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Parts consumed": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Shop utilities": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Shop equipment",
+      "debit": "960000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Accumulated depreciation",
+      "debit": "0",
+      "credit": "180000"
+    },
+    {
+      "account_name": "Spare parts stock",
+      "debit": "214350",
+      "credit": "0"
+    },
+    {
+      "account_name": "Trade receivables",
+      "debit": "136920",
+      "credit": "0"
+    },
+    {
+      "account_name": "Cash and bank",
+      "debit": "162480",
+      "credit": "0"
+    },
+    {
+      "account_name": "Equity share capital",
+      "debit": "0",
+      "credit": "650000"
+    },
+    {
+      "account_name": "Trade payables",
+      "debit": "0",
+      "credit": "102500"
+    },
+    {
+      "account_name": "Term loan",
+      "debit": "0",
+      "credit": "280000"
+    },
+    {
+      "account_name": "Repair service revenue",
+      "debit": "0",
+      "credit": "1140000"
+    },
+    {
+      "account_name": "Workshop payroll",
+      "debit": "565000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Parts consumed",
+      "debit": "264000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Shop utilities",
+      "debit": "49750",
+      "credit": "0"
+    }
+  ],
+  "expected_ingest": {
+    "method": "vision_fallback",
+    "selectable_text": false,
+    "page_count": 1
+  }
+}

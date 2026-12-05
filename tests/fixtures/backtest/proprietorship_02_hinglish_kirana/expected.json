@@ -1,0 +1,198 @@
+{
+  "case_id": "proprietorship_02_hinglish_kirana",
+  "entity_name": "Gupta Mohalla Kirana",
+  "entity_type": "proprietorship",
+  "language": "hinglish",
+  "source_type": "synthetic",
+  "source_url": null,
+  "source_notes": "Locally constructed fixture.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_outcome": "final",
+  "expected_net_profit": "154100",
+  "expected_total_assets": "498000",
+  "expected_warnings": [
+    "F6 flags Chai Pani (mock 0.63) and Udhari Party (mock 0.74) for CA review."
+  ],
+  "expected_blocks": [
+    "F7 final compilation requires CA-approved mappings for both low-confidence suggestions."
+  ],
+  "expected_mappings": {
+    "Galla Cash": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "UPI bank settlement": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Kirana closing stock": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Udhari Party": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "CGST Input": {
+      "head": "Other assets",
+      "sub_head": "GST input credit",
+      "is_contra": false
+    },
+    "SGST Input": {
+      "head": "Other assets",
+      "sub_head": "GST input credit",
+      "is_contra": false
+    },
+    "Fridge aur Rack": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Malik Poonji": {
+      "head": "Proprietor's capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Malik Aaharan": {
+      "head": "Proprietor's drawings",
+      "sub_head": "General",
+      "is_contra": true
+    },
+    "Thok Party Baki": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Counter Bikri": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Maal Kharid adjusted": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Dukaan Kiraya": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Chai Pani": {
+      "head": "Expenses",
+      "sub_head": "Staff refreshments",
+      "is_contra": false
+    },
+    "Bijli aur delivery": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Galla Cash",
+      "debit": "43800",
+      "credit": "0"
+    },
+    {
+      "account_name": "UPI bank settlement",
+      "debit": "78500",
+      "credit": "0"
+    },
+    {
+      "account_name": "Kirana closing stock",
+      "debit": "215000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Udhari Party",
+      "debit": "51200",
+      "credit": "0"
+    },
+    {
+      "account_name": "CGST Input",
+      "debit": "8750",
+      "credit": "0"
+    },
+    {
+      "account_name": "SGST Input",
+      "debit": "8750",
+      "credit": "0"
+    },
+    {
+      "account_name": "Fridge aur Rack",
+      "debit": "92000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Malik Poonji",
+      "debit": "0",
+      "credit": "290000"
+    },
+    {
+      "account_name": "Malik Aaharan",
+      "debit": "45000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Thok Party Baki",
+      "debit": "0",
+      "credit": "98900"
+    },
+    {
+      "account_name": "Counter Bikri",
+      "debit": "0",
+      "credit": "1230000"
+    },
+    {
+      "account_name": "Maal Kharid adjusted",
+      "debit": "968000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Dukaan Kiraya",
+      "debit": "66000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Chai Pani",
+      "debit": "9600",
+      "credit": "0"
+    },
+    {
+      "account_name": "Bijli aur delivery",
+      "debit": "32300",
+      "credit": "0"
+    }
+  ],
+  "f6_review_threshold": "0.80",
+  "f6_mock_suggestions": [
+    {
+      "ledger_name": "Chai Pani",
+      "head": null,
+      "confidence": "0.63",
+      "needs_ca_review": true
+    },
+    {
+      "ledger_name": "Udhari Party",
+      "head": "Trade receivables",
+      "confidence": "0.74",
+      "needs_ca_review": true
+    }
+  ],
+  "outcome_condition": "Final after CA confirms staff refreshments and customer receivables."
+}

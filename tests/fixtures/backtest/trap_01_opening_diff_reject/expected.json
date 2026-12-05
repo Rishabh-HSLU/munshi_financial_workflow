@@ -1,0 +1,120 @@
+{
+  "case_id": "trap_01_opening_diff_reject",
+  "entity_name": "Kota Pipe and Fittings",
+  "entity_type": "proprietorship",
+  "language": "en",
+  "source_type": "tally_format_adapted",
+  "source_url": "https://help.tallysolutions.com/tally/trial-balance-tally/#balancing-difference-in-opening-balances",
+  "source_notes": "TallyHelp documents the opening difference row. The ledger figures and mismatch are locally constructed.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {},
+  "expected_outcome": "hard_reject",
+  "expected_net_profit": "54000",
+  "expected_total_assets": "219000",
+  "expected_warnings": [],
+  "expected_blocks": [
+    "Hard-stop at ingestion and F4, including draft mode. No statement or export may be produced."
+  ],
+  "expected_mappings": {
+    "Cash": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Bank current account": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Stock": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Capital": {
+      "head": "Proprietor's capital",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Trade payables": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Net sales": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Adjusted purchases": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Store expenses": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Difference in Opening Balances": {
+      "head": null,
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Cash",
+      "debit": "25000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Bank current account",
+      "debit": "74000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Stock",
+      "debit": "120000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Capital",
+      "debit": "0",
+      "credit": "140000"
+    },
+    {
+      "account_name": "Trade payables",
+      "debit": "0",
+      "credit": "48000"
+    },
+    {
+      "account_name": "Net sales",
+      "debit": "0",
+      "credit": "530000"
+    },
+    {
+      "account_name": "Adjusted purchases",
+      "debit": "390000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Store expenses",
+      "debit": "86000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Difference in Opening Balances",
+      "debit": "23000",
+      "credit": "0"
+    }
+  ],
+  "expected_opening_difference": "23000",
+  "metrics_basis": "Diagnostic-only figures from known ledgers, excluding the opening difference. No official financial metrics are emitted."
+}

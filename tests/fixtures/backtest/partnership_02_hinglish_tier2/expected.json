@@ -1,0 +1,190 @@
+{
+  "case_id": "partnership_02_hinglish_tier2",
+  "entity_name": "Sagar Hardware and Sanitary",
+  "entity_type": "partnership",
+  "language": "hinglish",
+  "source_type": "synthetic",
+  "source_url": null,
+  "source_notes": "Locally constructed fixture.",
+  "ca_verified": false,
+  "input_file": "trial_balance.xlsx",
+  "currency": "INR",
+  "financial_year_start": "2024-04-01",
+  "financial_year_end": "2025-03-31",
+  "adjustments": [],
+  "appropriation_rules": {
+    "Deepak": {
+      "ratio_percent": "60",
+      "interest_on_capital": "0",
+      "remuneration": "0"
+    },
+    "Nitin": {
+      "ratio_percent": "40",
+      "interest_on_capital": "0",
+      "remuneration": "0"
+    }
+  },
+  "expected_outcome": "final",
+  "expected_net_profit": "198000",
+  "expected_total_assets": "825000",
+  "expected_warnings": [],
+  "expected_blocks": [],
+  "expected_mappings": {
+    "Nagad Galla": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Bank Jama": {
+      "head": "Cash and cash equivalents",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Maalkhana Stock": {
+      "head": "Inventories",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Udhari Grahak - Plumbers": {
+      "head": "Trade receivables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Rack aur Counter": {
+      "head": "Property, plant and equipment",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Supplier Baki - Gwalior": {
+      "head": "Trade payables",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Deepak Poonji": {
+      "head": "Partners' capital accounts",
+      "sub_head": "Deepak",
+      "is_contra": false
+    },
+    "Nitin Poonji": {
+      "head": "Partners' capital accounts",
+      "sub_head": "Nitin",
+      "is_contra": false
+    },
+    "Malik Aaharan - Deepak": {
+      "head": "Partners' drawings",
+      "sub_head": "Deepak",
+      "is_contra": true
+    },
+    "Malik Aaharan - Nitin": {
+      "head": "Partners' drawings",
+      "sub_head": "Nitin",
+      "is_contra": true
+    },
+    "Bikri": {
+      "head": "Revenue",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Maal Kharid net of stock": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Kiraya Khata": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    },
+    "Dukaan Mazdoori": {
+      "head": "Expenses",
+      "sub_head": "General",
+      "is_contra": false
+    }
+  },
+  "expected_layouts": [
+    "horizontal",
+    "vertical"
+  ],
+  "expected_leaf_rows": [
+    {
+      "account_name": "Nagad Galla",
+      "debit": "75460",
+      "credit": "0"
+    },
+    {
+      "account_name": "Bank Jama",
+      "debit": "195300",
+      "credit": "0"
+    },
+    {
+      "account_name": "Maalkhana Stock",
+      "debit": "328000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Udhari Grahak - Plumbers",
+      "debit": "142240",
+      "credit": "0"
+    },
+    {
+      "account_name": "Rack aur Counter",
+      "debit": "84000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Supplier Baki - Gwalior",
+      "debit": "0",
+      "credit": "187000"
+    },
+    {
+      "account_name": "Deepak Poonji",
+      "debit": "0",
+      "credit": "350000"
+    },
+    {
+      "account_name": "Nitin Poonji",
+      "debit": "0",
+      "credit": "150000"
+    },
+    {
+      "account_name": "Malik Aaharan - Deepak",
+      "debit": "36000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Malik Aaharan - Nitin",
+      "debit": "24000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Bikri",
+      "debit": "0",
+      "credit": "1540000"
+    },
+    {
+      "account_name": "Maal Kharid net of stock",
+      "debit": "1180000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Kiraya Khata",
+      "debit": "96000",
+      "credit": "0"
+    },
+    {
+      "account_name": "Dukaan Mazdoori",
+      "debit": "66000",
+      "credit": "0"
+    }
+  ],
+  "expected_appropriation": {
+    "Deepak": {
+      "residual_profit_share": "118800",
+      "drawings": "36000"
+    },
+    "Nitin": {
+      "residual_profit_share": "79200",
+      "drawings": "24000"
+    }
+  }
+}
