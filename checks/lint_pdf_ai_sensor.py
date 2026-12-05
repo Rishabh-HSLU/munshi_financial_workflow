@@ -32,7 +32,7 @@ def main():
         if len(digital.lines) != 2 or ledger.exists():
             raise AssertionError("Clean digital PDF must parse without an AI usage entry")
 
-        os.environ["AI_MOCK_RESPONSE"] = json.dumps({"rows": [
+        os.environ["AI_MOCK_RESPONSE"] = json.dumps({"grand_total": None, "rows": [
             {"account_name": "Cash", "debit": "100", "credit": "0"},
             {"account_name": "Capital", "debit": "0", "credit": "100"},
         ]})
@@ -50,7 +50,7 @@ def main():
             assert b"IDAT" in png, "Rendered page PNG must contain image data"
         if len(scanned.lines) != 2 or not all(line.source_doc_id == "scanned" and line.timestamp.utcoffset() is not None for line in scanned.lines):
             raise AssertionError("Scanned PDF fallback did not produce valid F1 ledger lines")
-        os.environ["AI_MOCK_RESPONSE"] = json.dumps({"rows": [
+        os.environ["AI_MOCK_RESPONSE"] = json.dumps({"grand_total": None, "rows": [
             {"account_name": "Cash", "debit": "100.01", "credit": "0"},
             {"account_name": "Capital", "debit": "0", "credit": "100"},
         ]})
@@ -61,8 +61,8 @@ def main():
         else:
             raise AssertionError("Unbalanced AI trial balance was accepted")
         rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
-        if len(rows) != 2 or [row["status"] for row in rows] != ["success", "failure"] or any(row["feature"] != "F3" for row in rows):
-            raise AssertionError("F12 must record exactly one success and one rejected AI response")
+        if len(rows) != 3 or [row["status"] for row in rows] != ["success", "failure", "failure"] or any(row["feature"] != "F3" for row in rows):
+            raise AssertionError("F12 must record exactly one success and two rejected AI responses")
     print("PDF hybrid handoff and F12 rejection sensor: OK")
 
 

@@ -1,4 +1,5 @@
 from contextlib import redirect_stdout
+from datetime import date
 from decimal import Decimal
 from io import StringIO
 import json
@@ -10,6 +11,7 @@ from unittest.mock import patch
 
 from checks.backtest import Budget, BudgetStop, CaseCalls, CORPUS, main, run_case, run_corpus
 from src.ai.gateway import call_ai, use_call_policy
+from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 
 class BacktestRunnerTests(unittest.TestCase):
@@ -116,6 +118,71 @@ class BacktestRunnerTests(unittest.TestCase):
             records = [json.loads(line) for line in ledger.read_text().splitlines()]
             self.assertEqual([record["status"] for record in records], ["success", "failure"])
             self.assertEqual(records[1]["inr_cost"], "0")
+
+    def test_f3_retries_only_on_exact_reconciliation_failure(self):
+        for first_credit, second_credit, first_debit, limit, expected_statuses in [
+            ("99.99", "100", "100", "50", ["failure", "success"]),
+            ("99.99", "99.98", "100", "50", ["failure", "failure"]),
+            ("99.99", "100", "100", "35", ["failure", "failure"]),
+            ("99.99", "100", "99.99", "50", ["failure", "success"]),
+            ("100", "100", "100", "50", ["success"]),
+        ]:
+            with self.subTest(first_credit=first_credit, second_credit=second_credit,
+                              first_debit=first_debit, limit=limit), TemporaryDirectory() as directory:
+                ledger = Path(directory) / "usage.jsonl"
+                budget = Budget(Decimal(limit))
+                responses = []
+                for debit, credit in [(first_debit, first_credit), ("100", second_credit)]:
+                    payload = {
+                        "rows": [
+                            {"account_name": "Cash", "debit": debit, "credit": "0"},
+                            {"account_name": "Capital", "debit": "0", "credit": credit},
+                        ],
+                        "grand_total": {"debit": "100", "credit": "100"},
+                    }
+                    responses.append({
+                        "usage": {"prompt_tokens": 10000, "completion_tokens": 0},
+                        "choices": [{"message": {"content": json.dumps(payload)}}],
+                    })
+
+                def read():
+                    return read_pdf_trial_balance(
+                        CORPUS.parent / "blank_text_trial_balance.pdf", source_doc_id="retry-test",
+                        user_id="system", financial_year_start=date(2025, 4, 1),
+                        financial_year_end=date(2026, 3, 31),
+                    )
+
+                env = {"AI_USAGE_LEDGER": str(ledger), "USD_TO_INR_RATE": "85",
+                       "AI_MODEL_F3": "command-a-vision-07-2025"}
+                with patch.dict(os.environ, env), use_call_policy(CaseCalls("live", budget)), \
+                     patch("src.ai.gateway._call_provider", side_effect=responses) as provider:
+                    if limit == "35":
+                        with self.assertRaises(BudgetStop):
+                            read()
+                    elif second_credit != "100":
+                        with self.assertRaisesRegex(ValueError, "99.98"):
+                            read()
+                    else:
+                        trial = read()
+                        self.assertEqual(trial.lines[1].current_year_credit, Decimal("100"))
+
+                expected_calls = 1 if limit == "35" else len(expected_statuses)
+                self.assertEqual(provider.call_count, expected_calls)
+                self.assertEqual(budget.reserved, 0)
+                self.assertEqual(budget.spent, Decimal("2.125") * expected_calls)
+                records = [json.loads(line) for line in ledger.read_text().splitlines()]
+                self.assertEqual([record["status"] for record in records], expected_statuses)
+                self.assertEqual([record["feature"] for record in records], ["F3"] * len(records))
+                self.assertEqual(sum(Decimal(record["inr_cost"]) for record in records), budget.spent)
+                if expected_calls == 2:
+                    first, second = [call.args[0][0]["content"] for call in provider.call_args_list]
+                    self.assertEqual(first[1:], second[1:])
+                    feedback = json.loads(second[0]["text"].split("Prior extraction: ", 1)[1])
+                    self.assertEqual(feedback["debit_sum"], first_debit)
+                    self.assertEqual(feedback["credit_sum"], first_credit)
+                    self.assertEqual(feedback["debit_minus_credit"], "0.00" if first_debit == first_credit else "0.01")
+                    self.assertEqual(feedback["grand_total"], {"debit": "100", "credit": "100"})
+                    self.assertEqual(feedback["rows"][1]["credit"], first_credit)
 
     def test_missing_live_usage_retains_reservation_and_blocks_later_calls(self):
         budget = Budget(Decimal("100"))

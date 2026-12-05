@@ -191,8 +191,7 @@ def _render_page_images(path: Path) -> list[dict]:
         raise RuntimeError("scanned PDFs require the Poppler pdftoppm utility")
     with TemporaryDirectory() as directory:
         prefix = Path(directory) / "page"
-        # Letter and A4 pages fit within two 512px-wide vision tiles at 120 DPI.
-        subprocess.run([executable, "-r", "120", "-gray", str(path.resolve()), str(prefix)],
+        subprocess.run([executable, "-r", "180", "-gray", str(path.resolve()), str(prefix)],
                        check=True, capture_output=True)
         pages = sorted(prefix.parent.glob("page-*.pgm"), key=lambda page: int(page.stem.split("-")[-1]))
         if not pages:
@@ -223,18 +222,27 @@ def _vision_amount(value: object, side: str) -> Decimal:
     return Decimal(amount)
 
 
+class _VisionDiscrepancy(ValueError):
+    def __init__(self, feedback: dict):
+        self.feedback = feedback
+        totals = {key: value for key, value in feedback.items() if key != "rows"}
+        super().__init__(f"AI PDF closing balances do not reconcile: {json.dumps(totals)}")
+
+
 def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id):
     """Request structured rows through the sole AI gateway, validating before it logs success."""
     audit_time = timestamp or datetime.now(timezone.utc)
     result: list[TrialBalance] = []
+    feedback: dict | None = None
 
     def validate(content: str) -> None:
         try:
             payload = json.loads(content)
         except json.JSONDecodeError as exc:
             raise ValueError(f"AI PDF extraction returned invalid JSON: {exc}") from exc
-        if not isinstance(payload, dict) or set(payload) != {"rows"} or not isinstance(payload["rows"], list):
-            raise ValueError("AI PDF extraction must be an object containing only a rows array")
+        if (not isinstance(payload, dict) or set(payload) != {"rows", "grand_total"}
+                or not isinstance(payload["rows"], list)):
+            raise ValueError("AI PDF extraction must contain a rows array and grand_total")
         lines = []
         for item in payload["rows"]:
             if not isinstance(item, dict) or set(item) != {"account_name", "debit", "credit"}:
@@ -248,6 +256,36 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             debit = _vision_amount(item["debit"], "dr")
             credit = _vision_amount(item["credit"], "cr")
             lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
+        printed = payload["grand_total"]
+        if printed is not None:
+            if (not isinstance(printed, dict) or set(printed) != {"debit", "credit"}
+                    or not all(isinstance(value, str) and _VISION_AMOUNT.fullmatch(value)
+                               for value in printed.values())):
+                raise ValueError("AI grand_total must be null or contain printed debit and credit decimal strings")
+            printed_debit = _vision_amount(printed["debit"], "dr")
+            printed_credit = _vision_amount(printed["credit"], "cr")
+        elif feedback and feedback["grand_total"] is not None:
+            raise ValueError("AI PDF retry omitted the previously reported closing Grand Total")
+
+        debit_sum = sum((line.current_year_debit for line in lines), Decimal(0))
+        credit_sum = sum((line.current_year_credit for line in lines), Decimal(0))
+        discrepancy = {
+            "debit_sum": str(debit_sum),
+            "credit_sum": str(credit_sum),
+            "debit_minus_credit": str(debit_sum - credit_sum),
+            "grand_total": printed,
+            "rows": payload["rows"],
+        }
+        if printed is not None:
+            discrepancy.update(
+                debit_minus_printed=str(debit_sum - printed_debit),
+                credit_minus_printed=str(credit_sum - printed_credit),
+            )
+        if debit_sum != credit_sum or (
+            printed is not None and (debit_sum != printed_debit or credit_sum != printed_credit)
+        ):
+            raise _VisionDiscrepancy(discrepancy)
+
         result.append(TrialBalance(
             TrialBalanceHeader(entity_name or path.stem, fy_start, fy_end), tuple(lines)
         ))
@@ -258,15 +296,38 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
         "use only the rightmost Closing Balance and ignore Opening Balance and all Transactions. "
         "For a single Closing Balance column, put its magnitude in debit for Dr or credit for Cr "
         "and put 0 in the other field. For separate closing debit and credit columns, use those columns. "
-        "Skip headings, Brought Forward, Carried Over, page totals, grand totals, and parent-group subtotals. "
+        "Follow indentation across pages. Skip each parent-group subtotal when its indented children "
+        "are shown, including nested subtotals and parents that repeat a single child's amount. "
+        "Keep balance-bearing groups shown without any children as the lowest visible detail. "
+        "Skip headings, Brought Forward, Carried Over, page totals, and grand totals in rows. "
+        "Check each digit and decimal point visually, especially the leading Indian lakh and crore groups. "
         "Preserve full leaf ledger names as printed and omit zero closing balances. "
         "Always include any Difference in Opening Balances row, even if zero, so it can be rejected. "
         'Return every amount as a plain unformatted decimal string such as "123456.78" or "0", '
         "without commas, currency symbols, spaces, or Dr/Cr suffixes. "
-        'Return JSON {"rows":[{"account_name":string,"debit":decimal-string,"credit":decimal-string}]}.'
+        "Transcribe the final printed closing Grand Total into grand_total separately. "
+        "Use null when there is no printed closing debit and credit total, including when the Grand Total "
+        "appears only under Transactions. Never calculate grand_total from your rows. "
+        'Return JSON {"rows":[{"account_name":string,"debit":decimal-string,"credit":decimal-string}],'
+        '"grand_total":{"debit":decimal-string,"credit":decimal-string} or null}.'
     )
-    call_ai(
-        [{"role": "user", "content": [{"type": "text", "text": prompt}, *_render_page_images(path)]}],
-        user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
-    )
-    return result[0]
+    images = _render_page_images(path)
+    for attempt in range(2):
+        try:
+            call_ai(
+                [{"role": "user", "content": [{"type": "text", "text": prompt}, *images]}],
+                user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
+            )
+            return result[0]
+        except _VisionDiscrepancy as exc:
+            if attempt == 1:
+                raise
+            feedback = exc.feedback
+            prompt += (
+                "\nRe-inspect the scan using the exact discrepancies and prior extraction below. "
+                "Locate the misread digit, wrong column or side, missed row, or duplicated subtotal. "
+                "Recheck the printed closing Grand Total. Use only amounts you can read in the scan "
+                "and never add a balancing row or change an amount just to make the sums equal. "
+                "Return the complete corrected JSON in the same schema. Prior extraction: "
+                + json.dumps(feedback, ensure_ascii=False)
+            )

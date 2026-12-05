@@ -83,7 +83,7 @@ class CaseCalls:
         if feature == "F3":
             if "mock_rows" not in self.period:
                 raise FixtureError("No verified mock transcription for the scanned or unreadable Trial Balance")
-            return json.dumps({"rows": self.period["mock_rows"]})
+            return json.dumps({"rows": self.period["mock_rows"], "grand_total": None})
         return json.dumps(self.mock_mapping)
 
     def before_request(self, model: str, input_rate: Decimal, output_rate: Decimal,

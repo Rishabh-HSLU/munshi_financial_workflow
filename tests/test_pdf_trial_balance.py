@@ -26,7 +26,7 @@ class PdfTrialBalanceTests(unittest.TestCase):
         with patch("src.ingest.pdf_trial_balance._extract_pages", return_value=[""]), \
              patch("src.ingest.pdf_trial_balance._render_page_images", return_value=[]), \
              patch("src.ingest.pdf_trial_balance.call_ai") as gateway:
-            gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](json.dumps({"rows": rows}))
+            gateway.side_effect = lambda messages, **kwargs: kwargs["validate_response"](json.dumps({"rows": rows, "grand_total": None}))
             trial = self.read()
         return trial, gateway.call_args.args[0][0]["content"][0]["text"]
 
@@ -45,7 +45,8 @@ class PdfTrialBalanceTests(unittest.TestCase):
              ("Bank", Decimal(42), Decimal(0)), ("Payables", Decimal(0), Decimal(42))],
         )
         for instruction in ("Closing Balance columns ONLY", "four-column", "ignore Opening Balance and all Transactions",
-                            "parent-group subtotals", "plain unformatted decimal string"):
+                            "parent-group subtotal when its indented children", "plain unformatted decimal string",
+                            "Grand Total appears only under Transactions"):
             self.assertIn(instruction, prompt)
 
     def test_vision_rejects_wrong_side_invalid_amount_and_json_numbers(self):
@@ -94,8 +95,7 @@ class PdfTrialBalanceTests(unittest.TestCase):
         self.assertEqual(len(images), 1)
         png = b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
         width, height, bit_depth, color_type = unpack(">IIBB", png[16:26])
-        self.assertLessEqual(max(width, height), 1536)
-        self.assertLessEqual(min(width, height), 1024)
+        self.assertEqual((width, height), (1488, 2105))
         self.assertEqual((bit_depth, color_type), (8, 0))
 
     def test_multipage_leaf_closing_balances_and_audit_metadata(self):
