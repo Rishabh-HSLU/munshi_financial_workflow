@@ -18,7 +18,7 @@ from src.ingest.excel_trial_balance import _amount
 from src.ai import call_ai
 
 
-_FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
+_FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|carried\s+over|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
 _NUM = re.compile(r"\(?\s*(?:₹|INR\s*)?-?[\d,]+(?:\.\d+)?\s*\)?\s*(?:Dr|Cr)?\.?$", re.I)
 
 
@@ -33,6 +33,37 @@ def _extract_pages(path: Path) -> list[str]:
 def _columns(line: str) -> list[str]:
     # Layout extraction preserves table columns with multiple spaces or tabs.
     return [part.strip() for part in re.split(r"\t+|\s{2,}", line.strip()) if part.strip()]
+
+
+def _signed_closing_rows(pages: list[str]) -> list[tuple[str, Decimal, Decimal]] | None:
+    rows = []
+    for page in filter(str.strip, pages):
+        lines = page.splitlines()
+        for index, line in enumerate(lines[:-1]):
+            if _columns(line) == ["Particulars", "Opening", "Transactions", "Closing"]:
+                break
+        else:
+            return None
+        subheader = lines[index + 1]
+        if _columns(subheader) != ["Balance", "Debit", "Credit", "Balance"]:
+            return None
+        boundary = (subheader.index("Credit") + len("Credit") + subheader.rindex("Balance")) // 2
+        for line in lines[index + 2:]:
+            cells = _columns(line)
+            if not cells or _FOOTER.search(line) or cells[0].startswith("continued"):
+                continue
+            name = cells[0]
+            reject_opening_difference(name)
+            closing = cells[-1] if len(cells) > 1 and len(line.rstrip()) > boundary else ""
+            if closing and not re.fullmatch(r"[\d,]+(?:\.\d+)?\s+(?:Dr|Cr)", closing, re.I):
+                return None
+            value = _amount(closing) if closing else Decimal(0)
+            rows.append((len(line) - len(line.lstrip()), name, value))
+    return [
+        (name, max(value, Decimal(0)), max(-value, Decimal(0)))
+        for index, (indent, name, value) in enumerate(rows)
+        if value and (index + 1 == len(rows) or rows[index + 1][0] <= indent)
+    ]
 
 
 def read_pdf_trial_balance(
@@ -54,6 +85,12 @@ def read_pdf_trial_balance(
                                  financial_year_end, timestamp, user_id)
     if not pages:
         raise ValueError("PDF has no pages")
+    signed = _signed_closing_rows(pages)
+    if signed:
+        audit_time = timestamp or datetime.now(timezone.utc)
+        lines = tuple(LedgerAccountLine(name, debit, credit, source_doc_id, audit_time)
+                      for name, debit, credit in signed)
+        return TrialBalance(TrialBalanceHeader(entity_name or path.stem, financial_year_start, financial_year_end), lines)
     rows: list[tuple[str, Decimal, Decimal, int]] = []
     account_col = closing_debit_col = closing_credit_col = None
     opening_columns = False

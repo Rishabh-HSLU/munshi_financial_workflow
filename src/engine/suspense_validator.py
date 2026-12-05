@@ -44,9 +44,13 @@ def _period(lines: tuple[LedgerAccountLine, ...], debit_attr: str, credit_attr: 
     return PeriodMath(dr, cr, dr - cr)
 
 
+class OpeningDifferenceError(ValueError):
+    """An explicit unreconciled opening-balance ledger."""
+
+
 def reject_opening_difference(account_name: str) -> None:
     if re.search(r"\bdifference\s+in\s+opening\s+balances?\b", account_name, re.I):
-        raise ValueError(f"unreconciled Difference in Opening Balances detected: {account_name.strip()}")
+        raise OpeningDifferenceError(f"unreconciled Difference in Opening Balances detected: {account_name.strip()}")
 
 
 def validate_trial_balance(

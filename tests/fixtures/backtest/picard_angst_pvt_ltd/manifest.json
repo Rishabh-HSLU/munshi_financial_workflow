@@ -1,0 +1,102 @@
+{
+  "entity_type": "company_schedule_iii",
+  "source_url": "https://weisshornrealty.in/wp-content/uploads/2024/04/Finnancials_2021.pdf",
+  "source_sha256": "0e0455a10a50a6b49921bb9c7998b1a1bab707d56de5534066410ac340ead01b",
+  "expected_outcome": "export",
+  "inputs": [
+    {
+      "pdf": "trial_balance.pdf",
+      "source_pages": [
+        13
+      ],
+      "fy_start": "2020-04-01",
+      "fy_end": "2021-03-31",
+      "mock_rows": [
+        {
+          "account_name": "Share Capital",
+          "debit": "0",
+          "credit": "7000000"
+        },
+        {
+          "account_name": "Provision for Auditor's Remuneration",
+          "debit": "0",
+          "credit": "70000"
+        },
+        {
+          "account_name": "Provision for Legal & Professional Expenses",
+          "debit": "0",
+          "credit": "430000"
+        },
+        {
+          "account_name": "INDE Corporate Services Pvt Ltd",
+          "debit": "0",
+          "credit": "1496822"
+        },
+        {
+          "account_name": "Sunil Kulshreshtha & Associates",
+          "debit": "0",
+          "credit": "77350"
+        },
+        {
+          "account_name": "Withholding Tax Payable",
+          "debit": "0",
+          "credit": "106641"
+        },
+        {
+          "account_name": "Deutsche Bank",
+          "debit": "6997616",
+          "credit": "0"
+        },
+        {
+          "account_name": "Input GST recoverable",
+          "debit": "255938",
+          "credit": "0"
+        },
+        {
+          "account_name": "Legal & Consultancy expenses",
+          "debit": "1335675",
+          "credit": "0"
+        },
+        {
+          "account_name": "Remuneration to Auditors-Audit Fees",
+          "debit": "50000",
+          "credit": "0"
+        },
+        {
+          "account_name": "Remuneration to Auditors-Taxation and Other Matters",
+          "debit": "20000",
+          "credit": "0"
+        },
+        {
+          "account_name": "ROC Filing Fees",
+          "debit": "3000",
+          "credit": "0"
+        },
+        {
+          "account_name": "Profit & Loss A/c",
+          "debit": "518584",
+          "credit": "0"
+        }
+      ],
+      "mock_heads": {
+        "Share Capital": "Share capital",
+        "Provision for Auditor's Remuneration": "Short-term provisions",
+        "Provision for Legal & Professional Expenses": "Short-term provisions",
+        "INDE Corporate Services Pvt Ltd": "Other current liabilities",
+        "Sunil Kulshreshtha & Associates": "Other current liabilities",
+        "Withholding Tax Payable": "Other current liabilities",
+        "Deutsche Bank": "Cash and cash equivalents",
+        "Input GST recoverable": "Other current assets",
+        "Profit & Loss A/c": "Reserves and surplus"
+      },
+      "overrides": {
+        "Legal & Consultancy expenses": "Expenses",
+        "Remuneration to Auditors-Audit Fees": "Expenses",
+        "Remuneration to Auditors-Taxation and Other Matters": "Expenses",
+        "ROC Filing Fees": "Expenses"
+      },
+      "expected_leaf_total": "9180813",
+      "expected_assets": "7253554"
+    }
+  ]
+}

@@ -30,3 +30,4 @@ uv run python checks/lint_adjustments_sensor.py
 uv run python checks/lint_pdf_ai_sensor.py
 uv run python checks/lint_artifact_locations.py
 uv run python -m unittest discover -s tests
+uv run python -m checks.backtest --mode mock

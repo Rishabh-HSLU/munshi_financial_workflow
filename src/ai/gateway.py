@@ -1,5 +1,7 @@
 """OpenAI-compatible chat gateway with append-only Decimal usage accounting."""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
 import json
@@ -7,7 +9,7 @@ import os
 from pathlib import Path
 import urllib.error
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, Protocol
 
 
 ZERO = Decimal("0")
@@ -56,6 +58,28 @@ class UsageRecord:
 
 class AIGatewayError(RuntimeError):
     """Raised when configuration or a provider request fails."""
+
+
+class CallPolicy(Protocol):
+    mock: bool
+    max_output_tokens: int
+
+    def mock_response(self, feature: str) -> str: ...
+    def before_request(self, model: str, input_rate: Decimal, output_rate: Decimal,
+                       exchange_rate: Decimal) -> None: ...
+    def after_request(self, cost: Decimal | None) -> None: ...
+
+
+_call_policy: ContextVar[CallPolicy | None] = ContextVar("ai_call_policy", default=None)
+
+
+@contextmanager
+def use_call_policy(policy: CallPolicy):
+    token = _call_policy.set(policy)
+    try:
+        yield
+    finally:
+        _call_policy.reset(token)
 
 
 def _decimal_env(name: str, *, required: bool = False) -> Decimal:
@@ -108,7 +132,8 @@ def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
     return os.getenv("AI_MODEL", default).strip() or default
 
 
-def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str) -> Any:
+def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
+                   max_output_tokens: int | None = None) -> Any:
     if mock:
         return {
             "choices": [{"message": {"content": os.getenv("AI_MOCK_RESPONSE", "Mock response")}}],
@@ -118,7 +143,10 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str) ->
     api_key = os.getenv("AI_API_KEY", "").strip()
     if not base_url or not api_key or not model:
         raise AIGatewayError("Live AI requires AI_BASE_URL, AI_API_KEY, and a resolved model (AI_MODEL or AI_MODEL_F3/AI_MODEL_F6)")
-    request_body = json.dumps({"model": model, "messages": messages}).encode("utf-8")
+    body = {"model": model, "messages": messages}
+    if max_output_tokens is not None:
+        body["max_tokens"] = max_output_tokens
+    request_body = json.dumps(body).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}/chat/completions", data=request_body,
         headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
@@ -162,12 +190,14 @@ def call_ai(
 
     Live token prices are exact Decimal USD per 1,000 tokens. Mock calls cost zero.
     """
-    mock = os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
+    policy = _call_policy.get()
+    mock = policy.mock if policy else os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
     model = resolve_model_name(feature, mock=mock)
     response: AIResponse | None = None
     failure: Exception | None = None
     input_tokens = output_tokens = 0
     raw_usd = inr_cost = ZERO
+    reserved = usage_known = False
     try:
         if not isinstance(user_id, str) or not user_id.strip():
             raise ValueError("user_id is required; pass an explicit user ID or 'system' for internal backtests")
@@ -186,10 +216,22 @@ def call_ai(
         if rates is None or (not mock and not all(rates)):
             raise AIGatewayError(f"No positive input and output prices configured for live model {model!r}")
         input_rate, output_rate = rates
-        result = _call_provider(messages, mock=mock, model=model)
+        if policy and mock:
+            result = {
+                "choices": [{"message": {"content": policy.mock_response(feature)}}],
+                "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+            }
+        elif policy:
+            policy.before_request(model, input_rate, output_rate, exchange_rate)
+            reserved = True
+            result = _call_provider(messages, mock=False, model=model,
+                                    max_output_tokens=policy.max_output_tokens)
+        else:
+            result = _call_provider(messages, mock=mock, model=model)
         input_tokens, output_tokens = _token_usage(result)
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate
+        usage_known = True
         response = _completion(result, model, input_tokens, output_tokens)
         if validate_response is not None:
             validate_response(response.content)
@@ -207,6 +249,8 @@ def call_ai(
         status="failure" if failure else "success",
     )
     _append_record(record)
+    if reserved:
+        policy.after_request(inr_cost if usage_known else None)
     if failure:
         raise failure
     assert response is not None

@@ -1,0 +1,178 @@
+{
+  "entity_type": "partnership",
+  "source_url": "https://www.glottislogistics.in/pdf/svt/Financial%20Statement%20-%202022-2023.pdf",
+  "source_sha256": "5c6f23d5e79e499af521123d45592ae397bc5037ab930ecee82e430cddc29020",
+  "expected_outcome": "export",
+  "inputs": [
+    {
+      "pdf": "trial_balance.pdf",
+      "source_pages": [
+        6
+      ],
+      "fy_start": "2022-04-01",
+      "fy_end": "2023-03-31",
+      "mock_rows": [
+        {
+          "account_name": "MANIKANDAN",
+          "debit": "0",
+          "credit": "5581"
+        },
+        {
+          "account_name": "RAMKUMAR",
+          "debit": "0",
+          "credit": "5581"
+        },
+        {
+          "account_name": "MANIKANDAN CAPITAL ACCOUNT",
+          "debit": "0",
+          "credit": "50000"
+        },
+        {
+          "account_name": "RAMKUMAR CAPITAL ACCOUNT",
+          "debit": "0",
+          "credit": "50000"
+        },
+        {
+          "account_name": "Sundry Creditors",
+          "debit": "0",
+          "credit": "2099075"
+        },
+        {
+          "account_name": "OUTSTANDING EXP",
+          "debit": "0",
+          "credit": "29500"
+        },
+        {
+          "account_name": "RENT PAYABLE",
+          "debit": "0",
+          "credit": "3500"
+        },
+        {
+          "account_name": "COMPUTER",
+          "debit": "1904",
+          "credit": "0"
+        },
+        {
+          "account_name": "PRINTER",
+          "debit": "6668",
+          "credit": "0"
+        },
+        {
+          "account_name": "Cash-in-hand",
+          "debit": "1581",
+          "credit": "0"
+        },
+        {
+          "account_name": "Bank Accounts",
+          "debit": "1741913.60",
+          "credit": "0"
+        },
+        {
+          "account_name": "RENTAL ADVANCE",
+          "debit": "25000",
+          "credit": "0"
+        },
+        {
+          "account_name": "TDS RECEIVABLES",
+          "debit": "4680",
+          "credit": "0"
+        },
+        {
+          "account_name": "MOVEMENT CHARGES",
+          "debit": "0",
+          "credit": "247500"
+        },
+        {
+          "account_name": "MOVEMENT",
+          "debit": "247500",
+          "credit": "0"
+        },
+        {
+          "account_name": "INTEREST FROM IT DEPARTMENT",
+          "debit": "0",
+          "credit": "977"
+        },
+        {
+          "account_name": "RENT",
+          "debit": "42000",
+          "credit": "0"
+        },
+        {
+          "account_name": "SALARY ACCOUNT",
+          "debit": "312000",
+          "credit": "0"
+        },
+        {
+          "account_name": "AUDIT FEES",
+          "debit": "29500",
+          "credit": "0"
+        },
+        {
+          "account_name": "BANK CHARGES",
+          "debit": "35.40",
+          "credit": "0"
+        },
+        {
+          "account_name": "BONUS",
+          "debit": "26000",
+          "credit": "0"
+        },
+        {
+          "account_name": "DEPRECIATION",
+          "debit": "2446",
+          "credit": "0"
+        },
+        {
+          "account_name": "EB CHARGES",
+          "debit": "20224",
+          "credit": "0"
+        },
+        {
+          "account_name": "Rates & Taxes",
+          "debit": "15040",
+          "credit": "0"
+        },
+        {
+          "account_name": "Telephone Allowance",
+          "debit": "15222",
+          "credit": "0"
+        }
+      ],
+      "mock_heads": {
+        "MANIKANDAN": "Partners' current accounts",
+        "RAMKUMAR": "Partners' current accounts",
+        "MANIKANDAN CAPITAL ACCOUNT": "Partners' capital accounts",
+        "RAMKUMAR CAPITAL ACCOUNT": "Partners' capital accounts",
+        "Sundry Creditors": "Trade payables",
+        "OUTSTANDING EXP": "Other liabilities",
+        "RENT PAYABLE": "Other liabilities",
+        "COMPUTER": "Property, plant and equipment",
+        "PRINTER": "Property, plant and equipment",
+        "Cash-in-hand": "Cash and cash equivalents",
+        "Bank Accounts": "Cash and cash equivalents",
+        "RENTAL ADVANCE": "Loans and advances",
+        "TDS RECEIVABLES": "Other assets"
+      },
+      "overrides": {
+        "MOVEMENT CHARGES": "Revenue",
+        "MOVEMENT": "Expenses",
+        "INTEREST FROM IT DEPARTMENT": "Revenue",
+        "RENT": "Expenses",
+        "SALARY ACCOUNT": "Expenses",
+        "AUDIT FEES": "Expenses",
+        "BANK CHARGES": "Expenses",
+        "BONUS": "Expenses",
+        "DEPRECIATION": "Expenses",
+        "EB CHARGES": "Expenses",
+        "Rates & Taxes": "Expenses",
+        "Telephone Allowance": "Expenses"
+      },
+      "expected_leaf_total": "2491714.00",
+      "expected_assets": "1781746.60"
+    }
+  ],
+  "partner_ratios": {
+    "Manikandan": "50",
+    "Ramkumar": "50"
+  }
+}

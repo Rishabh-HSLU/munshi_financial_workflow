@@ -1,0 +1,18 @@
+{
+  "entity_type": "nonprofit",
+  "source_url": "https://112.wpcdnnode.com/isairagam.org/wp-content/uploads/isai-ragam_trial-balance_april-2024-to-march-2025.pdf",
+  "source_sha256": "3530630431d8d6de2eda36827287acb41af1a8dc0008f6e2c2efeab89fbaac3c",
+  "expected_outcome": "validate",
+  "inputs": [
+    {
+      "pdf": "../raw/isai_ragam_multipage_tb.pdf",
+      "source_pages": [
+        1,
+        2
+      ],
+      "fy_start": "2024-04-01",
+      "fy_end": "2025-03-31",
+      "expected_leaf_total": "3772962.87"
+    }
+  ]
+}

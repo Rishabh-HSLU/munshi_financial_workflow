@@ -73,8 +73,8 @@
     "id": 11,
     "name": "High-variance backtest runner",
     "mode": "hybrid",
-    "passes": false,
-    "description": "Add a backtest runner over a high-variance corpus that logs structured failure attribution (layer: ingest/ai/engine/export, nature: deterministic_bug vs probabilistic_miss, and exact reason) to guide fixes."
+    "passes": true,
+    "description": "Run the eight-client PDF corpus in offline mock or budget-capped live mode with F12 usage accounting and structured per-case failure attribution."
   },
   {
     "id": 12,

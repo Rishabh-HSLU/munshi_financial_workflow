@@ -1,0 +1,18 @@
+{
+  "entity_type": "educational_institution",
+  "source_url": "https://mesiom.in/wp-content/uploads/2024/03/4.4.1-audited-and-extract.pdf",
+  "source_sha256": "feb5b0d94c458d9011b40996a8e82c5fe01439f7da5e59527cdf3edbe85a3a7a",
+  "expected_outcome": "fixture_contract_error",
+  "inputs": [
+    {
+      "pdf": "trial_balance.pdf",
+      "source_pages": [
+        1,
+        2
+      ],
+      "fy_start": "2022-04-01",
+      "fy_end": "2023-03-31",
+      "incomplete_reason": "Publisher pages 1 and 2 both show Trial Balance Page 1 ending in Carried Over; the continuation is absent."
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "entity_type": "company_schedule_iii",
+  "source_url": "https://www.solar91.com/investor-files/financials-full-set-project4.pdf",
+  "source_sha256": "1446d2be2f8332349178e6e7c64e5fc9a250c2a390b1ec90e1e2e7b1184d4b9f",
+  "expected_outcome": "export",
+  "inputs": [
+    {
+      "pdf": "trial_balance.pdf",
+      "source_pages": [
+        15
+      ],
+      "fy_start": "2023-04-01",
+      "fy_end": "2024-03-31",
+      "mock_rows": [
+        {
+          "account_name": "Reserves & Surplus",
+          "debit": "134287.52",
+          "credit": "0"
+        },
+        {
+          "account_name": "Solar91 Cleantech Pvt Ltd Share Capital A/c",
+          "debit": "0",
+          "credit": "100000"
+        },
+        {
+          "account_name": "Plus Pac Holding Pvt Ltd",
+          "debit": "0",
+          "credit": "1206000"
+        },
+        {
+          "account_name": "TDS on Commission 194H",
+          "debit": "0",
+          "credit": "5480"
+        },
+        {
+          "account_name": "Audit Fees Payable",
+          "debit": "0",
+          "credit": "10000"
+        },
+        {
+          "account_name": "Hanuman Singh Land Lease (Khasra No. 282/26)",
+          "debit": "0",
+          "credit": "139680"
+        },
+        {
+          "account_name": "Navrtn Singh Land Lease (Khasra No. 283/26)",
+          "debit": "0",
+          "credit": "115320"
+        },
+        {
+          "account_name": "Axis Bank",
+          "debit": "1071000",
+          "credit": "0"
+        },
+        {
+          "account_name": "Deferred Tax Asset",
+          "debit": "45164.48",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Lease Rent Expense",
+          "debit": "326028",
+          "credit": "0"
+        },
+        {
+          "account_name": "Audit Fees",
+          "debit": "10000",
+          "credit": "0"
+        },
+        {
+          "account_name": "Lease Agreement Registration Charges",
+          "debit": "155480",
+          "credit": "0"
+        },
+        {
+          "account_name": "Lease Rent of Land Expense",
+          "debit": "13972",
+          "credit": "0"
+        },
+        {
+          "account_name": "Profit & Loss A/c",
+          "debit": "0",
+          "credit": "179452"
+        }
+      ],
+      "mock_heads": {
+        "Reserves & Surplus": "Reserves and surplus",
+        "Solar91 Cleantech Pvt Ltd Share Capital A/c": "Share capital",
+        "Plus Pac Holding Pvt Ltd": "Long-term borrowings",
+        "TDS on Commission 194H": "Other current liabilities",
+        "Audit Fees Payable": "Other current liabilities",
+        "Hanuman Singh Land Lease (Khasra No. 282/26)": "Other current liabilities",
+        "Navrtn Singh Land Lease (Khasra No. 283/26)": "Other current liabilities",
+        "Axis Bank": "Cash and cash equivalents",
+        "Deferred Tax Asset": "Deferred tax assets (net)",
+        "Prepaid Lease Rent Expense": "Other current assets",
+        "Profit & Loss A/c": "Reserves and surplus"
+      },
+      "overrides": {
+        "Audit Fees": "Expenses",
+        "Lease Agreement Registration Charges": "Expenses",
+        "Lease Rent of Land Expense": "Expenses"
+      },
+      "expected_leaf_total": "1755932.00",
+      "expected_assets": "1442192.48"
+    }
+  ]
+}
