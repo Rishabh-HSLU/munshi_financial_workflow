@@ -1,7 +1,8 @@
 # Current State
 
-- Code and harness baseline: `18ed3b1`. F1–F12 are passing. F3 and F11 are hybrid, F6 is probabilistic, and the other nine features are deterministic.
-- Verification: `./init.sh` passes 15 sensors and 67 unit tests in mock mode with zero live API calls.
+- Live-verified code: `63ed819`. F1–F12 are passing. F3 and F11 are hybrid, F6 is probabilistic, and the other nine features are deterministic.
+- Verification: `./init.sh` passes 15 sensors and 71 unit tests in mock mode with zero live API calls.
+- F11 live gate met on the seven valid PDFs (MES excluded): 5/7, including three verified draft-review exports, zero deterministic bugs. The two remaining misses were in scanned-PDF extraction. Final run INR 27.4343875. Session INR 64.2015625 across three iterations, reconciled to reports/f11_loop_usage.jsonl with zero outstanding reservations. Final scorecard and period traces: reports/backtest_latest.json.
 - F11 mock corpus: 6/8 at INR 0, with zero deterministic failures. MES is missing its Trial Balance continuation. Apeejay lacks verified mock transcriptions for both scanned periods. Both are fixture contract errors.
 - Autonomy Level 2 is active. Use `AGENTS.md` for the loop and its stop conditions. The mock run writes `reports/backtest_mock.json`. For authorized live work, start with `reports/backtest_latest.json` and its linked `reports/debug/` traces. Check the report's case scope before comparing runs.
 - Use `feature_list.json` for feature scope and `tests/fixtures/backtest/README.md` for corpus provenance, case outcomes, and report locations.
