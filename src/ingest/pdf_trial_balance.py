@@ -211,8 +211,11 @@ def _closing_column_guide(page: Path, image: Image.Image) -> Image.Image | None:
     except (OSError, subprocess.SubprocessError):
         return None
     words = []
+    label_words = []
     for row in csv.DictReader(StringIO(result.stdout), delimiter="\t", quoting=csv.QUOTE_NONE):
         label = (row.get("text") or "").strip("|., ").lower()
+        if label and any(char.isalpha() for char in label):
+            label_words.append((int(row["left"]), int(row["top"]), int(row["width"]), int(row["height"])))
         if label in {"balance", "debit", "credit"}:
             words.append((label, int(row["left"]) + int(row["width"]) // 2,
                           int(row["top"]), int(row["height"])))
@@ -229,9 +232,23 @@ def _closing_column_guide(page: Path, image: Image.Image) -> Image.Image | None:
         right = (credit + closing) // 2
         if left <= 0:
             continue
-        guide = Image.new(image.mode, (left + image.width - right + 10, image.height), "white")
+        # Retain the ends of long labels that run into the otherwise blank opening column.
+        # Limit the extension to each word's own band so amounts on other rows stay hidden.
+        continuations = []
+        for x, y, width, height in label_words:
+            if y > cells[0][2] and x < left < x + width < debit:
+                continuations.append((left, y, x + width, y + height))
+                end = x + width
+                for nx, ny, nw, nh in label_words:
+                    if abs(ny - y) < height / 2 and end <= nx <= end + height and nx + nw < debit:
+                        continuations.append((nx, ny, nx + nw, ny + nh))
+                        end = nx + nw
+        seam = max((box[2] for box in continuations), default=left)
+        guide = Image.new(image.mode, (seam + image.width - right + 10, image.height), "white")
         guide.paste(image.crop((0, 0, left, image.height)), (0, 0))
-        guide.paste(image.crop((right, 0, image.width, image.height)), (left + 10, 0))
+        for box in continuations:
+            guide.paste(image.crop(box), box[:2])
+        guide.paste(image.crop((right, 0, image.width, image.height)), (seam + 10, 0))
         return guide
     return None
 
@@ -252,13 +269,11 @@ def _render_page_images(path: Path, page_count: int, *, signed_guide: bool = Fal
         for page in pages:
             with Image.open(page) as image:
                 guide = _closing_column_guide(page, image) if signed_guide else None
-                for view in (image, guide):
-                    if view is None:
-                        continue
-                    with BytesIO() as png:
-                        view.save(png, format="PNG")
-                        url = "data:image/png;base64," + b64encode(png.getvalue()).decode("ascii")
-                    images.append({"type": "image_url", "image_url": {"url": url}})
+                view = image if guide is None else guide
+                with BytesIO() as png:
+                    view.save(png, format="PNG")
+                    url = "data:image/png;base64," + b64encode(png.getvalue()).decode("ascii")
+                images.append({"type": "image_url", "image_url": {"url": url}})
         return images
 
 
@@ -471,11 +486,15 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             'for group subtotals. Never compute balances or totals.'
         )
     if tally_layout == "signed_closing":
-        prompt += (
-            " A narrow companion image, when present, shows the same rows with the middle columns "
-            "removed. Use it to align names with the closing cells, checking the original for full labels. "
-            "Transcribe each row once. Return null if the closing cell is blank, even if transactions "
-            "are printed. Include integer depth from printed indentation (outermost group is 0)."
+        prompt = (
+            'Read the signed Closing Balance column. The image may already show just the ledger labels '
+            'and closing column. Follow each printed row horizontally. Emit only leaf accounts with a '
+            'visible closing Dr or Cr amount. Omit a parent if its indented detail is displayed, including '
+            'when it has one child. Keep groups with a balance and no displayed children. Skip rows '
+            'whose rightmost closing cell is blank. Always include Difference in Opening Balances, '
+            'including with a null closing cell. Skip printed totals. Return a single JSON object '
+            '{"rows":[{"account_name":"printed leaf name","depth":1,"closing":"123.45 Dr"}],'
+            '"grand_total":null}. Copy full names, indentation depth and signed amounts from the scan.'
         )
     images = _render_page_images(path, page_count, signed_guide=tally_layout == "signed_closing")
     for attempt in range(2):

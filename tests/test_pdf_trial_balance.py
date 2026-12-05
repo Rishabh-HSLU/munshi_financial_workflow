@@ -74,6 +74,15 @@ class PdfTrialBalanceTests(unittest.TestCase):
             ocr.return_value.stdout = header + cells.replace("Debit", "Amount")
             self.assertIsNone(_closing_column_guide(FIXTURE, image))
 
+    def test_signed_scan_sends_only_projected_page_when_available(self):
+        pdf = CORPUS / "picard_angst_pvt_ltd" / "trial_balance.pdf"
+        guide = Image.new("L", (100, 200), "white")
+        with patch("src.ingest.pdf_trial_balance._closing_column_guide", return_value=guide):
+            images = _render_page_images(pdf, 1, signed_guide=True)
+        self.assertEqual(len(images), 1)
+        png = b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
+        self.assertEqual(unpack(">II", png[16:24]), guide.size)
+
     def test_tally_strips_summary_rows_and_validates_separate_printed_total(self):
         pair = [{"account_name": "Brought Forward"},
                 {"account_name": "Sales Accounts", "debit": None, "credit": "250"},
