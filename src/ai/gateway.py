@@ -81,14 +81,32 @@ def _append_record(record: UsageRecord) -> None:
         ledger.write(json.dumps(payload, sort_keys=True) + "\n")
 
 
-def _call_provider(messages: list[dict[str, str]], *, mock: bool) -> AIResponse:
+def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
+    """Resolve an optional feature-specific model, then the shared model."""
+    is_mock = os.getenv("AI_PROVIDER", "live").strip().lower() == "mock" if mock is None else mock
+    default = "mock-model" if is_mock else "unknown"
+    feature_env = {"F3": "AI_MODEL_F3", "F6": "AI_MODEL_F6"}.get(feature.strip().upper())
+    if feature_env:
+        feature_default = {
+            "F3": "command-a-vision-07-2025",
+            "F6": "command-a-plus-05-2026",
+        }[feature.strip().upper()]
+        selected = os.getenv(feature_env, "").strip()
+        if selected:
+            return selected
+        # When a shared model is configured it remains the explicit fallback.
+        shared = os.getenv("AI_MODEL", "").strip()
+        return shared or feature_default
+    return os.getenv("AI_MODEL", default).strip() or default
+
+
+def _call_provider(messages: list[dict[str, str]], *, mock: bool, model: str) -> AIResponse:
     if mock:
-        return AIResponse(os.getenv("AI_MOCK_RESPONSE", "Mock response"), os.getenv("AI_MODEL", "mock-model"), 0, 0)
+        return AIResponse(os.getenv("AI_MOCK_RESPONSE", "Mock response"), model, 0, 0)
     base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
     api_key = os.getenv("AI_API_KEY", "").strip()
-    model = os.getenv("AI_MODEL", "").strip()
     if not base_url or not api_key or not model:
-        raise AIGatewayError("Live AI requires AI_BASE_URL, AI_API_KEY, and AI_MODEL")
+        raise AIGatewayError("Live AI requires AI_BASE_URL, AI_API_KEY, and a resolved model (AI_MODEL or AI_MODEL_F3/AI_MODEL_F6)")
     request_body = json.dumps({"model": model, "messages": messages}).encode("utf-8")
     req = urllib.request.Request(
         f"{base_url}/chat/completions", data=request_body,
@@ -125,7 +143,7 @@ def call_ai(
     Live token prices are exact Decimal USD per 1,000 tokens. Mock calls cost zero.
     """
     mock = os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
-    model = os.getenv("AI_MODEL", "mock-model" if mock else "unknown")
+    model = resolve_model_name(feature, mock=mock)
     response: AIResponse | None = None
     failure: Exception | None = None
     input_tokens = output_tokens = 0
@@ -140,7 +158,7 @@ def call_ai(
         if not isinstance(source_doc_id, str):
             raise ValueError("source_doc_id must be text")
         exchange_rate = ZERO if mock else _decimal_env("USD_TO_INR_RATE", required=True)
-        response = _call_provider(messages, mock=mock)
+        response = _call_provider(messages, mock=mock, model=model)
         model = response.model_name
         input_tokens, output_tokens = response.input_tokens, response.output_tokens
         if validate_response is not None:

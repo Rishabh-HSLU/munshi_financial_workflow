@@ -23,6 +23,10 @@ tests/
 
 Run checks and tests with `./init.sh`. It uses `uv`; never use `pip`. PDF ingestion also requires Poppler's `pdftotext` utility.
 
+## AI Provider Configuration
+
+The AI gateway uses Cohere's OpenAI-compatible API at `https://api.cohere.ai/compatibility/v1` by default. Configure `AI_API_KEY` in an ignored local `.env` file (never commit real keys). Model routing is feature-specific: F3 scanned-PDF OCR uses `AI_MODEL_F3` (default `command-a-vision-07-2025`); F6 Schedule III mappings and adjustment purposes use `AI_MODEL_F6` (default `command-a-plus-05-2026`). If a feature-specific variable is unset, routing falls back to `AI_MODEL`, then that feature's default. Set `USD_TO_INR_RATE` for live-call cost accounting. `.env.example` documents the variable names with a placeholder key.
+
 ## Session 2+ loop
 
 1. Read `progress.txt`; build one feature from `feature_list.json`.

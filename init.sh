@@ -17,6 +17,8 @@ uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
 uv run python checks/lint_ai_boundary.py
 uv run python checks/lint_ai_usage.py
+uv run python checks/lint_secret_hygiene.py
+uv run python checks/lint_ai_routing.py
 uv run python checks/lint_trial_balance_sensors.py
 uv run python checks/lint_suspense_validator.py
 uv run python checks/lint_pdf_ai_sensor.py
