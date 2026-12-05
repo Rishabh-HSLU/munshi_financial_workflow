@@ -1,11 +1,11 @@
 """Fast deterministic core math and suspense policy sensors."""
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from src.engine.trial_balance import LedgerAccountLine
+from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.engine.suspense_validator import validate_trial_balance
 
 
@@ -45,6 +45,18 @@ def main():
 
     suspense = validate_trial_balance((line("Cash", "1", "0"), line("Suspense A/c", "0", "1")))
     assert not suspense.is_final_ready and suspense.final_ready_reasons
+
+    opening_difference = TrialBalance(
+        TrialBalanceHeader("Sensor Ltd", date(2025, 4, 1), date(2026, 3, 31)),
+        (line("Cash", "1", "0"), line("Difference in Opening Balances", "0", "1")),
+    )
+    for draft_mode in (False, True):
+        try:
+            validate_trial_balance(opening_difference, draft_mode=draft_mode)
+        except ValueError as exc:
+            assert "Difference in Opening Balances" in str(exc)
+        else:
+            raise AssertionError("A balanced opening-difference Trial Balance was accepted")
 
     flipped = validate_trial_balance((line("Cash", "-2.50", "0"), line("Capital", "2.50", "0")))
     assert flipped.normalized_lines[0].current_year_debit == 0

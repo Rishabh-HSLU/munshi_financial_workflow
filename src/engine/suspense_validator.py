@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
+import re
 from typing import Iterable
 
 from .trial_balance import LedgerAccountLine, TrialBalance
@@ -43,6 +44,11 @@ def _period(lines: tuple[LedgerAccountLine, ...], debit_attr: str, credit_attr: 
     return PeriodMath(dr, cr, dr - cr)
 
 
+def reject_opening_difference(account_name: str) -> None:
+    if re.search(r"\bdifference\s+in\s+opening\s+balances?\b", account_name, re.I):
+        raise ValueError(f"unreconciled Difference in Opening Balances detected: {account_name.strip()}")
+
+
 def validate_trial_balance(
     trial_balance: TrialBalance | Iterable[LedgerAccountLine], *, draft_mode: bool = False
 ) -> ValidationReport:
@@ -54,6 +60,7 @@ def validate_trial_balance(
     warnings: list[str] = []
     normalized: list[LedgerAccountLine] = []
     for line in lines:
+        reject_opening_difference(line.account_name)
         changes = {}
         for side, opposite in (("debit", "credit"), ("credit", "debit")):
             for period in ("current_year", "previous_year"):

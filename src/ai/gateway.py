@@ -12,6 +12,14 @@ from typing import Any, Callable
 
 ZERO = Decimal("0")
 
+# USD per 1,000 input and output tokens. Cohere's Command A list price is
+# the accounting benchmark for Vision and Plus. Override for contracted rates.
+MODEL_PRICES = {
+    "command-a-vision-07-2025": (Decimal("0.0025"), Decimal("0.010")),
+    "command-a-plus-05-2026": (Decimal("0.0025"), Decimal("0.010")),
+    "mock-model": (ZERO, ZERO),
+}
+
 
 @dataclass(frozen=True, slots=True)
 class AIResponse:
@@ -100,9 +108,12 @@ def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
     return os.getenv("AI_MODEL", default).strip() or default
 
 
-def _call_provider(messages: list[dict[str, str]], *, mock: bool, model: str) -> AIResponse:
+def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str) -> Any:
     if mock:
-        return AIResponse(os.getenv("AI_MOCK_RESPONSE", "Mock response"), model, 0, 0)
+        return {
+            "choices": [{"message": {"content": os.getenv("AI_MOCK_RESPONSE", "Mock response")}}],
+            "usage": {"prompt_tokens": 0, "completion_tokens": 0},
+        }
     base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
     api_key = os.getenv("AI_API_KEY", "").strip()
     if not base_url or not api_key or not model:
@@ -115,27 +126,36 @@ def _call_provider(messages: list[dict[str, str]], *, mock: bool, model: str) ->
     )
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
-            result: dict[str, Any] = json.loads(response.read().decode("utf-8"))
+            return json.loads(response.read().decode("utf-8"))
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise AIGatewayError(f"AI provider request failed: {exc}") from exc
+
+
+def _token_usage(result: Any) -> tuple[int, int]:
+    try:
+        usage = result["usage"]
+        counts = usage["prompt_tokens"], usage["completion_tokens"]
+        if any(type(count) is not int or count < 0 for count in counts):
+            raise TypeError("provider token counts must be non-negative integers")
+        return counts
+    except (KeyError, TypeError) as exc:
+        raise AIGatewayError(f"AI provider returned invalid token usage: {exc}") from exc
+
+
+def _completion(result: Any, model: str, input_tokens: int, output_tokens: int) -> AIResponse:
     try:
         choice = result["choices"][0]["message"]["content"]
-        usage = result["usage"]
-        prompt_tokens, completion_tokens = usage["prompt_tokens"], usage["completion_tokens"]
         response_model = result.get("model", model)
-        if (isinstance(prompt_tokens, bool) or not isinstance(prompt_tokens, int) or prompt_tokens < 0
-                or isinstance(completion_tokens, bool) or not isinstance(completion_tokens, int) or completion_tokens < 0):
-            raise TypeError("provider token counts must be non-negative integers")
-        if not isinstance(choice, str):
-            raise TypeError("provider message content must be text")
-        return AIResponse(choice, response_model, prompt_tokens, completion_tokens)
+        if not isinstance(choice, str) or not isinstance(response_model, str):
+            raise TypeError("provider message content and model must be text")
+        return AIResponse(choice, response_model, input_tokens, output_tokens)
     except (KeyError, IndexError, TypeError) as exc:
         raise AIGatewayError(f"AI provider returned an invalid chat completion: {exc}") from exc
 
 
 def call_ai(
-    messages: list[dict[str, str]], *, user_id: str | None, source_doc_id: str = "",
-    feature: str, input_usd_per_1k: Decimal = ZERO, output_usd_per_1k: Decimal = ZERO,
+    messages: list[dict[str, Any]], *, user_id: str | None, source_doc_id: str = "",
+    feature: str, input_usd_per_1k: Decimal | None = None, output_usd_per_1k: Decimal | None = None,
     validate_response: Callable[[str], None] | None = None,
 ) -> AIResponse:
     """Call mock or OpenAI-compatible provider and always append one usage row.
@@ -147,10 +167,8 @@ def call_ai(
     response: AIResponse | None = None
     failure: Exception | None = None
     input_tokens = output_tokens = 0
-    raw_usd = ZERO
+    raw_usd = inr_cost = ZERO
     try:
-        input_rate = _cost_rate(input_usd_per_1k, "input_usd_per_1k")
-        output_rate = _cost_rate(output_usd_per_1k, "output_usd_per_1k")
         if not isinstance(user_id, str) or not user_id.strip():
             raise ValueError("user_id is required; pass an explicit user ID or 'system' for internal backtests")
         if not isinstance(feature, str) or not feature.strip():
@@ -158,22 +176,26 @@ def call_ai(
         if not isinstance(source_doc_id, str):
             raise ValueError("source_doc_id must be text")
         exchange_rate = ZERO if mock else _decimal_env("USD_TO_INR_RATE", required=True)
-        response = _call_provider(messages, mock=mock, model=model)
-        model = response.model_name
-        input_tokens, output_tokens = response.input_tokens, response.output_tokens
-        if validate_response is not None:
-            validate_response(response.content)
+        rates = MODEL_PRICES.get("mock-model" if mock else model)
+        if not mock and (input_usd_per_1k is not None or output_usd_per_1k is not None):
+            defaults = rates or (ZERO, ZERO)
+            rates = (
+                defaults[0] if input_usd_per_1k is None else _cost_rate(input_usd_per_1k, "input_usd_per_1k"),
+                defaults[1] if output_usd_per_1k is None else _cost_rate(output_usd_per_1k, "output_usd_per_1k"),
+            )
+        if rates is None or (not mock and not all(rates)):
+            raise AIGatewayError(f"No positive input and output prices configured for live model {model!r}")
+        input_rate, output_rate = rates
+        result = _call_provider(messages, mock=mock, model=model)
+        input_tokens, output_tokens = _token_usage(result)
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate
+        response = _completion(result, model, input_tokens, output_tokens)
+        model = response.model_name
+        if validate_response is not None:
+            validate_response(response.content)
     except Exception as exc:
         failure = exc
-        # Read the rate for valid accounting when available; malformed/missing live rates
-        # still produce a deterministic zero-valued failure row before raising.
-        try:
-            exchange_rate = ZERO if mock else _decimal_env("USD_TO_INR_RATE")
-        except AIGatewayError:
-            exchange_rate = ZERO
-        inr_cost = raw_usd * exchange_rate
     record = UsageRecord(
         user_id=user_id.strip() if isinstance(user_id, str) and user_id.strip() else "(missing)",
         source_doc_id=source_doc_id,

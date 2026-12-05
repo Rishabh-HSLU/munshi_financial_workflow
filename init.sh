@@ -3,16 +3,19 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
-if ! command -v pdftotext >/dev/null 2>&1; then
-    echo "Error: pdftotext is required. Install Poppler (which provides pdftotext) and rerun ./init.sh." >&2
-    exit 1
-fi
+for utility in pdftotext pdftoppm; do
+    if ! command -v "$utility" >/dev/null 2>&1; then
+        echo "Error: $utility is required. Install Poppler and rerun ./init.sh." >&2
+        exit 1
+    fi
+done
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/munshi-uv-cache}"
 export AI_PROVIDER=mock
 export USD_TO_INR_RATE=85.00
 
 uv sync
+uv run python checks/lint_agent_docs.py
 uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
 uv run python checks/lint_ai_boundary.py

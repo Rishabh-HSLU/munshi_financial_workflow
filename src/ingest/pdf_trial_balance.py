@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
@@ -9,7 +10,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from tempfile import TemporaryDirectory
 
+from src.engine.suspense_validator import reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.ingest.excel_trial_balance import _amount
 from src.ai import call_ai
@@ -121,6 +124,7 @@ def read_pdf_trial_balance(
                 debit, credit = (Decimal(0), abs(value)) if value < 0 else (value, Decimal(0))
             # Skip likely parent subtotals when they have no amount-bearing descendants is impossible
             # to infer from PDF semantics; an indented parent with children is removed below.
+            reject_opening_difference(name)
             rows.append((name, debit, credit, indent))
     if not rows:
         return _read_ai_fallback(path, source_doc_id, entity_name, financial_year_start,
@@ -138,6 +142,25 @@ def read_pdf_trial_balance(
     audit_time = timestamp or datetime.now(timezone.utc)
     lines = tuple(LedgerAccountLine(name, debit, credit, source_doc_id, audit_time) for name, debit, credit in leaves)
     return TrialBalance(TrialBalanceHeader(entity_name or path.stem, financial_year_start, financial_year_end), lines)
+
+
+def _render_page_images(path: Path) -> list[dict]:
+    executable = shutil.which("pdftoppm")
+    if executable is None:
+        raise RuntimeError("scanned PDFs require the Poppler pdftoppm utility")
+    with TemporaryDirectory() as directory:
+        prefix = Path(directory) / "page"
+        subprocess.run([executable, "-r", "150", "-png", str(path.resolve()), str(prefix)],
+                       check=True, capture_output=True)
+        pages = sorted(prefix.parent.glob("page-*.png"), key=lambda page: int(page.stem.split("-")[-1]))
+        if not pages:
+            raise ValueError("Poppler rendered no PDF pages")
+        return [
+            {"type": "image_url", "image_url": {
+                "url": "data:image/png;base64," + b64encode(page.read_bytes()).decode("ascii"),
+            }}
+            for page in pages
+        ]
 
 
 def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id):
@@ -162,13 +185,19 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
                 debit, credit = Decimal(item["debit"]), Decimal(item["credit"])
             except Exception as exc:
                 raise ValueError("AI debit and credit must be valid Decimal strings") from exc
-            lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
+            line = LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time)
+            reject_opening_difference(line.account_name)
+            lines.append(line)
         result.append(TrialBalance(
             TrialBalanceHeader(entity_name or path.stem, fy_start, fy_end), tuple(lines)
         ))
 
+    prompt = (
+        "Extract leaf ledger accounts and Closing Balance only from these PDF pages. "
+        'Return JSON {"rows":[{"account_name":string,"debit":decimal-string,"credit":decimal-string}]}.'
+    )
     call_ai(
-        [{"role": "user", "content": f"Extract leaf ledger accounts and Closing Balance only from PDF {path.name}. Return JSON {{\"rows\":[{{\"account_name\":string,\"debit\":decimal-string,\"credit\":decimal-string}}]}}."}],
+        [{"role": "user", "content": [{"type": "text", "text": prompt}, *_render_page_images(path)]}],
         user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
     )
     return result[0]

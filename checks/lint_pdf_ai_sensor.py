@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Exercise deterministic-first PDF extraction and F12 fallback accounting offline."""
+from base64 import b64decode
 import json
 import os
 from datetime import date
 from pathlib import Path
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from src.ai.gateway import _call_provider
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 FIXTURES = ROOT / "tests" / "fixtures"
@@ -33,7 +36,18 @@ def main():
             {"account_name": "Cash", "debit": "100", "credit": "0"},
             {"account_name": "Capital", "debit": "0", "credit": "100"},
         ]})
-        scanned = read(FIXTURES / "blank_text_trial_balance.pdf", "scanned")
+        with patch("src.ai.gateway._call_provider", wraps=_call_provider) as provider:
+            scanned = read(FIXTURES / "blank_text_trial_balance.pdf", "scanned")
+        provider.assert_called_once()
+        assert provider.call_args.kwargs["mock"]
+        messages, = provider.call_args.args
+        images = [part["image_url"]["url"] for part in messages[0]["content"] if part["type"] == "image_url"]
+        assert images, "Offline mock must receive rendered PDF pages"
+        for url in images:
+            media_type, data = url.split(",", 1)
+            png = b64decode(data, validate=True)
+            assert media_type == "data:image/png;base64" and png.startswith(b"\x89PNG\r\n\x1a\n")
+            assert b"IDAT" in png, "Rendered page PNG must contain image data"
         if len(scanned.lines) != 2 or not all(line.source_doc_id == "scanned" and line.timestamp.utcoffset() is not None for line in scanned.lines):
             raise AssertionError("Scanned PDF fallback did not produce valid F1 ledger lines")
         os.environ["AI_MOCK_RESPONSE"] = json.dumps({"rows": [

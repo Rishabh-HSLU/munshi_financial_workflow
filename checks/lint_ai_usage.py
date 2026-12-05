@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise F12 accounting and prevent accidental live network access in tests."""
 
+import io
 import json
 import os
 from decimal import Decimal
@@ -8,11 +9,58 @@ from pathlib import Path
 import tempfile
 import urllib.request
 import sys
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from src.ai import call_ai
+from src.ai import AIGatewayError, call_ai
+
+
+def check_rejected_live_cost(ledger_path):
+    completion = {
+        "choices": [{"message": {"content": "invalid extraction"}}],
+        "usage": {"prompt_tokens": 100, "completion_tokens": 50},
+    }
+
+    def reject(_content):
+        raise ValueError("rejected extraction")
+
+    env = {
+        "AI_PROVIDER": "live", "AI_BASE_URL": "https://example.invalid/v1",
+        "AI_API_KEY": "offline-sensor", "AI_MODEL_F3": "command-a-vision-07-2025",
+        "USD_TO_INR_RATE": "85.00",
+    }
+    with patch.dict(os.environ, env), patch("urllib.request.urlopen") as request:
+        for invalid_envelope in (False, True):
+            if invalid_envelope:
+                del completion["choices"]
+            request.return_value = io.BytesIO(json.dumps(completion).encode())
+            try:
+                call_ai([], user_id="sensor-user", feature="F3", validate_response=reject)
+            except (ValueError, AIGatewayError) as exc:
+                expected = "invalid chat completion" if invalid_envelope else "rejected extraction"
+                assert expected in str(exc)
+            else:
+                raise AssertionError("Invalid completion was accepted")
+        os.environ["AI_MODEL_F3"] = "unpriced-sensor-model"
+        request.reset_mock()
+        try:
+            call_ai([], user_id="sensor-user", feature="F3")
+        except AIGatewayError as exc:
+            assert "prices configured" in str(exc)
+        else:
+            raise AssertionError("Unpriced live model was accepted")
+        request.assert_not_called()
+
+    rows = [json.loads(line) for line in ledger_path.read_text(encoding="utf-8").splitlines()]
+    billed = rows[2:4]
+    assert len(billed) == 2
+    for row in billed:
+        assert row["status"] == "failure"
+        assert (row["input_tokens"], row["output_tokens"]) == (100, 50)
+        assert Decimal(row["raw_usd_cost"]) == Decimal("0.00075")
+        assert Decimal(row["inr_cost"]) == Decimal("0.06375")
 
 
 def main() -> int:
@@ -45,6 +93,7 @@ def main() -> int:
                 raise AssertionError("Usage record is missing required identity/token fields")
             if Decimal(row["raw_usd_cost"]) != 0 or Decimal(row["inr_cost"]) != 0:
                 raise AssertionError("Mock costs must be exact Decimal zero values")
+        check_rejected_live_cost(ledger_path)
         print("F12 usage ledger and no-live-call sensors: OK")
         return 0
 

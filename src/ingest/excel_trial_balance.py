@@ -13,6 +13,7 @@ import re
 from zipfile import ZipFile
 import xml.etree.ElementTree as ET
 
+from src.engine.suspense_validator import reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 
 
@@ -173,8 +174,7 @@ def read_excel_trial_balance(
         name = raw_name.strip()
         if not name or _FOOTER.search(name):
             continue
-        if re.search(r"\bdifference\s+in\s+opening\s+balances?\b", name, re.I):
-            raise ValueError(f"unreconciled Difference in Opening Balances detected: {name.strip()}")
+        reject_opening_difference(name)
         values = [_text(cell) for cell in row]
         if not any(values):
             continue
