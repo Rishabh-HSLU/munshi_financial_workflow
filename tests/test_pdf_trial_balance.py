@@ -1,4 +1,5 @@
 import unittest
+from PIL import Image
 from base64 import b64decode
 from datetime import date, datetime, timezone
 from decimal import Decimal
@@ -8,7 +9,7 @@ from struct import unpack
 from unittest.mock import patch
 
 from src.engine.suspense_validator import OpeningDifferenceError
-from src.ingest.pdf_trial_balance import _extract_pages, _render_page_images, read_pdf_trial_balance
+from src.ingest.pdf_trial_balance import _closing_column_guide, _extract_pages, _render_page_images, read_pdf_trial_balance
 
 
 FIXTURE = Path(__file__).parent / "fixtures" / "multipage_trial_balance.pdf"
@@ -48,6 +49,30 @@ class PdfTrialBalanceTests(unittest.TestCase):
             ("Main Bank", Decimal("1000.10"), Decimal(0)), ("Sundry Debtors", Decimal("100.20"), Decimal(0)),
             ("Share Capital", Decimal(0), Decimal("1100.30")),
         ])
+
+    def test_mixed_side_group_matches_only_indented_children(self):
+        rows = [dict(account_name=name, closing=value, depth=depth) for name, value, depth in [
+            ("Capital Account", "30 Dr", 0), ("Accumulated loss", "130 Dr", 1),
+            ("Share capital", "100 Cr", 1), ("Trade payable", "30 Cr", 0),
+        ]]
+        trial, _ = self.vision(rows, layout="signed_closing")
+        self.assertEqual([line.account_name for line in trial.lines],
+                         ["Accumulated loss", "Share capital", "Trade payable"])
+
+    def test_signed_column_guide_preserves_row_alignment_and_requires_headers(self):
+        image = Image.new("L", (240, 100), 255)
+        for x in (30, 150, 215):
+            image.putpixel((x, 80), 0)
+        header = "left\ttop\twidth\theight\ttext\n"
+        cells = "".join(f"{x}\t20\t10\t10\t{word}\n" for x, word in
+                        [(75, "Balance"), (115, "Debit"), (155, "Credit"), (195, "Balance")])
+        with patch("src.ingest.pdf_trial_balance.shutil.which", return_value="ocr"), \
+             patch("src.ingest.pdf_trial_balance.subprocess.run") as ocr:
+            ocr.return_value.stdout = header + cells
+            guide = _closing_column_guide(FIXTURE, image)
+            self.assertEqual([x for x in range(guide.width) if guide.getpixel((x, 80)) == 0], [30, 105])
+            ocr.return_value.stdout = header + cells.replace("Debit", "Amount")
+            self.assertIsNone(_closing_column_guide(FIXTURE, image))
 
     def test_tally_strips_summary_rows_and_validates_separate_printed_total(self):
         pair = [{"account_name": "Brought Forward"},

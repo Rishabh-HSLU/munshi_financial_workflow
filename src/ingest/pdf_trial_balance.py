@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from base64 import b64encode
 from collections.abc import Callable
+import csv
 from datetime import date, datetime, timezone
 from decimal import Decimal
-from io import BytesIO
+from io import BytesIO, StringIO
 import json
 from pathlib import Path
 import re
@@ -199,11 +200,47 @@ def read_pdf_trial_balance(
     return TrialBalance(TrialBalanceHeader(entity_name or path.stem, financial_year_start, financial_year_end), lines)
 
 
-def _render_page_images(path: Path, page_count: int) -> list[dict]:
+def _closing_column_guide(page: Path, image: Image.Image) -> Image.Image | None:
+    """Use OCR only to locate the four column headings, never to supply ledger values."""
+    executable = shutil.which("tesseract")
+    if executable is None:
+        return None
+    try:
+        result = subprocess.run([executable, str(page), "stdout", "--psm", "6", "tsv"],
+                                capture_output=True, text=True, check=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    words = []
+    for row in csv.DictReader(StringIO(result.stdout), delimiter="\t", quoting=csv.QUOTE_NONE):
+        label = (row.get("text") or "").strip("|., ").lower()
+        if label in {"balance", "debit", "credit"}:
+            words.append((label, int(row["left"]) + int(row["width"]) // 2,
+                          int(row["top"]), int(row["height"])))
+    for i in range(len(words) - 3):
+        cells = words[i:i + 4]
+        if [cell[0] for cell in cells] != ["balance", "debit", "credit", "balance"]:
+            continue
+        if max(cell[2] for cell in cells) - min(cell[2] for cell in cells) > max(cell[3] for cell in cells):
+            continue
+        opening, debit, credit, closing = [cell[1] for cell in cells]
+        if not 0 < opening < debit < credit < closing < image.width:
+            continue
+        left = opening - (debit - opening) // 2
+        right = (credit + closing) // 2
+        if left <= 0:
+            continue
+        guide = Image.new(image.mode, (left + image.width - right + 10, image.height), "white")
+        guide.paste(image.crop((0, 0, left, image.height)), (0, 0))
+        guide.paste(image.crop((right, 0, image.width, image.height)), (left + 10, 0))
+        return guide
+    return None
+
+
+def _render_page_images(path: Path, page_count: int, *, signed_guide: bool = False) -> list[dict]:
     executable = shutil.which("pdftoppm")
     if executable is None:
         raise RuntimeError("scanned PDFs require the Poppler pdftoppm utility")
-    dpi = "135" if page_count >= 3 else "180"
+    dpi = "135" if page_count >= 3 else ("220" if signed_guide else "180")
     with TemporaryDirectory() as directory:
         prefix = Path(directory) / "page"
         subprocess.run([executable, "-r", dpi, "-gray", str(path.resolve()), str(prefix)],
@@ -213,10 +250,15 @@ def _render_page_images(path: Path, page_count: int) -> list[dict]:
             raise ValueError("Poppler rendered no PDF pages")
         images = []
         for page in pages:
-            with Image.open(page) as image, BytesIO() as png:
-                image.save(png, format="PNG")
-                url = "data:image/png;base64," + b64encode(png.getvalue()).decode("ascii")
-            images.append({"type": "image_url", "image_url": {"url": url}})
+            with Image.open(page) as image:
+                guide = _closing_column_guide(page, image) if signed_guide else None
+                for view in (image, guide):
+                    if view is None:
+                        continue
+                    with BytesIO() as png:
+                        view.save(png, format="PNG")
+                        url = "data:image/png;base64," + b64encode(png.getvalue()).decode("ascii")
+                    images.append({"type": "image_url", "image_url": {"url": url}})
         return images
 
 
@@ -286,11 +328,11 @@ def _tally_closing_rows(rows: list, layout: str) -> list[dict]:
             if not side:
                 raise ValueError(f"Signed Tally closing cell requires Dr or Cr for {row['account_name']!r}")
             debit, credit = (cell, "0") if side[1].lower() == "dr" else ("0", cell)
-        closing_rows.append({"account_name": row["account_name"], "debit": debit, "credit": credit})
+        closing_rows.append({"depth": row.get("depth"), "account_name": row["account_name"], "debit": debit, "credit": credit})
     return closing_rows
 
 
-def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine]) -> list[LedgerAccountLine]:
+def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine], depths: list[int | None]) -> list[LedgerAccountLine]:
     balances = [(line.current_year_debit, line.current_year_credit) for line in lines]
     subtree_end = list(range(1, len(lines) + 1))
     # Work bottom-up so a proven child subtotal counts once, even when it has its own children.
@@ -304,6 +346,17 @@ def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine]) -> list[LedgerA
             continue
 
         group = " ".join(lines[index].account_name.casefold().split()) in _TALLY_GROUPS
+        # Mixed-side children prove a net subtotal only inside a printed indentation boundary.
+        depth = depths[index]
+        if group and type(depth) is int and depth >= 0:
+            end = index + 1
+            net = Decimal(0)
+            while end < len(lines) and type(depths[end]) is int and depths[end] > depth:
+                net += balances[end][0] - balances[end][1]
+                end = subtree_end[end]
+            if end > index + 1 and net == debit - credit:
+                subtree_end[index] = end
+                continue
         child = index + 1
         child_count = 0
         while child < len(lines):
@@ -335,6 +388,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
         if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
             raise ValueError("AI PDF extraction must contain a rows array")
         rows = _tally_closing_rows(payload["rows"], tally_layout) if tally_layout else payload["rows"]
+        depths = [item.pop("depth") for item in rows] if tally_layout else []
         lines = []
         for item in rows:
             if not isinstance(item, dict) or set(item) != {"account_name", "debit", "credit"}:
@@ -349,7 +403,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             credit = _vision_amount(item["credit"], "cr")
             lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
         if tally_layout:
-            lines = _deduplicate_tally_subtotals(lines)
+            lines = _deduplicate_tally_subtotals(lines, depths)
         # A single signed closing column cannot contain a debit/credit footer pair.
         printed = None if tally_layout == "signed_closing" else _vision_grand_total(payload.get("grand_total"))
         if printed is None and feedback is not None:
@@ -416,7 +470,14 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             'Check the digits and Dr/Cr side against the closing column on the same printed row, including '
             'for group subtotals. Never compute balances or totals.'
         )
-    images = _render_page_images(path, page_count)
+    if tally_layout == "signed_closing":
+        prompt += (
+            " A narrow companion image, when present, shows the same rows with the middle columns "
+            "removed. Use it to align names with the closing cells, checking the original for full labels. "
+            "Transcribe each row once. Return null if the closing cell is blank, even if transactions "
+            "are printed. Include integer depth from printed indentation (outermost group is 0)."
+        )
+    images = _render_page_images(path, page_count, signed_guide=tally_layout == "signed_closing")
     for attempt in range(2):
         try:
             call_ai(
