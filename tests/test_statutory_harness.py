@@ -2,6 +2,7 @@ import unittest
 
 from checks.statutory_cases import ENTITIES, make_case
 from checks.statutory_layout import verify_statutory_text
+from checks.statutory_excel import verify_printed_stress
 
 
 class StatutoryTextTest(unittest.TestCase):
@@ -47,3 +48,18 @@ class NpoRollupTest(unittest.TestCase):
         verify_npo(rows, case, {id(rows[-1][1])})
         with self.assertRaises(ValueError):
             verify_npo([r for r in rows if "Trustees" not in r[0].text], case)
+
+
+class PrintedStressTest(unittest.TestCase):
+    def test_continuation_headers_and_draft_on_each_page(self):
+        pages = ["DRAFT\nParticulars Amount\nbranch 001",
+                 "DRAFT\nParticulars Amount\nbranch 002"]
+        verify_printed_stress("\f".join(pages), True)
+        for broken in ([pages[0], "DRAFT\nbranch 002"],
+                       [pages[0], "Particulars Amount\nbranch 002"],
+                       [pages[0]]):
+            with self.subTest(broken=broken), self.assertRaises(ValueError):
+                verify_printed_stress("\f".join(broken), True)
+        verify_printed_stress("\f".join(p.replace("DRAFT\n", "") for p in pages), False)
+        with self.assertRaises(ValueError):
+            verify_printed_stress("\f".join(pages), False)

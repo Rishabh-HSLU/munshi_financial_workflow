@@ -9,6 +9,8 @@
 
 # Recent Milestones
 
+- Harness work in progress (2026-12-06): added workbook print-page stress checks for all five entities, including NPO: require long-note detail across multiple pages, repeated continuation headers, and a draft stamp on each printed page; reject stamps in finals. Added regression coverage for missing headers, stamps and pagination. Default ./init.sh passes all sensors, 87 tests and mock 6/8 at INR 0. PDF vector geometry and table-scoped workbook geometry remain unfinished; the certification guard remains in place. No production changes or live calls.
+
 - `18ed3b1` added fixture-isolation and doc-drift sensors and the Autonomy Level 2 contract. Backtest drafts are stored under `reports/backtest_drafts/`.
 - `6678199` added exact subtotal deduplication for scanned Tally Trial Balances and F11's watermarked draft-review checks and traces.
 - `6c46761` through `71dfbb3` hardened Vision extraction and its one reconciliation retry, added wrapped JSON support, and refined F11 scheduling, case filters, and live budget reservations.

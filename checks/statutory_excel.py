@@ -61,6 +61,24 @@ def aggregate_names(statement):
     return names
 
 
+def verify_printed_stress(printed, draft):
+    """Inspect Calc's actual page breaks, including continued long-note tables."""
+    pages = [page for page in printed.split("\f") if page.strip()]
+    require(pages, "Print at least one workbook page.")
+    note_pages = 0
+    for index, page in enumerate(pages, 1):
+        require(bool(re.search(r"\bDRAFT\b", page, re.I)) == draft,
+                f"Mark draft workbook print page {index} and clear the stamp on finals.")
+        if re.search(r"\bbranch\b", page, re.I):
+            note_pages += 1
+            if note_pages > 1:
+                require(any(re.search(r"particulars|description", row, re.I) and
+                            re.search(r"amount|rupees|rs\.?|2026", row, re.I)
+                            for row in page.splitlines()[:12]),
+                        f"Repeat the Notes table header on workbook print page {index}.")
+    require(note_pages >= 2, "Paginate the workbook stress ledger across multiple Notes pages.")
+
+
 def verify_excel(path, case, horizontal, draft, statement):
     book = load_workbook(path)
     require(any(c.data_type == "f" and re.search(r"\bSUM\s*\(", c.value, re.I) for sheet in book for row in sheet for c in row), "Use live SUM formulas.")
@@ -68,6 +86,7 @@ def verify_excel(path, case, horizontal, draft, statement):
             "Replace static workbook totals with live formulas referencing detail cells.")
     values = load_workbook(convert(path, "xlsx"), data_only=True)
     printed = extract(convert(path, "pdf"), "-layout").decode()
+    verify_printed_stress(printed, draft)
     require(
         "###" not in printed
         and re.search(r"\d{1,2}(?:,\d{2})+,\d{3}\.\d{2}", printed)
