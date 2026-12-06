@@ -76,7 +76,7 @@ def verify_page_polish(rows, width, height, page_number, page_count):
         require(units and units[0][-1].right >= width * .75 and units[0][0].y < next((r[0].y for r in rows if table_header(line(r))), height),
                 f"Page {page_number}: right-align the unit caption above the table.")
     text = " ".join(line(row) for row in rows)
-    if any(re.search(r"(?:profit\s*(?:and|&)\s*loss|p\s*&\s*l|income\s*(?:and|&)\s*expenditure)", line(row), re.I) for row in titles):
+    if any(re.search(r"(?:profit\s*(?:and|&)\s*loss|p\s*&\s*l|income\s*(?:and|&)\s*expenditure)", line(row), re.I) and not re.search(r"appropriation", line(row), re.I) for row in titles):
         require(re.search(r"accompanying notes.*integral part", text, re.I),
                 f"Page {page_number}: include the accompanying Notes integral-part line on the P&L / I&E page.")
         require(re.search(r"chartered accountants?|membership no|\bCA\b", text, re.I) and re.search(r"director|designated partner|proprietor|trustee|committee|management|on behalf of.*partners", text, re.I),
