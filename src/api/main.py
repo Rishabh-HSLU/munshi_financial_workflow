@@ -129,7 +129,7 @@ def compile_statements(body: CompileBody):
 
 @app.post("/export/{file_format}")
 def export(
-    file_format: ExportFormat, body: CompileBody, layout: Layout = "vertical",
+    file_format: ExportFormat, body: CompileBody, layout: Layout | None = None,
     unit: Unit | None = None, allow_draft: Literal["true", "false"] = "false",
 ):
     statement = _compile(body)

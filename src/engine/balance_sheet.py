@@ -317,7 +317,9 @@ def _compile(
                         profit.cy == 0 and profit.py in (None, ZERO))
     appropriation = None
     if partners is not None:
-        if entity_type == "llp" and any(t.remuneration != PeriodAmounts(ZERO) or t.interest_on_capital != PeriodAmounts(ZERO) for t in partners.values()):
+        if entity_type == "llp" and any(value for terms in partners.values()
+                                        for supplied in (terms.remuneration, terms.interest_on_capital)
+                                        for value in (supplied.cy, supplied.py)):
             raise ValueError("LLP remuneration and interest must be booked in P&L ledgers, not appropriated")
         target = "Current Account" if entity_type == "llp" else "Partners' current accounts"
         appropriation = _allocate_profit(profit, partners, zero, buckets[target])

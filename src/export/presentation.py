@@ -40,6 +40,12 @@ class DisplayRow(tuple):
         return result
 
 
+def paired(left, right):
+    result = DisplayRow((*left, *right))
+    result.parts = ((left, 0), (right, 4))
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class Table:
     title: str
@@ -66,18 +72,20 @@ class Presentation:
             blank = ("",) * len(HEADERS)
             left_rows = left.rows[:-1] + (blank,) * (count - len(left.rows)) + left.rows[-1:]
             right_rows = right.rows[:-1] + (blank,) * (count - len(right.rows)) + right.rows[-1:]
-            rows = tuple(left_row + right_row for left_row, right_row in zip(left_rows, right_rows))
-            headers = ("Equity and Liabilities", *HEADERS[1:], "Assets", *HEADERS[1:])
+            rows = tuple(paired(left_row, right_row) for left_row, right_row in zip(left_rows, right_rows))
+            headers = ("Equity and Liabilities", "Inner", "CY", "PY", "Assets", "Inner", "CY", "PY")
         else:
             headers, rows = HEADERS, left.rows + right.rows
         return (Table("Balance Sheet", headers, rows), *self.other_tables)
 
 
-def prepare_statement(
-    statement: CompiledBalanceSheet, *, layout: Layout = "vertical",
+def _prepare_statement(
+    statement: CompiledBalanceSheet, *, layout: Layout | None = None,
     unit: Unit | None = None, allow_draft: bool = False,
 ) -> Presentation:
     """Apply presentation gates, then build the same display values for every format."""
+    if layout is None:
+        layout = "horizontal" if statement.entity_type in ("partnership", "proprietorship") else "vertical"
     if layout not in ("vertical", "horizontal"):
         raise ValueError("Layout must be vertical or horizontal")
     draft = not statement.is_final_ready
@@ -265,6 +273,36 @@ def prepare_statement(
     if warnings:
         tables.append(Table("Rounding Warnings", WARNING_HEADERS, tuple(warning.row() for warning in warnings)))
 
+    if layout == "horizontal":
+        from .horizontal import horizontal_tables
+        left, right, tables = horizontal_tables(
+            statement, left, right, tables, row, detail_sources, result,
+        )
+
     start, end = statement.financial_year
     return Presentation(statement.entity_name, f"{start.isoformat()} to {end.isoformat()}",
                         unit, layout, draft, (left, right), tuple(tables), tuple(warnings))
+
+
+def prepare_statement(
+    statement: CompiledBalanceSheet, *, layout: Layout | None = None,
+    unit: Unit | None = None, allow_draft: bool = False,
+) -> Presentation:
+    """Size Decimal precision from source values, independently of the caller."""
+    values = []
+
+    def visit(node):
+        values.extend(v for v in (node.amounts.cy, node.amounts.py) if v)
+        for child in getattr(node, "children", ()):
+            visit(child)
+
+    for node in (*statement.sections, statement.profit_and_loss,
+                 statement.appropriation, statement.pending_ca_review):
+        if node is not None:
+            visit(node)
+    values.extend(ratio for _, ratio in statement.partner_ratios if ratio)
+    scale = min((v.as_tuple().exponent for v in values), default=0)
+    magnitude = max((v.adjusted() for v in values), default=0)
+    with localcontext() as context:
+        context.prec = max(28, magnitude - 2 * min(0, scale) + len(str(len(values))) + 8)
+        return _prepare_statement(statement, layout=layout, unit=unit, allow_draft=allow_draft)

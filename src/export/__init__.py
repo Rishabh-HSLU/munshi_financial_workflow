@@ -25,7 +25,7 @@ class ExportResult:
 
 def export_statement(
     statement: CompiledBalanceSheet, file_format: ExportFormat, *,
-    layout: Layout = "vertical", unit: Unit | None = None, allow_draft: bool = False,
+    layout: Layout | None = None, unit: Unit | None = None, allow_draft: bool = False,
 ) -> ExportResult:
     if file_format not in RENDERERS:
         raise ValueError(f"Unsupported export format: {file_format}")

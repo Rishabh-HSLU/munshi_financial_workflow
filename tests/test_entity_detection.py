@@ -32,6 +32,11 @@ class EntityDetectionTests(unittest.TestCase):
         self.assertEqual(funds.children[1].amounts.cy, CURRENT + result.net_profit.cy)
         self.assertEqual(result.total_assets, result.total_equity_and_liabilities)
         self.assertEqual(funds.amounts.py, CAPITAL + CURRENT - 600)
+        body = make_case("llp", 217).body
+        for terms in body["partners"].values():
+            terms["remuneration"] = {"cy": "0", "py": "0"}
+            terms["interest_on_capital"] = {"cy": "0", "py": "0"}
+        self.assertEqual(_compile(CompileRequest.model_validate(body)).total_assets, result.total_assets)
 
     def test_explicit_override_precedes_conflicting_legal_suffix(self):
         body = deepcopy(make_case("proprietorship", 114).body)

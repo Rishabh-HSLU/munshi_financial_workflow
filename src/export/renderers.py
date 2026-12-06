@@ -21,21 +21,30 @@ def render_csv(view: Presentation) -> bytes:
     writer.writerow((
         "Statement", "Side", "Particulars", "Note", "CY", "PY", "Unit", "Layout",
         "Entity", "Financial year", "Code", "Period", "Rounded subtotal", "Rounded children",
-        "Difference", *stamp,
+        "Difference", "Inner", *stamp,
     ))
     metadata = (view.unit, view.layout, view.entity, view.period)
+
+    def write_row(title, side, displayed):
+        values = getattr(displayed, "face_values", displayed)
+        inner = values[1] if getattr(displayed, "inner", False) else ""
+        if inner:
+            values = (values[0], "", *values[2:])
+        writer.writerow((title, side, *values, *metadata, "", "", "", "", "", inner, *stamp))
+
     for side in view.balance_sides:
-        for row in side.rows:
-            writer.writerow(("Balance Sheet", side.title, *row, *metadata, "", "", "", "", "", *stamp))
+        for displayed in side.rows:
+            write_row("Balance Sheet", side.title, displayed)
     for table in view.other_tables:
         if table.title == "Rounding Warnings":
             continue
-        for row in table.rows:
-            writer.writerow((table.title, "", *row, *metadata, "", "", "", "", "", *stamp))
+        for displayed in table.rows:
+            for part, offset in getattr(displayed, "parts", ((displayed, 0),)):
+                write_row(table.title, ("Debit" if offset == 0 else "Credit") if len(table.headers) == 8 else "", part)
     for warning in view.rounding_warnings:
         code, subtotal, period, rounded, children, difference = warning.row()
         writer.writerow(("Rounding Warnings", "", subtotal, "", "", "", *metadata,
-                         code, period, rounded, children, difference, *stamp))
+                         code, period, rounded, children, difference, "", *stamp))
     return output.getvalue().encode("utf-8")
 
 
@@ -44,7 +53,7 @@ NUMBER_FORMAT = '[$-4009]#,##0.00;[$-4009](#,##0.00);[$-4009]0.00'
 
 def indian(value):
     amount = Decimal(value)
-    whole, fraction = format(abs(amount), ".2f").split(".")
+    whole, fraction = format(amount.copy_abs(), ".2f").split(".")
     tail, rest = whole[-3:], whole[:-3]
     groups = []
     while rest:
@@ -58,6 +67,7 @@ def render_xlsx(view: Presentation) -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
     locations, pending = {}, []
+    header_rows = {"Inputs": 2}
     inputs = workbook.create_sheet("Inputs")
     inputs.append((DRAFT_STAMP if view.draft else "Source amounts",))
     inputs.append(("Input", "Amount", "Description"))
@@ -73,30 +83,41 @@ def render_xlsx(view: Presentation) -> bytes:
             sheet.cell(sheet.max_row, 1).data_type = "s"
         sheet.append(table.headers)
         header_row = sheet.max_row
+        header_rows[sheet.title] = header_row
         sheet.freeze_panes = f"A{header_row + 1}"
         sheet.print_title_rows = f"1:{header_row}"
         for displayed in table.rows:
-            sheet.append(tuple(displayed))
+            parts = getattr(displayed, "parts", ((displayed, 0),))
+            values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
+            sheet.append(values)
             index = sheet.max_row
-            locations[id(displayed)] = (sheet.title, index)
-            for col, (value, heading) in enumerate(zip(displayed, table.headers), 1):
+            for part, offset in parts:
+                locations[id(part)] = (sheet.title, index, offset)
+            for col, (value, heading) in enumerate(zip(values, table.headers), 1):
                 cell = sheet.cell(index, col)
-                if heading in ("CY", "PY", "Rounded subtotal", "Rounded children", "Difference") and value:
-                    pending.append((cell, displayed, col, value))
+                if heading in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") and value:
+                    part, offset = next((part, offset) for part, offset in parts if offset < col <= offset + len(part))
+                    pending.append((cell, part, col - offset, value))
                 else:
                     cell.data_type = "s"
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
-            sheet.row_dimensions[index].height = max(22, 14 * (1 + len(str(displayed[0])) // 66))
+            label_width = 26 if len(table.headers) == 8 else 60
+            longest = max(len(str(values[c])) for c in range(0, len(values), 4))
+            sheet.row_dimensions[index].height = max(22, 15 * (1 + longest // label_width))
         for col, heading in enumerate(table.headers, 1):
             sheet.column_dimensions[get_column_letter(col)].width = (
-                24 if heading in ("CY", "PY", "Rounded subtotal", "Rounded children", "Difference")
-                else 12 if heading == "Note" else 68
+                (19 if len(table.headers) == 8 else 23)
+                if heading in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference")
+                else 10 if heading == "Note" else 26 if len(table.headers) == 8 else 60
             )
         if table.title == "Balance Sheet":
             sheet.append(("",))
-            sheet.append(("For Chartered Accountants", "", "For the management"))
-            sheet.append(("Firm registration no.: __________", "", "Authorised signatory: __________"))
-            sheet.append(("Membership no.: __________", "", "Date / place: __________"))
+            gap = ("",) * (3 if len(table.headers) == 8 else 1)
+            for ca, management in (("For Chartered Accountants", "For the management"),
+                                   ("Firm registration no.: __________", "Authorised signatory: __________"),
+                                   ("Membership no.: __________", "Date / place: __________")):
+                sheet.append((ca, *gap, management))
+                sheet.row_dimensions[sheet.max_row].height = 34
         sheet.print_area = f"A1:{get_column_letter(len(table.headers))}{sheet.max_row}"
     # Numeric leaf inputs remain editable. Every displayed aggregate links to its
     # immediate children; no cached totals or formulas containing literal totals.
@@ -104,15 +125,18 @@ def render_xlsx(view: Presentation) -> bytes:
         links = getattr(displayed, "links", ())
         terms = []
         for child, sign in links:
-            title, index = locations[id(child)]
-            reference = "'" + title.replace("'", "''") + "'!" + get_column_letter(col) + str(index)
-            coefficient = abs(sign)
+            title, index, offset = locations[id(child)]
+            source_col = 4 if col == 4 else (2 if getattr(child, "inner", False) else 3)
+            reference = "'" + title.replace("'", "''") + "'!" + get_column_letter(offset + source_col) + str(index)
+            coefficient = sign.copy_abs() if isinstance(sign, Decimal) else abs(sign)
             terms.append(("+" if sign >= 0 else "-") + reference
                          + ("*" + str(coefficient) if coefficient != 1 else ""))
         if terms:
-            cell.value = "=" + "".join(terms).lstrip("+")
+            expression = "".join(terms).lstrip("+")
+            cell.value = "=" + ("MAX(0," + expression + ")" if getattr(displayed, "operation", None) == "positive" else expression)
         else:
             inputs.append(("Source amount", Decimal(value), str(displayed[max(0, col - 3)]).strip()))
+            inputs.cell(inputs.max_row, 3).data_type = "s"
             cell.value = f"=Inputs!B{inputs.max_row}"
     inputs.column_dimensions["A"].width = 24
     inputs.column_dimensions["C"].width = 68
@@ -126,17 +150,21 @@ def render_xlsx(view: Presentation) -> bytes:
         sheet.page_setup.fitToHeight = 0
         sheet.oddFooter.center.text = "Page &P of &N"
         for cells in sheet:
-            label = str(cells[0].value or "")
+            label = " ".join(str(cell.value) for cell in cells if cell.data_type == "s" and cell.value)
             total = bool(re.search(r"total|subtotal|gross profit|net profit|closing balance", label, re.I))
             for cell in cells:
-                cell.font = Font(name="Calibri", size=11, bold=total or cell.row <= 2, color="203449")
+                heading = cell.row == header_rows[sheet.title]
+                note = bool(re.match(r"^Note \d+", str(cells[0].value or "")))
+                cell.font = Font(name="Calibri", size=11, bold=total or heading or note or cell.row <= 2, color="203449")
                 cell.border = Border(bottom=Side(style="double" if total else "hair", color="A9B4BD"))
                 if cell.data_type == "s":
                     cell.alignment = Alignment(wrap_text=True, vertical="top")
                 if cell.data_type in ("f", "n") and cell.value is not None:
                     cell.number_format = NUMBER_FORMAT
                     cell.alignment = Alignment(horizontal="right", vertical="top")
-                if cell.row == 2:
+                if sheet.max_column == 8 and cell.column == 4:
+                    cell.border = Border(bottom=cell.border.bottom, right=Side(style="thin", color="A9B4BD"))
+                if cell.row == 2 or heading:
                     cell.fill = PatternFill("solid", fgColor="EDF1F4")
     # Keep the statement first when the workbook is opened.
     workbook._sheets.remove(inputs)
@@ -199,11 +227,14 @@ def render_pdf(view: Presentation) -> bytes:
         if table.title == "Rounding Warnings":
             ratios = (22, 76, 12, 28, 28, 24)
         else:
-            ratios = (100, 14, 38, 38) if sides == 1 else (69, 13, 28, 28) * 2
+            ratios = (100, 14, 38, 38) if sides == 1 else (52, 29, 29, 28) * 2
         widths = [pdf.epw * r / sum(ratios) for r in ratios]
 
         def draw_row(values, heading=False):
-            text = [indian(v) if not heading and v and table.headers[i] in ("CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else v
+            if not heading:
+                parts = getattr(values, "parts", ((values, 0),))
+                values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
+            text = [indian(v) if not heading and v and table.headers[i] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else v
                     for i, v in enumerate(values)]
             bold = heading or bool(re.search(r"total|net profit|gross profit|^Note \d+|closing balance", values[0], re.I))
             pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
@@ -218,7 +249,7 @@ def render_pdf(view: Presentation) -> bytes:
                     pdf.set_fill_color(237, 241, 244)
                     pdf.rect(x, y, w, height, style="F")
                 pdf.set_xy(x + 1.5, y + 1)
-                align = "R" if table.headers[i] in ("CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "L"
+                align = "R" if table.headers[i] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "L"
                 pdf.multi_cell(w - 3, 4.5, t or " ", align=align)
                 if not heading and re.search(r"total|net profit|gross profit|closing balance", " ".join(values), re.I) and t and align == "R":
                     pdf.set_draw_color(45, 55, 65)
@@ -227,6 +258,10 @@ def render_pdf(view: Presentation) -> bytes:
                     pdf.line(x + 1, bottom, x + w - 1, bottom)
                     pdf.line(x + 1, bottom + .8, x + w - 1, bottom + .8)
                 x += w
+            if sides == 2:
+                pdf.set_draw_color(195, 203, 210)
+                pdf.set_line_width(.15)
+                pdf.line(pdf.w / 2, y, pdf.w / 2, y + height)
             pdf.set_xy(pdf.l_margin, y + height)
 
         draw_row(table.headers, True)
@@ -237,8 +272,13 @@ def render_pdf(view: Presentation) -> bytes:
                 pdf.add_page()
             pdf.ln(10)
             pdf.set_font(pdf.family, size=9)
-            for label in ("For Chartered Accountants                         For the management",
-                          "Firm registration no.: __________                Authorised signatory: __________",
-                          "Membership no.: __________                       Date / place: __________"):
-                pdf.cell(0, 8, label, new_x="LMARGIN", new_y="NEXT")
+            for ca, management in (("For Chartered Accountants", "For the management"),
+                                   ("Firm registration no.: __________", "Authorised signatory: __________"),
+                                   ("Membership no.: __________", "Date / place: __________")):
+                y = pdf.y
+                pdf.set_xy(pdf.l_margin, y)
+                pdf.cell(pdf.epw / 2, 8, ca)
+                pdf.set_xy(pdf.w / 2 + 3, y)
+                pdf.cell(pdf.epw / 2 - 3, 8, management)
+                pdf.set_xy(pdf.l_margin, y + 8)
     return bytes(pdf.output())

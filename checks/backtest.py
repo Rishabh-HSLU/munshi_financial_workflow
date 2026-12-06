@@ -135,6 +135,7 @@ class CaseResult:
     cost_inr: str
     draft_periods: tuple[dict, ...] = ()
     debug_artifact: str | None = None
+    exported_periods: tuple[dict, ...] = ()
 
 
 def _load_case(directory: Path) -> dict:
@@ -199,6 +200,10 @@ def _save_draft(view: Presentation, case_id: str, period_end: date, pending: lis
     if not all(DRAFT_STAMP in page for page in pages) or "Pending CA Review" not in pdf_text:
         raise ValueError("PDF draft watermark or quarantine missing")
 
+    return _write_exports(outputs, case_id, period_end)
+
+
+def _write_exports(outputs, case_id, period_end):
     parent = DRAFT_ROOT / case_id
     parent.mkdir(parents=True, exist_ok=True)
     directory = Path(mkdtemp(prefix=f"{period_end}-", dir=parent))
@@ -212,8 +217,8 @@ def _save_draft(view: Presentation, case_id: str, period_end: date, pending: lis
 
 def run_case(directory: Path, *, mode: str, budget: Budget, debug_root: Path | None = None) -> CaseResult:
     calls = CaseCalls(mode, budget)
-    drafts = []
-    row = _grade_case(directory, calls, drafts)
+    drafts, exports = [], []
+    row = _grade_case(directory, calls, drafts, exports)
     if mode == "live" or row.status == "fail" or drafts:
         parent = (debug_root or REPORT.parent / "debug") / directory.name
         parent.mkdir(parents=True, exist_ok=True)
@@ -223,10 +228,10 @@ def run_case(directory: Path, *, mode: str, budget: Budget, debug_root: Path | N
                        "reason": row.reason, "periods": calls.periods}, output, ensure_ascii=False, indent=2)
             output.write("\n")
         row = replace(row, debug_artifact=_path_label(Path(output.name)))
-    return replace(row, draft_periods=tuple(drafts))
+    return replace(row, draft_periods=tuple(drafts), exported_periods=tuple(exports))
 
 
-def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseResult:
+def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: list[dict]) -> CaseResult:
     budget = calls.budget
     start = budget.spent
     layer = "ingest"
@@ -333,8 +338,13 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseRe
                     layer = "export"
                     view = prepare_statement(statement, allow_draft=True)
                     paths = _save_draft(view, directory.name, period_end, pending)
-                    drafts.append({"fy_end": str(period_end), "is_final_ready": statement.is_final_ready,
-                                   "pending_ca_review": pending, "exports": paths})
+                    exported = {"fy_end": str(period_end), "is_final_ready": statement.is_final_ready,
+                                "entity_type": statement.entity_type, "layout": view.layout,
+                                "entity_detection": trace["entity_detection"],
+                                "pending_ca_review": pending, "exports": paths}
+                    trace["layout"] = view.layout
+                    drafts.append(exported)
+                    exports.append(exported)
                     continue
 
                 assets = period.get("expected_assets")
@@ -347,9 +357,15 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseRe
 
                 layer = "export"
                 view = prepare_statement(statement)
-                for render in (render_csv, render_xlsx, render_pdf):
-                    if not render(view):
-                        raise ValueError(f"{render.__name__} returned an empty export")
+                outputs = {"csv": render_csv(view), "xlsx": render_xlsx(view), "pdf": render_pdf(view)}
+                if not all(outputs.values()):
+                    raise ValueError("Renderer returned an empty export")
+                paths = _write_exports(outputs, directory.name, period_end)
+                trace["layout"] = view.layout
+                exports.append({"fy_end": str(period_end), "is_final_ready": True,
+                                "entity_type": statement.entity_type, "layout": view.layout,
+                                "entity_detection": trace["entity_detection"],
+                                "pending_ca_review": [], "exports": paths})
             except BudgetStop as exc:
                 failures.append(result("fail", str(exc), "budget_stop"))
             except FixtureError as exc:
