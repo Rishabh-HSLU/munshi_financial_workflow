@@ -17,6 +17,7 @@ export USD_TO_INR_RATE=85.00
 uv sync
 uv run python checks/lint_agent_docs.py
 uv run python checks/lint_backtest_isolation.py
+uv run python checks/lint_output_hygiene.py
 uv run python -m checks.statutory_gate "$@"
 uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
@@ -33,3 +34,4 @@ uv run python checks/lint_pdf_ai_sensor.py
 uv run python checks/lint_artifact_locations.py
 uv run python -m unittest discover -s tests
 AI_USAGE_LEDGER=reports/backtest_mock_usage.jsonl uv run python -m checks.backtest --mode mock
+uv run python checks/lint_output_hygiene.py

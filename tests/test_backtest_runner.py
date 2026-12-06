@@ -9,12 +9,41 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.backtest import Budget, BudgetStop, CaseCalls, CORPUS, main, run_case, run_corpus
+from checks.backtest import Budget, BudgetStop, CaseCalls, CaseResult, CORPUS, _write_exports, main, run_case, run_corpus
 from src.ai.gateway import call_ai, use_call_policy
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 
 class BacktestRunnerTests(unittest.TestCase):
+    def test_case_outputs_are_replaced_and_periods_remain_flat(self):
+        with TemporaryDirectory() as temporary, patch("checks.backtest.DRAFT_ROOT", Path(temporary)):
+            root = Path(temporary)
+            stale = root / "sample/old/random/statement.pdf"
+            stale.parent.mkdir(parents=True)
+            stale.write_bytes(b"stale")
+            untouched = root / "other/statement-2024-03-31.pdf"
+            untouched.parent.mkdir()
+            untouched.write_bytes(b"other")
+
+            def grade(directory, calls, drafts, exports):
+                for year in (2023, 2024):
+                    paths = _write_exports({"pdf": b"fresh"}, directory.name, date(year, 3, 31))
+                    self.assertEqual(Path(paths["pdf"]), root / f"sample/statement-{year}-03-31.pdf")
+                return CaseResult("sample", "pass", "export", None, "verified", "0")
+
+            with patch("checks.backtest._grade_case", side_effect=grade):
+                for _ in range(2):
+                    run_case(root / "sample", mode="mock", budget=Budget(Decimal(0)))
+                    self.assertEqual(sorted(p.name for p in (root / "sample").iterdir()),
+                                     ["statement-2023-03-31.pdf", "statement-2024-03-31.pdf"])
+            self.assertEqual(untouched.read_bytes(), b"other")
+            # A later rejected case must not leave earlier passing exports behind.
+            with patch("checks.backtest._grade_case", return_value=CaseResult(
+                "sample", "pass", "validate", None, "rejected", "0",
+            )):
+                run_case(root / "sample", mode="mock", budget=Budget(Decimal(0)))
+            self.assertFalse((root / "sample").exists())
+
     def test_plus_reservation_fits_live_budget_and_block_is_attributed(self):
         budget = Budget(Decimal("50"))
         CaseCalls("live", budget).before_request(

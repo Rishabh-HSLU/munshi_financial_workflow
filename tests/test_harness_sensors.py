@@ -6,6 +6,7 @@ import unittest
 
 from checks.lint_agent_docs import LINE_CAP, documented_paths, hygiene_violations, tree_violations
 from checks.lint_backtest_isolation import fixture_terms, source_violations
+from checks.lint_output_hygiene import output_violations
 
 
 class HarnessSensorsTest(unittest.TestCase):
@@ -18,6 +19,32 @@ class HarnessSensorsTest(unittest.TestCase):
         file = self.root / path
         file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text(content, encoding="utf-8")
+
+    def test_output_hygiene_allows_flat_periods_fixtures_and_references(self):
+        self.write("tests/fixtures/backtest/sample/manifest.json", "{}")
+        self.write("tests/fixtures/input.xls")
+        self.write("docs/references/template.pdf")
+        self.write("docs/references/horizontal_tshape_bs.png")
+        for period in ("2023-03-31", "2024-03-31"):
+            for extension in ("pdf", "xlsx", "csv"):
+                self.write(f"reports/backtest_drafts/sample/statement-{period}.{extension}")
+        self.assertEqual(output_violations(self.root), [])
+
+    def test_output_hygiene_rejects_duplicates_nested_empty_folders_and_strays(self):
+        self.write("tests/fixtures/backtest/sample/manifest.json", "{}")
+        for path in ("reports/backtest_drafts/sample/old-period/statement.pdf",
+                     "reports/backtest_drafts/sample-copy/statement-2024-03-31.pdf",
+                     "reports/backtest_drafts/sample/statement-2024-02-30.csv",
+                     "reports/craft/statement.xlsx", "exports/statement.PDF",
+                     "docs/stray.csv"):
+            self.write(path)
+        (self.root / "reports/backtest_drafts/sample/empty-duplicate").mkdir()
+        violations = output_violations(self.root)
+        for text in ("Nested/duplicate export folder", "Unknown/duplicate case folder",
+                     "Noncanonical export", "Stray export: reports/craft/statement.xlsx",
+                     "Stray export: exports/statement.PDF", "Stray export: docs/stray.csv",
+                     "Stray export folder: exports", "empty-duplicate"):
+            self.assertTrue(any(text in violation for violation in violations), (text, violations))
 
     def test_case_ids_and_names_are_detected_without_flagging_generic_ledgers(self):
         self.write("backtest/raw/raw_only.pdf")

@@ -10,8 +10,9 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
-from tempfile import NamedTemporaryFile, mkdtemp
+from tempfile import NamedTemporaryFile
 
 from openpyxl import load_workbook
 
@@ -204,18 +205,31 @@ def _save_draft(view: Presentation, case_id: str, period_end: date, pending: lis
 
 
 def _write_exports(outputs, case_id, period_end):
-    parent = DRAFT_ROOT / case_id
-    parent.mkdir(parents=True, exist_ok=True)
-    directory = Path(mkdtemp(prefix=f"{period_end}-", dir=parent))
+    directory = _case_output_directory(case_id)
+    directory.mkdir(parents=True, exist_ok=True)
     paths = {}
     for extension, content in outputs.items():
-        path = directory / f"statement.{extension}"
+        path = directory / f"statement-{period_end}.{extension}"
         path.write_bytes(content)
         paths[extension] = _path_label(path)
     return paths
 
 
+def _case_output_directory(case_id: str) -> Path:
+    if not case_id or case_id in {".", ".."} or Path(case_id).name != case_id:
+        raise ValueError("Case ID must be a single directory name")
+    directory = DRAFT_ROOT / case_id
+    if DRAFT_ROOT.is_symlink() or directory.is_symlink():
+        raise ValueError("Backtest output directories must not be symlinks")
+    return directory
+
+
 def run_case(directory: Path, *, mode: str, budget: Budget, debug_root: Path | None = None) -> CaseResult:
+    # Clear once per case, including failed/validation-only reruns, while keeping
+    # every successfully exported period from this run in the same flat folder.
+    output = _case_output_directory(directory.name)
+    if output.exists():
+        shutil.rmtree(output)
     calls = CaseCalls(mode, budget)
     drafts, exports = [], []
     row = _grade_case(directory, calls, drafts, exports)

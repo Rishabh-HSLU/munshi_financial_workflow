@@ -11,7 +11,11 @@ pyproject.toml
 uv.lock
 checks/
 ├── backtest.py
-└── lint_agent_docs.py
+├── lint_agent_docs.py
+└── lint_output_hygiene.py
+docs/
+└── references/
+    └── README.md
 reports/
 src/
 ├── ai/
@@ -49,6 +53,7 @@ tests/
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.
 - Keep the map current for project directories and `src/` modules. Keep `.xlsx`, `.xls`, `.pdf`, and `.csv` fixtures under `tests/fixtures/` and generated artifacts under git-ignored `reports/`, created on demand.
+- Keep visual templates in `docs/references/`. Export only to flat `reports/backtest_drafts/<case_id>/statement-YYYY-MM-DD.pdf/.xlsx/.csv` paths; clear the case folder before each run. The Output Hygiene Sensor checks before and after offline validation.
 
 ## Autonomy Level 2
 

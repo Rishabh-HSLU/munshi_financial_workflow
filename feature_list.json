@@ -95,13 +95,13 @@
     "name": "Entity-first statutory vertical statements",
     "description": "Detect Company, LLP, Partnership and Proprietorship from general statutory or ledger cues with confidence and reason. Support explicit CA entity_type and layout overrides. Companies and LLPs hard-reject horizontal. Model LLP Partners' Funds as Contribution and Current Account, Partners' Remuneration in P&L and a Partner Movement Note per the ICAI LLP Guidance Note. Meet the Big-4 vertical PDF and live-formula Excel craft rubric across all four entities.",
     "mode": "deterministic",
-    "passes": true
+    "passes": false
   },
   {
     "id": "14b",
     "name": "Indian horizontal T-shape statements",
     "description": "After F14a, default Partnerships and Proprietorships to horizontal unless explicitly overridden to vertical. Meet the Big-4 craft rubric in PDF and live-formula Excel with To/By Trading and P&L, inner-column Add:/Less: capital and depreciation roll-ups, and balanced two-sided Balance Sheets.",
     "mode": "deterministic",
-    "passes": true
+    "passes": false
   }
 ]
