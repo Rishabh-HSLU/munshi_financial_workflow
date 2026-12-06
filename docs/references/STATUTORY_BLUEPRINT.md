@@ -25,3 +25,11 @@ Company (Schedule III Division I) and LLP use vertical layout. Partnership, Prop
 Each Note and Working Note is a standalone cleanly titled boxed table, never combined. Notes, Working Notes and Pending CA Review have no blank Note column.
 CA labels never leak internal prefixes (Equity /, Assets /, Liabilities /, Statement of P&L /). Do not duplicate wrapper rows such as Current statement result directly above Net profit or loss.
 Every derived or adjusted face figure references a numbered Note or Working Note whose total ties one-to-one to the face, through live formulas in Excel.
+
+## Publication-grade visual polish
+
+- Place each standalone Note or Working Note title above its table box. Put its line items inside the box and finish at the bottom with a bold Total or Closing Balance row, with a top rule.
+- Center the entity name and a single statutory title, such as “Balance Sheet as at 31st March, 2024”; do not repeat a bare statement title above it. Right-align the unit caption above the table.
+- Use crisp dark charcoal table borders. Bold major Roman-numeral part headings, center the Note column header and its values on face tables, and draw a crisp top rule above grand totals.
+- On the Statement of P&L or Income & Expenditure page, include the accompanying Notes integral-part line, double-underline the final Net Profit / (Loss) or Net Surplus / (Deficit) grand total, and provide both CA and management signature blocks.
+- Print “Page X of Y” in the footer of every page.

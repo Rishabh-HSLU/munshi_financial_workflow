@@ -68,7 +68,11 @@ def verify_watermark(page, draft):
 def verify_vector_page(page, rows, draft):
     verify_clean_labels("\n".join(line(r) for r in rows))
     verify_watermark(page, draft)
+    verify_border_darkness(page)
     h, v, bands = primitives(page)
+    for row in rows:
+        if PART_HEADING.match(line(row)):
+            require(bold_row(page, row), f"Page {page.number+1}: bold the major Roman-numeral heading {line(row)!r}.")
     heads = [i for i, row in enumerate(rows) if table_header(line(row))]
     amounts = lambda row: [w for w in row if money(w) is not None and re.search(r"[.,]", w.text)]
     require(heads or not any(amounts(r) for r in rows), f"Identify the table columns on page {page.number+1}.")
@@ -114,6 +118,15 @@ def verify_vector_page(page, rows, draft):
         require(covers([(r.x0,r.x1) for r in bands if r.y0 <= top+.5 and
                         r.y1 >= max(w.bottom for w in header)-.5], left, right),
                 f"{where}: shade the full header band.")
+        preceding = [r for r in rows[:i] if NOTE_TITLE.match(line(r))]
+        title = preceding[-1] if preceding else None
+        if title and not any(table_header(line(r)) for r in rows[rows.index(title)+1:i]):
+            top_rules = [y for y, _, _ in h if title[-1].bottom < y <= top and rule(y)]
+            bottom_rules = [y for y, _, _ in h if bottom <= y <= bottom+18 and rule(y)]
+            total_rule = bool(body and any(max(w.bottom for w in body[-2]) <= y <= min(w.y for w in body[-1]) and rule(y) for y, _, _ in h)) if len(body) > 1 else False
+            verify_note_box(page, title, header, body, min(top_rules, default=-1), min(bottom_rules, default=-1), total_rule)
+        elif not re.search(r"notes to accounts|notes to (?:the )?financial statements", " ".join(line(r) for r in rows[:i]), re.I):
+            verify_centered_note_column(header, body, left, right, xs, where)
         if re.search(r"notes|working note|pending ca review", " ".join(line(r) for r in rows[:i]), re.I):
             verify_note_table([w.text for w in header] + [line(r) for r in body], where)
         for previous, following in zip(body, body[1:]):
@@ -125,7 +138,10 @@ def verify_vector_page(page, rows, draft):
                 rules = sorted({round(y,2) for y,a,b in h if w.bottom-1 <= y <= w.bottom+9
                                 and a <= w.x+.5 and b >= w.right-.5})
                 double = any(.6 <= b-a <= 4 for a,b in zip(rules,rules[1:]))
-                grand = bool(GRAND.search(line(row)))
+                grand = bool(GRAND.search(line(row)) or re.search(r"\bnet\s+(?:profit|surplus|loss|deficit)\b", line(row), re.I))
+                if grand and w in amounts(row):
+                    require(any(max(z.bottom for z in body[body.index(row)-1]) <= y <= min(z.y for z in row) and covers([(a,b)], left, right) for y,a,b in h) if body.index(row) else False,
+                            f"{where}: draw a top rule above the grand total.")
                 require(not double or grand, f"{where}: reserve double rules for grand totals.")
                 if grand and w in amounts(row):
                     require(double, f"{where}: double-underline each grand total amount.")
@@ -148,3 +164,58 @@ def verify_note_table(labels, context):
 def verify_body_rule(previous, following, has_rule, context):
     require(not has_rule or bool(ROLLUP.search(previous + " " + following)),
             f"{context}: remove interior horizontal body gridlines; keep rules at roll-ups and totals only.")
+
+NOTE_TITLE = re.compile(r"^(?:working\s+)?note\s+(?:no\.?\s*)?\d+\b", re.I)
+NOTE_TOTAL = re.compile(r"\b(?:total|closing balance)\b", re.I)
+PART_HEADING = re.compile(r"^(?:I|II)\.\s+(?:EQUITY AND LIABILITIES|PARTNERS['’]? FUNDS AND LIABILITIES|ASSETS)\b", re.I)
+
+
+def bold_row(page, row):
+    """Check visible font attributes in the same position as a Poppler row."""
+    spans = [span for block in page.get_text("dict")["blocks"]
+             for textline in block.get("lines", []) for span in textline["spans"]
+             if abs(span["bbox"][1] - row[0].y) < 4 and
+             span["bbox"][2] > row[0].x and span["bbox"][0] < row[-1].right]
+    return bool(spans) and all((s.get("flags", 0) & 16) or "bold" in s["font"].lower() for s in spans)
+
+
+def verify_border_darkness(page):
+    for path in page.get_drawings():
+        color = path.get("color")
+        if color is None or path.get("stroke_opacity", 1) <= 0:
+            continue
+        # Ignore small decorative marks; inspect actual table-sized line and rectangle paths.
+        rect = path["rect"]
+        if max(rect.width, rect.height) >= 40:
+            effective = [1 - path.get("stroke_opacity", 1) * (1 - c) for c in color]
+            require(sum(effective) / len(effective) <= .5,
+                    f"Page {page.number+1}: use dark charcoal table borders, not pale gray.")
+
+
+def verify_note_box(page, title, header, body, top_rule, bottom_rule, total_rule):
+    where = f"page {page.number+1}, {line(title)!r}"
+    require(title[-1].bottom < top_rule <= min(w.y for w in header),
+            f"{where}: place the Note title above the table box.")
+    require(body and NOTE_TOTAL.search(line(body[-1])),
+            f"{where}: end the Note box with a Total or Closing Balance row.")
+    last = body[-1]
+    require(max(w.bottom for w in last) <= bottom_rule <= max(w.bottom for w in last) + 18,
+            f"{where}: put the total at the bottom of the box.")
+    require(total_rule, f"{where}: draw a top rule above the Note total or closing balance.")
+    require(bold_row(page, last), f"{where}: make the Note total or closing balance bold.")
+
+
+def verify_centered_note_column(header, body, left, right, dividers, where):
+    for label in header:
+        if label.text.lower().rstrip('.') != 'note':
+            continue
+        before = max((x for x in dividers if x < label.x), default=left)
+        after = min((x for x in dividers if x > label.right), default=right)
+        center = (before + after) / 2
+        require(abs((label.x + label.right) / 2 - center) <= 3,
+                f"{where}: center the Note column header.")
+        for row in body:
+            for word in row:
+                if word.text.isdigit() and before < (word.x + word.right) / 2 < after:
+                    require(abs((word.x + word.right) / 2 - center) <= 3,
+                            f"{where}: center Note numbers in their column.")

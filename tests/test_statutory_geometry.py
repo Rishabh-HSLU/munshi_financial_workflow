@@ -77,6 +77,7 @@ class PdfGeometryTest(unittest.TestCase):
                             if broken != "divider" or x != 150:
                                 page.draw_line((x,y), (x,y+60))
                         page.draw_line((30,y),(250,y))
+                        page.draw_line((30,y+40),(250,y+40))
                         if broken != "bottom":
                             page.draw_line((30,y+60),(250,y+60))
                         for i, (label, amount) in enumerate([("Particulars","Amount"),("Detail","12.00"),("Grand Total","12.00")]):

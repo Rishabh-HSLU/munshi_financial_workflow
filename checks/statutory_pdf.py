@@ -20,6 +20,7 @@ from checks.statutory_layout import (
     verify_tshape,
     verify_statutory_text,
     verify_npo,
+    table_header,
 )
 
 
@@ -53,6 +54,37 @@ def double_rule(image, item):
     return re.search("1+0+1+", "".join("1" if hit else "0" for hit in strips))
 
 
+STATEMENT_TITLE = re.compile(r"(?:balance sheet|(?:statement of )?(?:profit\s*(?:and|&)\s*loss|p\s*&\s*l)|income\s*(?:and|&)\s*expenditure)", re.I)
+
+
+def verify_page_polish(rows, width, height, page_number, page_count):
+    footer = [line(row) for row in rows if row[0].y >= height * .85]
+    require(any(re.fullmatch(rf"Page\s+{page_number}\s+of\s+{page_count}", text, re.I) for text in footer),
+            f"Page {page_number}: print Page {page_number} of {page_count} in the footer.")
+    header = [row for row in rows if row[0].y < height * .25]
+    titles = [row for row in header if STATEMENT_TITLE.search(line(row))]
+    require(not (len(titles) > 1 and any(re.fullmatch(r"(?:statement of )?(?:balance sheet|profit\s*(?:and|&)\s*loss|p\s*&\s*l|income\s*(?:and|&)\s*expenditure)(?: account)?", line(row), re.I) for row in titles)),
+            f"Page {page_number}: remove the duplicate bare statement title from the header.")
+    for row in titles:
+        require(abs((row[0].x + row[-1].right) / 2 - width / 2) <= width * .05,
+                f"Page {page_number}: center the statutory statement title.")
+    if titles:
+        entity = next((row for row in header if row[0].y < titles[0][0].y and not STATEMENT_TITLE.search(line(row))), None)
+        require(entity is not None and abs((entity[0].x + entity[-1].right) / 2 - width / 2) <= width * .05,
+                f"Page {page_number}: center the entity name above the statutory title.")
+        units = [row for row in header if re.search(r"\b(?:INR|rupees|amount in|₹)\b", line(row), re.I)]
+        require(units and units[0][-1].right >= width * .75 and units[0][0].y < next((r[0].y for r in rows if table_header(line(r))), height),
+                f"Page {page_number}: right-align the unit caption above the table.")
+    text = " ".join(line(row) for row in rows)
+    if any(re.search(r"(?:profit\s*(?:and|&)\s*loss|p\s*&\s*l|income\s*(?:and|&)\s*expenditure)", line(row), re.I) for row in titles):
+        require(re.search(r"accompanying notes.*integral part", text, re.I),
+                f"Page {page_number}: include the accompanying Notes integral-part line on the P&L / I&E page.")
+        require(re.search(r"chartered accountants?|membership no|\bCA\b", text, re.I) and re.search(r"director|designated partner|proprietor|trustee|committee|management|on behalf of.*partners", text, re.I),
+                f"Page {page_number}: include both CA and management signature blocks on the P&L / I&E page.")
+        require(any(re.search(r"\bnet\s+(?:profit|loss|surplus|deficit)\b", line(row), re.I) for row in rows),
+                f"Page {page_number}: show the final net profit or surplus total on the P&L / I&E page.")
+
+
 def verify_pdf(path, case, horizontal, draft):
     pages = ET.fromstring(extract(path, "-nodiag", "-bbox-layout")).findall(".//{*}page")
     with pymupdf.open(path) as document:
@@ -65,6 +97,7 @@ def verify_pdf(path, case, horizontal, draft):
     for index, page in enumerate(pages):
         rows = page_rows(page)
         width, height = float(page.get("width")), float(page.get("height"))
+        verify_page_polish(rows, width, height, index + 1, len(pages))
         require(
             any(money(w) is not None and ("." in w.text or "," in w.text) for row in rows for w in row)
             or any(re.search(r"signature|accountants|management", line(r), re.I) for r in rows),
@@ -189,8 +222,9 @@ def verify_pdf(path, case, horizontal, draft):
     for index, (rows, png) in enumerate(zip(indexed, images, strict=True)):
         with Image.open(png) as original:
             image = original.convert("L")
+        pnl_page = any(re.search(r"(?:profit\s*(?:and|&)\s*loss|p\s*&\s*l|income\s*(?:and|&)\s*expenditure)", line(r), re.I) and r[0].y < float(pages[index].get("height")) * .25 for r in rows)
         for row in rows:
-            if any(row is r for r in totals):
+            if any(row is r for r in totals) or pnl_page and re.search(r"\bnet\s+(?:profit|loss|surplus|deficit)\b", line(row), re.I):
                 for item in row:
                     if money(item) is not None and ("." in item.text or "," in item.text):
                         require(
@@ -198,7 +232,7 @@ def verify_pdf(path, case, horizontal, draft):
                             f"Draw two distinct rules below {line(row)!r} on page {index + 1}.",
                         )
         for row in rows:
-            if not any(row is r for r in totals):
+            if not any(row is r for r in totals) and not (pnl_page and re.search(r"\bnet\s+(?:profit|loss|surplus|deficit)\b", line(row), re.I)):
                 for item in row:
                     if money(item) is not None and ("." in item.text or "," in item.text):
                         require(not double_rule(image, item), f"Reserve double rules for statement grand totals on page {index + 1}.")
