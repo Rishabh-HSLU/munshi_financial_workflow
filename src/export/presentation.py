@@ -102,7 +102,7 @@ def _prepare_statement(
 ) -> Presentation:
     """Apply presentation gates, then build the same display values for every format."""
     if layout is None:
-        layout = "horizontal" if statement.entity_type in ("partnership", "proprietorship") else "vertical"
+        layout = "horizontal" if statement.entity_type in ("partnership", "proprietorship", "npo") else "vertical"
     if layout not in ("vertical", "horizontal"):
         raise ValueError("Layout must be vertical or horizontal")
     draft = not statement.is_final_ready

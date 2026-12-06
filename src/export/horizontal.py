@@ -70,7 +70,7 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
         plant = next(h for h in statement.sections[0].children if h.name == "Property, plant and equipment")
         gross = from_leaves("Plant and machinery - gross", (v for v in leaves(plant) if not v.is_contra), inner=True)
         depreciation = from_leaves("Less: Accumulated depreciation", (v for v in leaves(plant) if v.is_contra), -1, True)
-        net = amount("Net property, plant and equipment (Note " + displayed[1] + ")", plant.amounts, ((gross, 1), (depreciation, -1)))
+        net = amount("Net PPE (Note " + displayed[1] + ")", plant.amounts, ((gross, 1), (depreciation, -1)))
         rrows.extend((gross, depreciation, net))
     # The asset total must refer to face net balances, excluding inner workings.
     rrows[-1].links = tuple((displayed, 1) for displayed in rrows[:-1] if not getattr(displayed, "inner", False))

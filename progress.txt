@@ -1,13 +1,15 @@
 # Current State
 
 - Live-verified code: `63ed819`. F1–F12 are passing. F3 and F11 are hybrid, F6 is probabilistic, and the other nine features are deterministic.
-- Verification (2026-12-06 cleanup): default `./init.sh` passes all 17 sensors (Output Hygiene runs before and after validation), 82 unit tests and mock 6/8 at INR 0. F14a and F14b are reset to false pending a visual-reference-driven PDF/Excel rebuild; F13 remains parked. Verified entity detection and LLP engine math/tests are unchanged.
+- F14a and F14b are enabled. Default ./init.sh passed both craft stages, 17 distinct lint sensors (18 invocations), 90 unit tests, and the 6/8 mock baseline at INR 0.
 - F11 live gate met on the seven valid PDFs (MES excluded): 5/7, including three verified draft-review exports, zero deterministic bugs. The two remaining misses were in scanned-PDF extraction. Final run INR 27.4343875. Session INR 64.2015625 across three iterations, reconciled to reports/f11_loop_usage.jsonl with zero outstanding reservations. Final scorecard and period traces: reports/backtest_latest.json.
 - F11 mock corpus: 6/8 at INR 0, with zero deterministic failures. MES is missing its Trial Balance continuation. Apeejay lacks verified mock transcriptions for both scanned periods. Both are fixture contract errors.
 - Autonomy Level 2 is active. Use `AGENTS.md` for the loop and its stop conditions. The mock run writes `reports/backtest_mock.json`. For authorized live work, start with `reports/backtest_latest.json` and its linked `reports/debug/` traces. Check the report's case scope before comparing runs.
 - Use `feature_list.json` for feature scope and `tests/fixtures/backtest/README.md` for corpus provenance, case outcomes, and report locations.
 
 # Recent Milestones
+
+- F14b reverified and enabled after F14a commit e71422e. F14b convergence exited 0 with 32 synthetic previews across the two active stages. Poppler visual review covered both default and vertical presentations and confirmed the NPO capital fund workings, separate inner and outer amounts and aligned horizontal totals. Final default ./init.sh exited 0.
 
 - F14a reverified and enabled. Convergence exited 0 with 14 rendered faces. Reviewed the five entity layouts against the statutory blueprint. Default ./init.sh passed 90 tests and the 6/8 offline corpus (two known fixture errors) at INR 0. Excel and PDF now exercise boxed tables, repeated headers, statutory dates, NPO fund movement and separate signatories. Live cap authorized at INR 115 combined; prior ledger INR 64.2015625.
 

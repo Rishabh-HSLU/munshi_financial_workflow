@@ -13,7 +13,7 @@ from src.export.presentation import prepare_statement
 
 class HorizontalTests(unittest.TestCase):
     def test_defaults_and_explicit_vertical(self):
-        for entity in ("company_schedule_iii", "llp", "partnership", "proprietorship"):
+        for entity in ("company_schedule_iii", "llp", "partnership", "proprietorship", "npo"):
             statement = _compile(CompileRequest.model_validate(make_case(entity, 9221).body))
             expected = "vertical" if entity in ("llp", "company_schedule_iii") else "horizontal"
             self.assertEqual(prepare_statement(statement).layout, expected)
