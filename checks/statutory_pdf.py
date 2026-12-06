@@ -177,6 +177,9 @@ def verify_pdf(path, case, horizontal, draft):
     # Also resolve bare numbers printed under a Note / Working Note column.
     columns = []
     for row in all_rows[:notes_at]:
+        if re.fullmatch(r"Page\s+\d+\s+of\s+\d+", line(row), re.I):
+            columns = []
+            continue
         labels = [w for w in row if w.text.lower().rstrip(".") == "note"]
         if labels and not any(money(w) is not None for w in row):
             columns = [
