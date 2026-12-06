@@ -20,8 +20,8 @@ ARTIFACT_NAME = re.compile(
 
 def documented_paths(guide: str) -> dict[Path, bool]:
     lines = guide.splitlines()
-    if len(lines) > LINE_CAP:
-        raise ValueError(f"Keep AGENTS.md to {LINE_CAP} lines or fewer ({len(lines)} found).")
+    if len(lines) >= LINE_CAP:
+        raise ValueError(f"Keep AGENTS.md under {LINE_CAP} lines ({len(lines)} found).")
     _, opening, remainder = guide.partition("```text\n")
     tree, closing, _ = remainder.partition("\n```")
     if not opening or not closing or not tree:
@@ -69,6 +69,35 @@ def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
     return violations
 
 
+TOP_DIRECTORIES = {"checks", "docs", "reports", "src", "tests"}
+MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/STATUTORY_BLUEPRINT.md"),
+                  Path("tests/fixtures/backtest/README.md")}
+DOC_FILES = {Path("docs/references/STATUTORY_BLUEPRINT.md"),
+             Path("docs/references/balance_sheet_reference.png"),
+             Path("docs/references/note_1.png"), Path("docs/references/note_2.png")}
+
+
+def allowlist_violations(root: Path) -> list[str]:
+    violations = []
+    for path in root.iterdir():
+        if path.is_dir() and path.name not in TOP_DIRECTORIES | LOCAL_DIRECTORIES | {"__pycache__"}:
+            violations.append(f"Unapproved top-level directory: {path.name}")
+    for directory, subdirectories, files in root.walk():
+        if directory == root:
+            subdirectories[:] = [d for d in subdirectories if d not in LOCAL_DIRECTORIES | {"reports", "__pycache__"}]
+        else:
+            subdirectories[:] = [d for d in subdirectories if d != "__pycache__"]
+        for name in files:
+            path = (directory / name).relative_to(root)
+            if path.suffix.lower() in {".md", ".markdown"} and path not in MARKDOWN_FILES:
+                violations.append(f"Unapproved Markdown document: {path}")
+            if path.parts[0] == "docs" and path not in DOC_FILES:
+                violations.append(f"Unapproved docs file: {path}")
+        if directory.relative_to(root).parts[:1] == ("docs",) and directory.relative_to(root) not in {Path("docs"), Path("docs/references")}:
+            violations.append(f"Unapproved docs directory: {directory.relative_to(root)}")
+    return violations
+
+
 def hygiene_violations(root: Path) -> list[str]:
     violations = []
     ignored = subprocess.run(["git", "check-ignore", "--no-index", "--quiet", "reports/"],
@@ -103,7 +132,7 @@ def main() -> int:
     except ValueError as exc:
         print(f"Doc-drift & hygiene sensor failed: {exc}")
         return 1
-    violations = tree_violations(ROOT, entries) + hygiene_violations(ROOT)
+    violations = tree_violations(ROOT, entries) + hygiene_violations(ROOT) + allowlist_violations(ROOT)
     for requirement in ("Python 3.13+", "uv", "pdftotext", "pdftoppm",
                         "AI_BASE_URL", "reads environment variables", "does not auto-load `.env`"):
         if requirement not in guide:

@@ -16,6 +16,7 @@ from checks.statutory_layout import (
     verify_balance,
     verify_movement,
     verify_tshape,
+    verify_statutory_text,
 )
 from checks.statutory_pdf import extract, verify_llp_text
 
@@ -61,6 +62,7 @@ def aggregate_names(statement):
 
 def verify_excel(path, case, horizontal, draft, statement):
     book = load_workbook(path)
+    require(any(c.data_type == "f" and re.search(r"\bSUM\s*\(", c.value, re.I) for sheet in book for row in sheet for c in row), "Use live SUM formulas.")
     require(any(c.data_type == "f" for sheet in book for row in sheet for c in row),
             "Replace static workbook totals with live formulas referencing detail cells.")
     values = load_workbook(convert(path, "xlsx"), data_only=True)
@@ -111,6 +113,20 @@ def verify_excel(path, case, horizontal, draft, statement):
             ),
             f"{sheet.title}: add table borders.",
         )
+        populated = [c for row in sheet for c in row if c.value is not None]
+        require(any(c.fill.patternType == "solid" and c.fill.fgColor.type in ("rgb", "indexed", "theme") for c in populated),
+                f"{sheet.title}: shade table headers.")
+        for side in ("left", "right", "top", "bottom"):
+            require(any(getattr(c.border, side) and getattr(c.border, side).style for row in sheet for c in row),
+                    f"{sheet.title}: draw the {side} table border.")
+        require(any(c.border.left and c.border.left.style and c.column > 1 for row in sheet for c in row),
+                f"{sheet.title}: draw vertical column dividers.")
+        for row in sheet:
+            label = " ".join(str(c.value) for c in row if isinstance(c.value, str) and c.data_type != "f")
+            is_grand = bool(re.search(r"grand total|total\s+(?:(?:equity|capital)\s+(?:and|&)\s+)?liabilities|total\s+assets", label, re.I))
+            for c in row:
+                double = (c.border.bottom and c.border.bottom.style == "double") or c.font.underline in ("double", "doubleAccounting")
+                require(not double or is_grand, f"{sheet.title}!{c.coordinate}: reserve double rules for statement grand totals.")
         rows.append([Item(sheet.title, 0, 0, 1, 1)])
         for row in sheet:
             items, aggregate, total = [], False, False
@@ -162,7 +178,7 @@ def verify_excel(path, case, horizontal, draft, statement):
                             f"{sheet.title}!{cell.coordinate}: calculate this subtotal from its detail.",
                         )
                         require(
-                            not total
+                            not (total and re.search(r"grand total|total\s+(?:(?:equity|capital)\s+(?:and|&)\s+)?liabilities|total\s+assets", " ".join(str(c.value) for c in row if c.value is not None), re.I))
                             or (cell.border.bottom and cell.border.bottom.style == "double")
                             or cell.font.underline in ("double", "doubleAccounting"),
                             f"{sheet.title}!{cell.coordinate}: double-underline the total.",
@@ -188,6 +204,7 @@ def verify_excel(path, case, horizontal, draft, statement):
                     formula_cells.add(id(item))
             if items:
                 rows.append(items)
+    verify_statutory_text("\n".join(line(r) for r in rows), case)
     require(ledger_names == set(case.names), "Preserve every long branch name in Excel notes.")
     verify_balance(rows, case, horizontal)
     txt = "\n".join(line(r) for r in rows)

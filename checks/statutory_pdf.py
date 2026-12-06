@@ -15,6 +15,7 @@ from checks.statutory_layout import (
     verify_balance,
     verify_movement,
     verify_tshape,
+    verify_statutory_text,
 )
 
 
@@ -96,10 +97,14 @@ def verify_pdf(path, case, horizontal, draft):
             (stamps(raw[index]) > stamps(flat[index])) if draft else not stamps(raw[index]),
             f"Set a diagonal DRAFT watermark only on draft page {index + 1}.",
         )
+        if index and "branch" in flat[index].lower() and "branch" in flat[index - 1].lower():
+            require(any(re.search(r"particulars|description", line(row), re.I) and re.search(r"amount|rupees|rs\.?|2026", line(row), re.I) for row in rows[:12]),
+                    f"Repeat the Notes table header on continuation page {index + 1}.")
         indexed.append(rows)
         all_rows.extend(rows)
     totals = verify_balance(all_rows, case, horizontal)
     txt = "\n".join(flat)
+    verify_statutory_text(txt, case)
     require(
         re.search(r"\b\d{1,2}(?:,\d{2})+,\d{3}\.\d{2}", txt) and re.search(r"\([\d,]+\.\d{2}\)", txt),
         "Print Indian-grouped amounts and parenthesized negatives.",
@@ -175,15 +180,18 @@ def verify_pdf(path, case, horizontal, draft):
         with Image.open(png) as original:
             image = original.convert("L")
         for row in rows:
-            if any(row is r for r in totals) or re.search(
-                r"\b(?:grand total|total|net profit|gross profit)\b", line(row), re.I
-            ):
+            if any(row is r for r in totals):
                 for item in row:
                     if money(item) is not None and ("." in item.text or "," in item.text):
                         require(
                             double_rule(image, item),
                             f"Draw two distinct rules below {line(row)!r} on page {index + 1}.",
                         )
+        for row in rows:
+            if not any(row is r for r in totals):
+                for item in row:
+                    if money(item) is not None and ("." in item.text or "," in item.text):
+                        require(not double_rule(image, item), f"Reserve double rules for statement grand totals on page {index + 1}.")
         if draft:
             # Exclude printed foreground words. Pale diagonal glyphs leave ink across the centre.
             draw = ImageDraw.Draw(image)

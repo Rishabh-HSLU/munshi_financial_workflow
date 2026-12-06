@@ -1,0 +1,19 @@
+# Statutory statement blueprint
+
+This is the authoritative F14a/F14b presentation and verification contract. Apply the relevant Indian accounting framework and current law to each engagement; these synthetic craft gates do not substitute for professional judgment. The horizontal visual references are [balance sheet](balance_sheet_reference.png), [working note 1](note_1.png), and [working note 2](note_2.png), including the Bluebell Club examples.
+
+## Entity forms
+
+- **Company — Schedule III Division I:** vertical only. Face headings I. EQUITY AND LIABILITIES and II. ASSETS; show Share Capital and Reserves & Surplus. Apply the applicable MCA rounding gate and disclose units consistently. Obtain Directors and Statutory Auditor sign-off.
+- **LLP — ICAI LLP Guidance Note:** vertical only. Face headings I. PARTNERS' FUNDS AND LIABILITIES and II. ASSETS. Split Partners' Funds into Contribution and Current Account; include Partners' Remuneration in P&L and a Partner Movement Note. Obtain Designated Partners and Auditor sign-off.
+- **Partnership firm:** horizontal T-shape by default, vertical optionally. Match the boxed reference grid. Present Trading and P&L with To/By, P&L Appropriation, inner-column Add:/Less: capital and depreciation roll-ups, and Working Notes. Obtain Partners and CA sign-off.
+- **Proprietorship:** horizontal T-shape by default, vertical optionally. Match the boxed reference grid. Show Proprietor's Capital with Add: Net Profit and Less: Drawings, Trading and P&L with To/By, and Working Notes. Obtain Proprietor and CA sign-off.
+- **NPO, trust, club or educational institution:** horizontal T-shape by default, vertical optionally. Match the boxed Bluebell Club grid. Show Capital Fund Opening (WN 1) with inner-column Add: Surplus and Less: Deficit, Earmarked Funds, Income & Expenditure Account and Working Notes. Obtain Trustees/Committee and Auditor/CA sign-off.
+
+## Common craft and computational gates
+
+Use exact Decimal arithmetic, independently reconcile both sides and profit or surplus, and preserve current and optional prior periods. Render Indian statutory date headings, for example “Balance Sheet as at 31st March, 2026” and “For the year ended 31st March, 2026”; omit an absent comparative column. Never expose internal mapping wrappers. Cross-reference every face Note or Working Note to numbered details. Repeat table headers on continued Notes pages. Keep all text legible and headings with their content.
+
+In PDF and Excel use actual boxed table edges, column dividers, shaded header rows and double rules only for statement grand totals. Draft PDFs need a subtle diagonal DRAFT watermark on every page. Excel requires true numeric cells, live SUM formulas, Indian comma grouping, parentheses for negatives, fitted widths, and print setup fitting one page wide. Exercise five synthetic entity forms, both draft and final, multi-page notes, long labels, negatives and comparative and non-comparative periods.
+
+Run `./init.sh --strict 14a` or `./init.sh --strict 14b` for offline previews; enabled catalog flags enforce their respective gates in normal runs. Strict workbook checks use LibreOffice Calc. Company and LLP reject horizontal; other forms accept vertical overrides. Resolve entity type from statutory or ledger cues with confidence and reason, while honoring explicit CA overrides. Tests exercise public compile/export endpoints and use independently computed expectations.

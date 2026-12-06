@@ -15,7 +15,7 @@ checks/
 └── lint_output_hygiene.py
 docs/
 └── references/
-    └── README.md
+    └── STATUTORY_BLUEPRINT.md
 reports/
 src/
 ├── ai/
@@ -80,4 +80,4 @@ tests/
 
 - F13 is parked. F14a covers entity detection, LLP and vertical exports. F14b follows F14a and makes horizontal the default for partnerships and proprietorships.
 - Use `./init.sh --strict 14a` or `./init.sh --strict 14b` for a preview, or `./init.sh --strict` for both. Passing catalog flags activate their gates on every run. Strict workbook checks require LibreOffice Calc.
-- Follow [the statutory craft rubric](checks/STATUTORY_CRAFT.md). Exercise the public compile/export flow and keep synthetic case construction in the harness.
+- Follow [the statutory blueprint](docs/references/STATUTORY_BLUEPRINT.md). Exercise the public compile/export flow and keep synthetic case construction in the harness.

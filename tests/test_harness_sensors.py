@@ -4,7 +4,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
-from checks.lint_agent_docs import LINE_CAP, documented_paths, hygiene_violations, tree_violations
+from checks.lint_agent_docs import allowlist_violations, LINE_CAP, documented_paths, hygiene_violations, tree_violations
 from checks.lint_backtest_isolation import fixture_terms, source_violations
 from checks.lint_output_hygiene import output_violations
 
@@ -93,8 +93,15 @@ deleted/
             "Documented directory is missing: deleted",
             "Documented file is missing: src/engine/old.py",
         ])
-        with self.assertRaisesRegex(ValueError, f"{LINE_CAP} lines or fewer"):
+        with self.assertRaisesRegex(ValueError, f"under {LINE_CAP} lines"):
             documented_paths(guide + "\n" * LINE_CAP)
+
+    def test_allowlist_rejects_stray_docs_and_directories(self):
+        self.write("docs/old/guide.md")
+        self.write("scratch/notes.markdown")
+        violations = "\n".join(allowlist_violations(self.root))
+        for expected in ("Unapproved top-level directory: scratch", "Unapproved docs directory: docs/old", "Unapproved Markdown document: scratch/notes.markdown"):
+            self.assertIn(expected, violations)
 
     def test_hygiene_checks_ignored_strays_and_tracked_reports(self):
         subprocess.run(["git", "init", "--quiet"], check=True, cwd=self.root)

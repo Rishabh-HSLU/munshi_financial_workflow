@@ -5,7 +5,7 @@ from decimal import Decimal as D
 from random import Random
 from uuid import UUID
 
-ENTITIES = ("company_schedule_iii", "llp", "partnership", "proprietorship")
+ENTITIES = ("company_schedule_iii", "llp", "partnership", "proprietorship", "npo")
 LONG = "Regional equipment maintenance and calibration services for the distribution facility"
 CAPITAL = D("23456789.12")
 CURRENT = D("12345.68")
@@ -73,6 +73,10 @@ def make_case(entity, seed):
         add("Proprietor's capital", "Proprietor's capital", -CAPITAL)
         add("Proprietor's drawings", "Proprietor's drawings", DRAWINGS)
         capital -= DRAWINGS
+    elif entity == "npo":
+        add("Capital fund opening", "Capital fund", -CAPITAL)
+        add("Earmarked funds", "Earmarked funds", -D("3200.45"))
+        capital += D("3200.45")
     else:
         llp = entity == "llp"
         for owner in owners:

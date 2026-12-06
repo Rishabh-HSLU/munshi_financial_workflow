@@ -180,3 +180,15 @@ def verify_movement(rows, case):
             or any(numbers(row, sum(amounts)) for row in note),
             f"Reconcile each partner's movement from {opening} to {closing}.",
         )
+
+
+def verify_statutory_text(text, case):
+    require(not re.search(r"\b\d{4}-\d{2}-\d{2}\b", text), "Replace ISO dates in statements with Indian statutory dates.")
+    for pattern in (r"balance sheet\s+as at\s+31st march,?\s+2026", r"for the year ended\s+31st march,?\s+2026"):
+        require(re.search(pattern, text, re.I), f"Include statutory date heading matching {pattern!r}.")
+    require(not re.search(r"(?im)^\s*general\s*$", text), "Do not print internal General wrapper labels.")
+    if not any("previous_year_debit" in row or "previous_year_credit" in row for row in case.body["trial_balance"]["lines"]):
+        require(not re.search(r"\b(?:previous|prior)\s+year\b|\b2025\b", text, re.I), "Omit the absent prior-year column.")
+    if case.entity == "npo":
+        for pattern in (r"capital fund", r"earmarked funds", r"income\s*(?:and|&)\s*expenditure", r"working note", r"trustee|committee", r"auditor|chartered accountant"):
+            require(re.search(pattern, text, re.I), f"Include NPO disclosure matching {pattern!r}.")
