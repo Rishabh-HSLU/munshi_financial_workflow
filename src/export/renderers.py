@@ -63,6 +63,18 @@ def indian(value):
     return "(" + text + ")" if amount < 0 else text
 
 
+def disclosure_groups(table):
+    groups = []
+    for row in table.rows:
+        if re.match(r"^(?:Working )?Note \d+", row[0], re.I):
+            groups.append([row, []])
+        elif groups:
+            groups[-1][1].append(row)
+        else:
+            groups.append([None, [row]])
+    return groups
+
+
 def render_xlsx(view: Presentation) -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -82,11 +94,13 @@ def render_xlsx(view: Presentation) -> bytes:
         if view.draft:
             sheet.append((DRAFT_STAMP,))
             sheet.oddHeader.center.text = DRAFT_STAMP
-        for text in (view.entity, table.title, view.heading(table.title), f"INR in {view.unit}"):
+        for text in (view.entity.upper(), view.heading(table.title), f"INR in {view.unit}"):
             sheet.append((text,))
             sheet.cell(sheet.max_row, 1).data_type = "s"
         disclosure = table.title in ("Notes to Accounts", "Working Notes", "Pending CA Review")
         columns = [i for i, h in enumerate(table.headers) if not (disclosure and h == "Note")]
+        if table.title in ("Notes to Accounts", "Working Notes") and table.rows:
+            sheet.append((table.rows[0][0],))
         sheet.append(tuple("Amount" if table.headers[i] == "CY" else None if table.headers[i] == "PY" and not view.comparative else table.headers[i] for i in columns))
         header_row = sheet.max_row
         header_rows[sheet.title] = {header_row}
@@ -94,15 +108,30 @@ def render_xlsx(view: Presentation) -> bytes:
         table_start = header_row
         sheet.freeze_panes = f"A{header_row + 1}"
         sheet.print_title_rows = f"1:{header_row}"
-        for displayed in table.rows:
-            parts = getattr(displayed, "parts", ((displayed, 0),))
-            values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
-            if disclosure and re.match(r"^(?:Working )?Note \d+", values[0], re.I) and sheet.max_row > table_start:
+        grouped = disclosure_groups(table) if table.title in ("Notes to Accounts", "Working Notes") else []
+        ordered = []
+        if grouped:
+            for group_index, (title, details) in enumerate(grouped):
+                if group_index:
+                    ordered.append(("title", title))
+                ordered.extend(("row", detail) for detail in details)
+                if title and any(title[2:]):
+                    ordered.append(("total", title))
+        else:
+            ordered = [("row", item) for item in table.rows]
+        for kind, displayed in ordered:
+            if kind == "title":
                 bounds.append((table_start, sheet.max_row))
                 sheet.append(())
+                sheet.append((displayed[0],))
                 sheet.append(tuple("Amount" if table.headers[i] == "CY" else None if table.headers[i] == "PY" and not view.comparative else table.headers[i] for i in columns))
                 table_start = sheet.max_row
                 header_rows[sheet.title].add(table_start)
+                continue
+            parts = getattr(displayed, "parts", ((displayed, 0),))
+            values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
+            if kind == "total":
+                values = ("Total " + re.sub(r"^(?:Working )?Note \d+\s*[:\-]\s*", "", values[0], flags=re.I), *values[1:])
             sheet.append(tuple(values[i] for i in columns))
             index = sheet.max_row
             for part, offset in parts:
@@ -130,8 +159,11 @@ def render_xlsx(view: Presentation) -> bytes:
                 if heading in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference")
                 else 10 if heading == "Note" else 26 if len(table.headers) == 8 else 60
             )
-        if table.title == "Balance Sheet":
+        if table.title in ("Balance Sheet", "Statement of P&L", "Income & Expenditure Account"):
             sheet.append(("",))
+            if table.title != "Balance Sheet":
+                count = sum(1 for row in next((t.rows for t in view.other_tables if t.title == "Notes to Accounts"), ()) if re.match(r"^Note \d+", row[0], re.I))
+                sheet.append((f"The accompanying Notes 1 to {count} form an integral part of these Financial Statements.",))
             gap = ("",) * (3 if len(table.headers) == 8 else 1)
             for ca, management in (("For Chartered Accountants", view.management),
                                    ("Firm registration no.: __________", "Authorised signatory: __________"),
@@ -176,20 +208,26 @@ def render_xlsx(view: Presentation) -> bytes:
                 heading = cell.row in header_rows[sheet.title]
                 note = bool(re.match(r"^Note \d+", str(cells[0].value or "")))
                 cell.font = Font(name="Calibri", size=11, bold=total or heading or note or cell.row <= 2, color="203449")
-                rule = Side(style="thin", color="A9B4BD")
+                rule = Side(style="thin", color="1F2937")
                 grand = bool(re.search(r"\btotal (?:equity and liabilities|assets)\b", label, re.I))
                 bounds, width = table_bounds.get(sheet.title, ([(2, sheet.max_row)], sheet.max_column))
                 bound = next(((start, end) for start, end in bounds if start <= cell.row <= end), None)
                 if bound and cell.column <= width:
-                    bottom = Side(style="double" if grand else "thin", color="A9B4BD") if heading or total or cell.row == bound[1] else None
-                    cell.border = Border(left=rule, right=rule, top=rule if heading else None, bottom=bottom)
+                    bottom = Side(style="double" if grand else "thin", color="1F2937") if heading or total or cell.row == bound[1] else None
+                    cell.border = Border(left=rule, right=rule, top=rule if heading or total else None, bottom=bottom)
                 if cell.data_type == "s":
                     cell.alignment = Alignment(wrap_text=True, vertical="top")
                 if cell.data_type in ("f", "n") and cell.value is not None:
                     cell.number_format = NUMBER_FORMAT
                     cell.alignment = Alignment(horizontal="right", vertical="top")
-                if cell.row == 2 or heading:
-                    cell.fill = PatternFill("solid", fgColor="EDF1F4")
+                if cell.row in (1, 2) and sheet.title != "Inputs":
+                    cell.alignment = Alignment(horizontal="center", vertical="center")
+                if cell.row == 3 and sheet.title != "Inputs":
+                    cell.alignment = Alignment(horizontal="right")
+                if bound and cell.column <= width and cell.column > 1 and str(sheet.cell(bound[0], cell.column).value or "").lower() == "note":
+                    cell.alignment = Alignment(horizontal="center", vertical="top")
+                if heading:
+                    cell.fill = PatternFill("solid", fgColor="E5E7EB")
     # Keep the statement first when the workbook is opened.
     workbook._sheets.remove(inputs)
     workbook._sheets.append(inputs)
@@ -206,6 +244,7 @@ class StatementPDF(FPDF):
         self.section = ""
         self.family = "Helvetica"
         self.core_fonts_encoding = "cp1252"
+        self.alias_nb_pages()
         font_directory = Path("/usr/share/fonts/truetype/dejavu")
         regular = font_directory / "DejaVuSans.ttf"
         bold = font_directory / "DejaVuSans-Bold.ttf"
@@ -224,21 +263,21 @@ class StatementPDF(FPDF):
             self.set_xy(self.l_margin, self.t_margin)
             self.set_font(self.family, "B", 8)
             self.set_text_color(110, 120, 130)
-            self.cell(0, 6, DRAFT_STAMP, new_x="LMARGIN", new_y="NEXT")
+            self.cell(0, 6, DRAFT_STAMP, align="C", new_x="LMARGIN", new_y="NEXT")
         self.set_text_color(32, 52, 73)
         self.set_font(self.family, "B", 13)
-        self.multi_cell(0, 7, self.view.entity, new_x="LMARGIN", new_y="NEXT")
+        self.multi_cell(0, 7, self.view.entity.upper(), align="C", new_x="LMARGIN", new_y="NEXT")
         self.set_font(self.family, "B", 11)
-        self.cell(0, 7, self.section, new_x="LMARGIN", new_y="NEXT")
+        self.cell(0, 7, self.view.heading(self.section), align="C", new_x="LMARGIN", new_y="NEXT")
         self.set_font(self.family, size=9)
-        self.cell(0, 6, f"{self.view.heading(self.section)}  |  INR in {self.view.unit}", new_x="LMARGIN", new_y="NEXT")
+        self.cell(0, 6, f"INR in {self.view.unit}", align="R", new_x="LMARGIN", new_y="NEXT")
         self.ln(4)
 
     def footer(self):
         self.set_y(-12)
         self.set_font(self.family, size=8)
         self.set_text_color(110, 120, 130)
-        self.cell(0, 5, f"Page {self.page_no()}", align="R")
+        self.cell(0, 5, f"Page {self.page_no()} of {{nb}}", align="R")
 
 
 def render_pdf(view: Presentation) -> bytes:
@@ -264,7 +303,7 @@ def render_pdf(view: Presentation) -> bytes:
             text = [indian(v) if not heading and v and table.headers[i] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else v
                     for i, v in enumerate(values)]
             text = [("Amount" if heading and text[i] == "CY" else text[i]) for i in visible]
-            bold = heading or bool(re.search(r"total|net profit|gross profit|^Note \d+|closing balance", values[0], re.I))
+            bold = heading or bool(re.search(r"total|net profit|net surplus|gross profit|closing balance|^(?:I|II)\. |^(?:Equity|Liabilities|Assets)$", values[0], re.I))
             pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
             heights = [pdf.multi_cell(w - 3, 4.5, t or " ", dry_run=True, output="HEIGHT") for w, t in zip(widths, text)]
             height = max(heights) + 4
@@ -273,12 +312,16 @@ def render_pdf(view: Presentation) -> bytes:
                 pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
                 pdf.add_page()
                 draw_row(table.headers, True)
+                pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
+            if not heading and re.search(r"total|closing balance|net profit|net surplus", values[0], re.I):
+                pdf.set_draw_color(31, 41, 55)
+                pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
             y, x = pdf.y, pdf.l_margin
             for i, (w, t) in enumerate(zip(widths, text)):
                 if heading:
-                    pdf.set_fill_color(237, 241, 244)
+                    pdf.set_fill_color(229, 231, 235)
                     pdf.rect(x, y, w, height, style="F")
-                pdf.set_draw_color(172, 183, 193)
+                pdf.set_draw_color(31, 41, 55)
                 pdf.set_line_width(.15)
                 pdf.line(x, y, x, y + height)
                 pdf.line(x + w, y, x + w, y + height)
@@ -286,9 +329,9 @@ def render_pdf(view: Presentation) -> bytes:
                     pdf.line(x, y, x + w, y)
                     pdf.line(x, y + height, x + w, y + height)
                 pdf.set_xy(x + 1.5, y + 1)
-                align = "R" if table.headers[visible[i]] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "L"
+                align = "R" if table.headers[visible[i]] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "C" if table.headers[visible[i]] == "Note" else "L"
                 pdf.multi_cell(w - 3, 4.5, t or " ", align=align)
-                if not heading and re.search(r"\btotal (?:equity and liabilities|assets)\b", " ".join(values), re.I) and t and align == "R":
+                if not heading and (re.search(r"\btotal (?:equity and liabilities|assets)\b", " ".join(values), re.I) or table.title in ("Statement of P&L", "Income & Expenditure Account") and re.search(r"\bnet (?:profit|surplus|loss|deficit)\b", values[0], re.I)) and t and align == "R":
                     pdf.set_draw_color(45, 55, 65)
                     pdf.set_line_width(.18)
                     bottom = y + heights[i] + 1.2
@@ -297,21 +340,42 @@ def render_pdf(view: Presentation) -> bytes:
                 x += w
             pdf.set_xy(pdf.l_margin, y + height)
 
-        draw_row(table.headers, True)
-        for index, row in enumerate(table.rows):
-            if disclosure and index and re.match(r"^(?:Working )?Note \d+", row[0], re.I):
-                pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
+        groups = disclosure_groups(table) if table.title in ("Notes to Accounts", "Working Notes") else []
+        if groups:
+            for title, details in groups:
                 if pdf.y + 35 > pdf.h - 20:
                     pdf.add_page()
-                else:
-                    pdf.ln(4)
+                if title:
+                    pdf.set_font(pdf.family, "B", 9)
+                    pdf.cell(0, 6, title[0], new_x="LMARGIN", new_y="NEXT")
                 draw_row(table.headers, True)
-            draw_row(row)
-        pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
-        if table.title == "Balance Sheet":
+                total = ("Total " + re.sub(r"^(?:Working )?Note \d+\s*[:\-]\s*", "", title[0], flags=re.I), *title[1:]) if title and any(title[2:]) else None
+                for index, item in enumerate(details):
+                    if total and index == len(details) - 1:
+                        def row_height(values):
+                            parts = getattr(values, "parts", ((values, 0),))
+                            values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
+                            pdf.set_font(pdf.family, "B" if re.search(r"total|net profit|net surplus|gross profit|closing balance", values[0], re.I) else "", 8 if sides > 1 else 9)
+                            texts = [indian(v) if v and table.headers[i] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else v for i, v in enumerate(values)]
+                            return max(pdf.multi_cell(w - 3, 4.5, texts[i] or " ", dry_run=True, output="HEIGHT") for w, i in zip(widths, visible)) + 4
+                        if pdf.y + row_height(item) + row_height(total) > pdf.h - 20:
+                            pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
+                            pdf.add_page()
+                            draw_row(table.headers, True)
+                    draw_row(item)
+                if total:
+                    draw_row(total)
+                pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
+                pdf.ln(4)
+        else:
+            draw_row(table.headers, True)
+            for item in table.rows:
+                draw_row(item)
+            pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
+        if table.title in ("Balance Sheet", "Statement of P&L", "Income & Expenditure Account"):
             if pdf.y > pdf.h - 65:
                 pdf.add_page()
-            pdf.ln(10)
+            pdf.ln(5)
             pdf.set_font(pdf.family, size=9)
             for ca, management in (("For Chartered Accountants", view.management),
                                    ("Firm registration no.: __________", "Authorised signatory: __________"),
@@ -322,4 +386,8 @@ def render_pdf(view: Presentation) -> bytes:
                 pdf.set_xy(pdf.w / 2 + 3, y)
                 pdf.cell(pdf.epw / 2 - 3, 8, management)
                 pdf.set_xy(pdf.l_margin, y + 8)
+            if table.title != "Balance Sheet":
+                count = sum(1 for item in next((t.rows for t in view.other_tables if t.title == "Notes to Accounts"), ()) if re.match(r"^Note \d+", item[0], re.I))
+                pdf.ln(3)
+                pdf.multi_cell(0, 5, f"The accompanying Notes 1 to {count} form an integral part of these Financial Statements.", new_x="LMARGIN", new_y="NEXT")
     return bytes(pdf.output())

@@ -69,7 +69,7 @@ class Presentation:
     closing_date: str
 
     def heading(self, title):
-        return ("Balance Sheet as at " if title == "Balance Sheet" else "For the year ended ") + self.closing_date
+        return (("Balance Sheet as at " if title == "Balance Sheet" else "Statement of P&L for the year ended " if title == "Statement of P&L" else "Income & Expenditure Account for the year ended " if title == "Income & Expenditure Account" else title + " — ") + self.closing_date)
 
     @property
     def management(self):
