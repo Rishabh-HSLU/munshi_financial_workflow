@@ -1,7 +1,7 @@
 # Current State
 
 - Live-verified code: `63ed819`. F1–F12 are passing. F3 and F11 are hybrid, F6 is probabilistic, and the other nine features are deterministic.
-- F14a publication polish is enabled; F14b remains parked. The offline mock baseline is 6/8 at INR 0.
+- F14a and F14b are both passing and active in statutory gates; F13 remains parked. The offline mock baseline is 6/8 at INR 0.
 - F11 live gate met on the seven valid PDFs (MES excluded): 5/7, including three verified draft-review exports, zero deterministic bugs. The two remaining misses were in scanned-PDF extraction. Final run INR 27.4343875. Session INR 64.2015625 across three iterations, reconciled to reports/f11_loop_usage.jsonl with zero outstanding reservations. Final scorecard and period traces: reports/backtest_latest.json.
 - F11 mock corpus: 6/8 at INR 0, with zero deterministic failures. MES is missing its Trial Balance continuation. Apeejay lacks verified mock transcriptions for both scanned periods. Both are fixture contract errors.
 - Autonomy Level 2 is active. Use `AGENTS.md` for the loop and its stop conditions. The mock run writes `reports/backtest_mock.json`. For authorized live work, start with `reports/backtest_latest.json` and its linked `reports/debug/` traces. Check the report's case scope before comparing runs.
@@ -9,10 +9,10 @@
 
 # Recent Milestones
 
+- F14b horizontal T-shape statements enabled (2026-12-06): fixed Balance Sheet inner profit roll-up wording, isolated P&L transfer rows onto closing lines, and checked both horizontal side labels in PDF rendering. F14b convergence passed with 0 failures across partnership, proprietorship, and all entities (332 PNGs; Partnership horizontal PNGs verified). Full ./init.sh exited 0: 14a/14b gates passed, 99 tests OK, 6/8 mock at INR 0. Offline only.
+
 - F14a publication polish (2026-12-06): company, LLP and all-five-entity convergence passed with zero failures; 137 rendered pages reviewed. Final ./init.sh passed 99 tests and the 6/8 mock baseline at INR 0. Harness uses in-process ASGI transport, and note inspection handles continuations and page boundaries. Offline only.
 
 - Harness polish upgrade (2026-12-06): added visual publication rules and PDF sensors; company F14a preview reported four expected dark-border failures, with 34 PNGs and no harness crashes. Default ./init.sh passed 98 tests; mock 6/8, INR 0. No src edits or live calls.
 
 - F14a craft upgrade: company, LLP and all-five-entity convergence passed; 132 PDF pages reviewed in contact sheets. Standalone disclosure boxes and formula links retained. Default ./init.sh exited 0: 93 tests, 6/8 mock (two known fixture errors), INR 0. Offline only.
-
-- F14b reverified and enabled after F14a commit e71422e. F14b convergence exited 0 with 32 synthetic previews across the two active stages. Poppler visual review covered both default and vertical presentations and confirmed the NPO capital fund workings, separate inner and outer amounts and aligned horizontal totals. Final default ./init.sh exited 0.

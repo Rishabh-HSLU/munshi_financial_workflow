@@ -303,7 +303,11 @@ def render_pdf(view: Presentation) -> bytes:
             text = [indian(v) if not heading and v and table.headers[i] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else v
                     for i, v in enumerate(values)]
             text = [("Amount" if heading and text[i] == "CY" else text[i]) for i in visible]
-            bold = heading or bool(re.search(r"total|net profit|net surplus|gross profit|closing balance|^(?:I|II)\. |^(?:Equity|Liabilities|Assets)$", values[0], re.I))
+            side_labels = (values[0], values[4]) if len(values) == 8 and sides == 2 else (values[0],)
+            bold = heading or any(
+                re.search(r"total|net profit|net surplus|net loss|net deficit|closing balance|^(?:I|II)\. |^(?:Equity|Liabilities|Assets)$", label, re.I)
+                for label in side_labels
+            ) or bool(re.search(r"gross profit", values[0], re.I))
             pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
             heights = [pdf.multi_cell(w - 3, 4.5, t or " ", dry_run=True, output="HEIGHT") for w, t in zip(widths, text)]
             height = max(heights) + 4
@@ -313,7 +317,7 @@ def render_pdf(view: Presentation) -> bytes:
                 pdf.add_page()
                 draw_row(table.headers, True)
                 pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
-            if not heading and re.search(r"total|closing balance|net profit|net surplus", values[0], re.I):
+            if not heading and any(re.search(r"total|closing balance|net profit|net surplus|net loss|net deficit", label, re.I) for label in side_labels):
                 pdf.set_draw_color(31, 41, 55)
                 pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
             y, x = pdf.y, pdf.l_margin
@@ -331,7 +335,15 @@ def render_pdf(view: Presentation) -> bytes:
                 pdf.set_xy(x + 1.5, y + 1)
                 align = "R" if table.headers[visible[i]] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "C" if table.headers[visible[i]] == "Note" else "L"
                 pdf.multi_cell(w - 3, 4.5, t or " ", align=align)
-                if not heading and (re.search(r"\btotal (?:equity and liabilities|assets)\b", " ".join(values), re.I) or table.title in ("Statement of P&L", "Income & Expenditure Account") and re.search(r"\bnet (?:profit|surplus|loss|deficit)\b", values[0], re.I)) and t and align == "R":
+                grand_balance = table.title == "Balance Sheet" and any(
+                    re.search(r"\btotal (?:(?:(?:equity|capital) (?:and|&) )?liabilities|assets)\b", label, re.I)
+                    for label in side_labels
+                )
+                grand_pnl = table.title in ("Statement of P&L", "Income & Expenditure Account") and any(
+                    re.search(r"\bnet (?:profit|surplus|loss|deficit)\b", label, re.I)
+                    for label in side_labels
+                )
+                if not heading and (grand_balance or grand_pnl) and t and align == "R":
                     pdf.set_draw_color(45, 55, 65)
                     pdf.set_line_width(.18)
                     bottom = y + heights[i] + 1.2

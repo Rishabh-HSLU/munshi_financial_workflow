@@ -53,7 +53,7 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
                               if displayed[0].strip() in {h.name for h in equity.children} and displayed[1])
     capital = amount("Capital per TB before result/drawings" + (" (" + capital_notes + ")" if capital_notes else ""), base_amount,
                      (*head_links, (result, -1), (drawn, 1)), True)
-    earned = amount("Add: Net profit / (loss)", statement.net_profit, ((result, 1),), True)
+    earned = amount("Add: Profit / (loss) for the year", statement.net_profit, ((result, 1),), True)
     closing = amount("Total closing capital", equity.amounts, ((capital, 1), (earned, 1), (drawn, -1)))
     liabilities = list(left.rows)
     start = next(i for i, displayed in enumerate(liabilities) if displayed[0] == "Liabilities")
@@ -124,21 +124,39 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
     tables = [Table(t.title, t.headers, (*t.rows, result)) if t.title == "Notes to Accounts" else t
               for t in tables]
 
-    def make_account(title, debit, credit, total_value):
-        count = max(len(debit), len(credit))
+    def has_positive(amounts):
+        return amounts.cy > 0 or (amounts.py is not None and amounts.py > 0)
+
+    def has_negative(amounts):
+        return amounts.cy < 0 or (amounts.py is not None and amounts.py < 0)
+
+    def make_account(title, debit_body, credit_body, total_value, debit_closing=(), credit_closing=()):
+        count = max(len(debit_body), len(credit_body))
         blank = DisplayRow(("", "", "", ""))
-        rows = [paired(debit[i] if i < len(debit) else blank, credit[i] if i < len(credit) else blank)
+        rows = [paired(debit_body[i] if i < len(debit_body) else blank,
+                       credit_body[i] if i < len(credit_body) else blank)
                 for i in range(count)]
+        closing_count = max(len(debit_closing), len(credit_closing))
+        for i in range(closing_count):
+            rows.append(paired(debit_closing[i] if i < len(debit_closing) else blank,
+                               credit_closing[i] if i < len(credit_closing) else blank))
+        debit = (*debit_body, *debit_closing)
+        credit = (*credit_body, *credit_closing)
         rows.append(paired(amount("Total debit", total_value, ((r, 1) for r in debit)),
                            amount("Total credit", total_value, ((r, 1) for r in credit))))
         return Table(title, ("Debit / To", "Inner", "CY", "PY", "Credit / By", "Inner", "CY", "PY"), tuple(rows))
+
     trading_value = _binary(trading_total(expenses), positive(gross_value))
     trading = make_account("Trading Account", [*trading_cost, gross_profit],
                            [*trading_income, gross_loss], trading_value)
     indirect_cost = _binary(expenses.amounts, trading_total(expenses), subtract=True)
     pnl_value = _binary(_binary(indirect_cost, positive(_binary(zero, gross_value, subtract=True))),
                         positive(statement.net_profit))
-    pnl = make_account("Statement of P&L", [carried_loss, *other_cost, profit_transfer],
-                       [carried_profit, *other_income, loss_transfer], pnl_value)
+    show_profit = has_positive(statement.net_profit) or not has_negative(statement.net_profit)
+    show_loss = has_negative(statement.net_profit)
+    pnl = make_account("Statement of P&L", [carried_loss, *other_cost],
+                       [carried_profit, *other_income], pnl_value,
+                       (profit_transfer,) if show_profit else (),
+                       (loss_transfer,) if show_loss else ())
     return (Table(left.title, HEADERS, tuple(lrows)), Table(right.title, HEADERS, tuple(rrows)),
             [*([trading] if has_trading else []), pnl, *tables[1:]])

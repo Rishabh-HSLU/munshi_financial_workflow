@@ -102,6 +102,6 @@
     "name": "Indian horizontal T-shape statements",
     "description": "After F14a, default Partnerships and Proprietorships to horizontal unless explicitly overridden to vertical. Meet the Big-4 craft rubric in PDF and live-formula Excel with To/By Trading and P&L, inner-column Add:/Less: capital and depreciation roll-ups, and balanced two-sided Balance Sheets. Include NPO/Trust/Club and comply with docs/references/STATUTORY_BLUEPRINT.md.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   }
 ]
