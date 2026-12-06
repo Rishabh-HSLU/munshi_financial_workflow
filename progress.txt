@@ -9,6 +9,8 @@
 
 # Recent Milestones
 
+- F14a reverified and enabled. Convergence exited 0 with 14 rendered faces. Reviewed the five entity layouts against the statutory blueprint. Default ./init.sh passed 90 tests and the 6/8 offline corpus (two known fixture errors) at INR 0. Excel and PDF now exercise boxed tables, repeated headers, statutory dates, NPO fund movement and separate signatories. Live cap authorized at INR 115 combined; prior ledger INR 64.2015625.
+
 - Harness-Update (2026-12-06): added `checks/check_convergence.py` and sensor immutability guard, integrated guard into default `./init.sh`, and retained Poppler PNG previews under ignored `reports/convergence-inspection-*/`. Default `./init.sh` passed 89 tests, 6/8 mock with two known fixture contract errors, and clean hygiene. F14a convergence preview exited 1 with 26 failing assertions: 12 PDF border checks, 12 workbook top-border checks, and two NPO compile rejections; 12 first-page PNGs rendered. No `src/` changes or live calls.
 
 

@@ -13,7 +13,7 @@ from src.api.main import CompileRequest, _compile
 
 class EntityDetectionTests(unittest.TestCase):
     def test_opaque_and_renamed_entities_use_ledgers_before_mappings(self):
-        for entity in ("company_schedule_iii", "llp", "partnership", "proprietorship"):
+        for entity in ("company_schedule_iii", "llp", "partnership", "proprietorship", "npo"):
             body = make_case(entity, 113).body
             for name in ("Opaque 0042", "Opaque 0187"):
                 body["trial_balance"]["header"]["entity_name"] = name
@@ -22,6 +22,23 @@ class EntityDetectionTests(unittest.TestCase):
                 self.assertEqual(result.entity_type, entity)
                 self.assertTrue(result.entity_detection.reason)
                 self.assertIsInstance(result.entity_detection.confidence, Decimal)
+
+    def test_npo_deficit_reduces_only_the_capital_fund(self):
+        from src.export.presentation import prepare_statement
+
+        body = make_case("npo", 127).body
+        for line in body["trial_balance"]["lines"]:
+            if line["account_name"] == "Sales":
+                line["current_year_credit"] = "0"
+            if line["account_name"] == "Bank":
+                line["current_year_debit"] = str(Decimal(line["current_year_debit"]) - Decimal("345678.92"))
+        statement = _compile(CompileRequest.model_validate(body))
+        self.assertEqual(statement.total_assets, statement.total_equity_and_liabilities)
+        view = prepare_statement(statement, layout="vertical")
+        amounts = {r[0].strip(): Decimal(r[2]) for r in view.balance_sides[0].rows}
+        self.assertEqual(amounts["Capital Fund Closing"], CAPITAL + statement.net_profit.cy)
+        self.assertEqual(amounts["Less: Deficit"], -statement.net_profit.cy)
+        self.assertEqual(amounts["Earmarked funds"], Decimal("3200.45"))
 
     def test_llp_funds_and_partner_movements_reconcile(self):
         request = CompileRequest.model_validate(make_case("llp", 217).body)

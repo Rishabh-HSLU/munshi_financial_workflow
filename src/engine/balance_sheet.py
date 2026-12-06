@@ -22,6 +22,7 @@ EQUITY_HEADS = {
         "Share capital", "Reserves and surplus", "Money received against share warrants",
         "Share application money pending allotment",
     ),
+    "npo": ("Capital fund", "Earmarked funds"),
     "llp": ("Contribution", "Current Account"),
     "partnership": ("Partners' capital accounts", "Partners' current accounts"),
     "proprietorship": ("Proprietor's capital",),
@@ -324,7 +325,7 @@ def _compile(
         target = "Current Account" if entity_type == "llp" else "Partners' current accounts"
         appropriation = _allocate_profit(profit, partners, zero, buckets[target])
     else:
-        target = "Reserves and surplus" if entity_type == "company_schedule_iii" else "Proprietor's capital"
+        target = {"company_schedule_iii": "Reserves and surplus", "npo": "Capital fund"}.get(entity_type, "Proprietor's capital")
         buckets[target].setdefault("Current statement result", []).append(LedgerDetail("Net profit or loss", profit))
 
     sections = tuple(_node(label, (build_head(head) for head in section_heads), zero)

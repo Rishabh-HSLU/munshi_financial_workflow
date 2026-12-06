@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal, Inexact, Rounded, ROUND_HALF_UP, localcontext
 from typing import Literal
 
-from src.engine.balance_sheet import CompiledBalanceSheet, LedgerDetail, PeriodAmounts, StatementNode
+from src.engine.balance_sheet import _binary, CompiledBalanceSheet, LedgerDetail, PeriodAmounts, StatementNode
 
 Layout = Literal["vertical", "horizontal"]
 Unit = Literal["rupees", "hundreds", "thousands", "lakhs", "millions", "crores"]
@@ -64,6 +64,19 @@ class Presentation:
     other_tables: tuple[Table, ...]
     rounding_warnings: tuple[RoundingWarning, ...]
 
+    entity_type: str
+    comparative: bool
+    closing_date: str
+
+    def heading(self, title):
+        return ("Balance Sheet as at " if title == "Balance Sheet" else "For the year ended ") + self.closing_date
+
+    @property
+    def management(self):
+        return {"npo": "For the Trustees / Committee", "company_schedule_iii": "For the Directors",
+                "llp": "For the Designated Partners", "partnership": "On behalf of the Partners",
+                "proprietorship": "For the Proprietor"}[self.entity_type]
+
     @property
     def tables(self) -> tuple[Table, ...]:
         left, right = self.balance_sides
@@ -76,6 +89,10 @@ class Presentation:
             headers = ("Equity and Liabilities", "Inner", "CY", "PY", "Assets", "Inner", "CY", "PY")
         else:
             headers, rows = HEADERS, left.rows + right.rows
+            if self.entity_type in ("company_schedule_iii", "llp"):
+                first = "PARTNERS' FUNDS" if self.entity_type == "llp" else "EQUITY"
+                rows = (DisplayRow((f"I. {first} AND LIABILITIES", "", "", "")), *left.rows,
+                        DisplayRow(("II. ASSETS", "", "", "")), *right.rows)
         return (Table("Balance Sheet", headers, rows), *self.other_tables)
 
 
@@ -170,6 +187,11 @@ def _prepare_statement(
         result = []
         children = []
         for child in node.children:
+            if isinstance(child, StatementNode) and child.name.casefold() == "general":
+                descendants, links = detail_rows(child, path, indent, note)
+                result.extend(descendants)
+                children.extend(links)
+                continue
             displayed = row(indent + child.name, child.amounts, note)
             result.append(displayed)
             children.append((displayed, 1))
@@ -229,11 +251,12 @@ def _prepare_statement(
 
     income = reference(revenue, "Statement of P&L / Total Income", "Total Income")
     expenditure = reference(expenses, "Statement of P&L / Total Expenses", "Total Expenses")
-    result = row("Net Profit or Loss", statement.net_profit)
+    nonprofit = statement.entity_type == "npo"
+    result = row("Net Surplus / (Deficit)" if nonprofit else "Net Profit or Loss", statement.net_profit)
     result.links = ((income, 1), (expenditure, -1))
     for displayed in profit_rows:
         displayed.links = ((result, 1),)
-    pnl = Table("Statement of P&L", HEADERS, (income, expenditure, result))
+    pnl = Table("Income & Expenditure Account" if nonprofit else "Statement of P&L", HEADERS, (income, expenditure, result))
     check("Statement of P&L / Net Profit or Loss",
           statement.net_profit, (revenue, expenses), subtract_last=True)
     tables = [pnl]
@@ -256,14 +279,54 @@ def _prepare_statement(
             for partner in head.children:
                 opening = PeriodAmounts(partner.amounts.py or Decimal(0))
                 closing = PeriodAmounts(partner.amounts.cy)
-                start = row(f"{partner.name} / {head.name} - Opening balance", opening)
+                account = head.name if partner.name.casefold() == "general" else f"{partner.name} / {head.name}"
+                start = row(f"{account} - Opening balance", opening)
                 change = row("Changes during the year", PeriodAmounts(closing.cy - opening.cy))
                 finish = row("Closing balance", closing)
-                finish.links = ((node_rows[id(partner)], 1),)
+                finish.links = (((node_rows[id(partner)], 1),) if id(partner) in node_rows else
+                                tuple((detail_sources[id(child)], 1) for child in partner.children))
                 change.links = ((finish, 1), (start, -1))
                 movement.extend((start, change, finish))
         notes.extend(movement)
+    if nonprofit:
+        capital = next(head for head in equity.children if head.name == "Capital fund")
+        opening = row("Capital Fund Opening", _binary(capital.amounts, statement.net_profit, subtract=True))
+        closing = row("Capital Fund Closing", capital.amounts)
+        fund_row = next(r for r in equity_rows if r[0].strip() == capital.name)
+        opening.links = (*fund_row.links, (result, -1))
+
+        def fund_movement(label, sign):
+            profit = statement.net_profit
+            amount = PeriodAmounts(max(Decimal(0), sign * profit.cy), None if profit.py is None else max(Decimal(0), sign * profit.py))
+            entry = row(label, amount)
+            entry.links = ((result, sign),)
+            entry.operation = "positive"
+            return entry
+
+        surplus, deficit = fund_movement("Add: Surplus", 1), fund_movement("Less: Deficit", -1)
+        closing.links = ((opening, 1), (surplus, 1), (deficit, -1))
+        opening.face_values = (opening[0] + " (WN 1)", *opening[1:])
+        working = [row("Working Note 1 - Capital Fund", capital.amounts)]
+        working[0].links = ((closing, 1),)
+        for component in (opening, surplus, deficit, closing):
+            detail = DisplayRow(component, ((component, 1),))
+            working.append(detail)
+        if layout == "horizontal":
+            for component in (opening, surplus, deficit):
+                component.inner = True
+                label = getattr(component, "face_values", component)[0]
+                component.face_values = (label, component[2], "", component[3])
+            for item in (*left.rows, *right.rows):
+                if item[1]:
+                    item.face_values = (f"{item[0]} (Note {item[1]})", "", *item[2:])
+        index = left.rows.index(fund_row)
+        left = Table(left.title, left.headers, (*left.rows[:index], opening, surplus, deficit,
+                                                closing, *left.rows[index + 1:]))
+        equity_rows[0].links = tuple((closing if child is fund_row else child, sign)
+                                     for child, sign in equity_rows[0].links)
     tables.append(Table("Notes to Accounts", HEADERS, tuple(notes)))
+    if nonprofit:
+        tables.append(Table("Working Notes", HEADERS, tuple(working)))
     if quarantine:
         tables.append(Table("Pending CA Review", HEADERS, (
             row("Exact difference (displayed in selected units)", statement.balance_difference),
@@ -273,15 +336,17 @@ def _prepare_statement(
     if warnings:
         tables.append(Table("Rounding Warnings", WARNING_HEADERS, tuple(warning.row() for warning in warnings)))
 
-    if layout == "horizontal":
+    if layout == "horizontal" and not nonprofit:
         from .horizontal import horizontal_tables
         left, right, tables = horizontal_tables(
             statement, left, right, tables, row, detail_sources, result,
         )
 
     start, end = statement.financial_year
+    suffix = "th" if 11 <= end.day <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(end.day % 10, "th")
+    closing_date = f"{end.day}{suffix} {end:%B, %Y}"
     return Presentation(statement.entity_name, f"{start.isoformat()} to {end.isoformat()}",
-                        unit, layout, draft, (left, right), tuple(tables), tuple(warnings))
+                        unit, layout, draft, (left, right), tuple(tables), tuple(warnings), statement.entity_type, statement.net_profit.py is not None, closing_date)
 
 
 def prepare_statement(

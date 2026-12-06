@@ -26,6 +26,8 @@ def detect_entity(header, lines, override: str | None = None) -> EntityDetection
         ("company_schedule_iii", r"\blimited\b|\bltd\b|\bpvt\b|\bprivate\b", name, "Company legal suffix"),
         ("llp", r"designated partner|partners?['’]? contribution", labels, "Designated partner contribution ledger"),
         ("company_schedule_iii", r"equity share capital|paid.up share capital|share warrants", labels, "Share-capital ledger"),
+        ("npo", r"\b(?:club|charitable trust|educational institution|foundation)\b", name, "Nonprofit statutory designation"),
+        ("npo", r"\bcapital fund\b", labels, "Capital fund ledger"),
         ("proprietorship", r"proprietor|sole trader", labels + "\n" + name, "Proprietor capital or statutory designation"),
         ("partnership", r"partner.*(?:capital|current)|partnership", labels + "\n" + name, "Partner capital/current accounts"),
     )

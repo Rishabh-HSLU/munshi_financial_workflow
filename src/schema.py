@@ -54,6 +54,7 @@ BALANCE_SHEET_HEADS = MappingProxyType({
         "Short-term loans and advances",
         "Other current assets",
     ),
+    "npo": ("Capital fund", "Earmarked funds", *_BUSINESS_HEADS),
     "llp": ("Contribution", "Current Account", "Loans from partners", *_BUSINESS_HEADS),
     "partnership": (
         "Partners' capital accounts",
