@@ -1,6 +1,7 @@
 """Gate the F14 catalog flags against the same endpoints used by API clients."""
 
 import argparse
+import asyncio
 import os
 import subprocess
 from copy import deepcopy
@@ -10,7 +11,7 @@ from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 
-from fastapi.testclient import TestClient
+import httpx2
 
 from checks.statutory_cases import CAPITAL, CURRENT, ENTITIES, REMUNERATION, make_case
 from checks.statutory_excel import verify_excel
@@ -36,8 +37,12 @@ def stages(features, strict):
     return [s for s in ("14a", "14b") if wanted[s] or strict in (s, "all")]
 
 
-def response(client, route, body, status=200, **params):
-    r = client.post(route, json=body, params=params)
+def response(route, body, status=200, **params):
+    async def post():
+        async with httpx2.AsyncClient(transport=httpx2.ASGITransport(app=app), base_url="http://testserver") as session:
+            return await session.post(route, json=body, params=params)
+
+    r = asyncio.run(post())
     require(
         r.status_code == status,
         f"{route} {params}: expected HTTP {status}, got {r.status_code}. "
@@ -46,7 +51,7 @@ def response(client, route, body, status=200, **params):
     return r
 
 
-def ambiguous(client, case):
+def ambiguous(case):
     body = deepcopy(case.body)
     metadata = dict(source_doc_id="ambiguous", timestamp="2026-03-31T00:00:00Z")
     body["trial_balance"]["lines"] = [
@@ -57,7 +62,7 @@ def ambiguous(client, case):
     body["entity_type"] = case.entity
     for name in ("Unknown", "Unlisted LLP" if case.entity != "llp" else "Unlisted Private Limited"):
         body["trial_balance"]["header"]["entity_name"] = name
-        result = response(client, "/compile", body).json()
+        result = response("/compile", body).json()
         require(result.get("entity_type") == case.entity, "Respect the explicit CA entity_type override.")
 
 
@@ -90,10 +95,10 @@ def verify_llp(s):
     exact(remuneration["amounts"], REMUNERATION, "Partners' Remuneration")
 
 
-def detect_from_tb(client, case):
+def detect_from_tb(case):
     # Remove entity-specific mapping heads. The TB itself must supply the evidence.
     body = dict(case.body, mode="draft", mappings={})
-    result = response(client, "/compile", body).json()
+    result = response("/compile", body).json()
     decision = result.get("entity_detection", {})
     require(result.get("entity_type") == case.entity, "Classify the unmapped trial balance from ledger cues.")
     require(
@@ -104,11 +109,11 @@ def detect_from_tb(client, case):
     )
 
 
-def run_case(client, folder, stage, case, draft, errors, layout_filter=None):
+def run_case(folder, stage, case, draft, errors, layout_filter=None):
     body = dict(case.body, mode="draft" if draft else "final")
     if stage == "14b":
         body["entity_type"] = case.entity
-    compiled = response(client, "/compile", body).json()
+    compiled = response("/compile", body).json()
     require(
         compiled.get("entity_type") == case.entity, "Resolve the entity before selecting an export layout."
     )
@@ -123,15 +128,15 @@ def run_case(client, folder, stage, case, draft, errors, layout_filter=None):
     for fmt, inspect in (("pdf", verify_pdf), ("xlsx", verify_excel)):
         route = "/export/" + fmt
         if draft:
-            response(client, route, body, 422, layout="vertical", unit=params["unit"])
+            response(route, body, 422, layout="vertical", unit=params["unit"])
         if vertical_only:
-            rejected = response(client, route, body, 422, layout="horizontal", **params)
+            rejected = response(route, body, 422, layout="horizontal", **params)
             require(
                 re.search(r"layout|horizontal|vertical", rejected.text, re.I),
                 "Reject horizontal with a layout-specific error.",
             )
         elif stage == "14a":
-            response(client, route, body, layout="horizontal", **params)
+            response(route, body, layout="horizontal", **params)
         layouts = (
             ["vertical", None]
             if vertical_only
@@ -142,7 +147,7 @@ def run_case(client, folder, stage, case, draft, errors, layout_filter=None):
                 continue
             selected = {} if layout is None else dict(layout=layout)
             try:
-                r = response(client, route, body, **params, **selected)
+                r = response(route, body, **params, **selected)
                 with TemporaryDirectory(dir=folder) as d:
                     path = Path(d) / f"statement.{fmt}"
                     path.write_bytes(r.content)
@@ -180,20 +185,19 @@ def main():
     errors = []
     folder = ROOT / "reports"
     folder.mkdir(exist_ok=True)
-    with TestClient(app) as client:
-        for stage in active:
-            for entity in ENTITIES if stage == "14a" else ENTITIES[2:]:
-                if args.entity and entity != args.entity:
-                    continue
-                for draft in (False, True):
-                    case = make_case(entity, 7349 + int(draft))
-                    try:
-                        if stage == "14a":
-                            ambiguous(client, case)
-                            detect_from_tb(client, case)
-                        run_case(client, folder, stage, case, draft, errors, args.layout)
-                    except Exception as exc:
-                        errors.append(f"F{stage} {entity} {'draft' if draft else 'final'}: {exc}")
+    for stage in active:
+        for entity in ENTITIES if stage == "14a" else ENTITIES[2:]:
+            if args.entity and entity != args.entity:
+                continue
+            for draft in (False, True):
+                case = make_case(entity, 7349 + int(draft))
+                try:
+                    if stage == "14a":
+                        ambiguous(case)
+                        detect_from_tb(case)
+                    run_case(folder, stage, case, draft, errors, args.layout)
+                except Exception as exc:
+                    errors.append(f"F{stage} {entity} {'draft' if draft else 'final'}: {exc}")
     if errors:
         print("\n".join(errors))
         print(
