@@ -16,6 +16,7 @@ from checks.statutory_layout import (
     verify_movement,
     verify_tshape,
     verify_statutory_text,
+    verify_npo,
 )
 
 
@@ -112,7 +113,7 @@ def verify_pdf(path, case, horizontal, draft):
     require(
         re.search(r"chartered accountants?|membership no", txt, re.I)
         and re.search(
-            r"director|designated partner|proprietor|for (?:the )?management|on behalf of.*partners",
+            r"director|designated partner|proprietor|trustee|committee|for (?:the )?management|on behalf of.*partners",
             txt,
             re.I,
         ),
@@ -166,7 +167,9 @@ def verify_pdf(path, case, horizontal, draft):
         sum("branch" in p for p in flat) >= 2,
         "Paginate the stress ledger detail across multiple Notes pages.",
     )
-    if horizontal:
+    if case.entity == "npo":
+        verify_npo(all_rows, case)
+    if horizontal and case.entity != "npo":
         verify_tshape(all_rows, case)
     if case.entity == "llp":
         verify_llp_text(txt)

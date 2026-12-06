@@ -17,6 +17,7 @@ from checks.statutory_layout import (
     verify_movement,
     verify_tshape,
     verify_statutory_text,
+    verify_npo,
 )
 from checks.statutory_pdf import extract, verify_llp_text
 
@@ -212,7 +213,9 @@ def verify_excel(path, case, horizontal, draft, statement):
         bool(re.search(r"\bDRAFT\b", txt, re.I)) == draft,
         "Mark draft workbooks and clear the stamp on finals.",
     )
-    if horizontal:
+    if case.entity == "npo":
+        verify_npo(rows, case, formula_cells)
+    if horizontal and case.entity != "npo":
         verify_tshape(rows, case, formula_cells)
     if case.entity == "llp":
         verify_llp_text(txt)

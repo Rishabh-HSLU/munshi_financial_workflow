@@ -23,3 +23,27 @@ class StatutoryTextTest(unittest.TestCase):
                 verify_statutory_text(self.header + "\n" + flaw, self.case)
         with self.assertRaises(ValueError):
             verify_statutory_text("Balance Sheet 2026", self.case)
+
+class NpoRollupTest(unittest.TestCase):
+    def test_requires_reconciled_fund_rollup_and_parties(self):
+        from checks.statutory_cases import CAPITAL
+        from checks.statutory_layout import Item, verify_npo
+
+        case = make_case("npo", 42)
+        def row(label, amount=None):
+            result = [Item(label, 0, 0, 1, 1)]
+            if amount is not None:
+                result.append(Item(str(amount), 2, 0, 3, 1))
+            return result
+        rows = [row("Income & Expenditure Account"), row("Working Notes"),
+                row("Trustees Auditor"), row("Earmarked Funds", "3200.45"),
+                row("Capital Fund Opening", CAPITAL), row("Add: Surplus", case.profit),
+                row("Closing", CAPITAL + case.profit)]
+        verify_npo(rows, case)
+        with self.assertRaises(ValueError):
+            verify_npo(rows[:-1], case)
+        with self.assertRaises(ValueError):
+            verify_npo(rows, case, set())
+        verify_npo(rows, case, {id(rows[-1][1])})
+        with self.assertRaises(ValueError):
+            verify_npo([r for r in rows if "Trustees" not in r[0].text], case)

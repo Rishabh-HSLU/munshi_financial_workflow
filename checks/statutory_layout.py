@@ -192,3 +192,31 @@ def verify_statutory_text(text, case):
     if case.entity == "npo":
         for pattern in (r"capital fund", r"earmarked funds", r"income\s*(?:and|&)\s*expenditure", r"working note", r"trustee|committee", r"auditor|chartered accountant"):
             require(re.search(pattern, text, re.I), f"Include NPO disclosure matching {pattern!r}.")
+
+
+def verify_npo(rows, case, formula_cells=None):
+    """Check the actual capital roll-up and earmarked balance, not isolated keywords."""
+    text = "\n".join(line(row) for row in rows)
+    require(re.search(r"income\s*(?:and|&)\s*expenditure\s*(?:account|a/c)", text, re.I),
+            "Provide an Income & Expenditure Account.")
+    require(re.search(r"working\s+notes?", text, re.I), "Provide Working Notes.")
+    require(re.search(r"trustees?|committee", text, re.I) and
+            re.search(r"auditors?|chartered accountants?|\bCA\b", text, re.I),
+            "Provide trustee or committee and auditor or CA sign-off.")
+    earmarked = case.display(Decimal("3200.45"))
+    require(any(re.search(r"earmarked\s+funds?", line(row), re.I) and numbers(row, earmarked)
+                for row in rows), "Show the reconciled Earmarked Funds balance.")
+    opening = case.display(CAPITAL)
+    surplus = case.display(abs(case.profit))
+    closing = case.display(CAPITAL + case.profit)
+    direction = r"add\s*:\s*(?:net\s+)?surplus" if case.profit >= 0 else r"less\s*:\s*(?:net\s+)?deficit"
+    for start, row in enumerate(rows):
+        if not (re.search(r"capital\s+fund", line(row), re.I) and numbers(row, opening)):
+            continue
+        for next_row in rows[start + 1:start + 12]:
+            if re.search(direction, line(next_row), re.I) and numbers(next_row, surplus):
+                if any(numbers(end, closing) and (formula_cells is None or
+                       any(id(n) in formula_cells for n in numbers(end, closing)))
+                       for end in rows[start + 1:start + 16]):
+                    return
+    require(False, f"Roll Capital Fund opening {opening} and surplus/deficit {surplus} into {closing} using a live Excel formula.")
