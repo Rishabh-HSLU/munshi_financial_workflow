@@ -1,6 +1,6 @@
 # Statutory statement blueprint
 
-This is the authoritative F14a/F14b presentation and verification contract. Apply the relevant Indian accounting framework and current law to each engagement; these synthetic craft gates do not substitute for professional judgment. The horizontal visual references are [balance sheet](balance_sheet_reference.png), [working note 1](note_1.png), and [working note 2](note_2.png), including the Bluebell Club examples.
+This is the authoritative F14a/F14b presentation and verification contract. Apply the relevant Indian accounting framework and current law to each engagement; these synthetic craft gates do not substitute for professional judgment. The horizontal visual references are [balance sheet](balance_sheet_reference.png), [working note 1](balance_sheet_ref.png), and [working note 2](note_2.png), including the Bluebell Club examples.
 
 ## Entity forms
 
@@ -17,3 +17,11 @@ Use exact Decimal arithmetic, independently reconcile both sides and profit or s
 In PDF and Excel use actual boxed table edges, column dividers, shaded header rows and double rules only for statement grand totals. Draft PDFs need a subtle diagonal DRAFT watermark on every page. Excel requires true numeric cells, live SUM formulas, Indian comma grouping, parentheses for negatives, fitted widths, and print setup fitting one page wide. Exercise five synthetic entity forms, both draft and final, multi-page notes, long labels, negatives and comparative and non-comparative periods.
 
 Run `./init.sh --strict 14a` or `./init.sh --strict 14b` for offline previews; enabled catalog flags enforce their respective gates in normal runs. Strict workbook checks use LibreOffice Calc. Company and LLP reject horizontal; other forms accept vertical overrides. Resolve entity type from statutory or ledger cues with confidence and reason, while honoring explicit CA overrides. Tests exercise public compile/export endpoints and use independently computed expectations.
+
+## Mandatory craft contract
+
+PDF and Excel have zero interior horizontal gridlines between normal body rows: crisp outer box, shaded header with bottom rule, continuous vertical dividers; horizontal rules only at inner roll-ups, subtotals and totals/grand totals.
+Company (Schedule III Division I) and LLP use vertical layout. Partnership, Proprietorship and NPO/Club use horizontal T-shapes matching the Bluebell Club reference images, with short amount-column total rules and inline inner-column roll-ups without empty grid columns.
+Each Note and Working Note is a standalone cleanly titled boxed table, never combined. Notes, Working Notes and Pending CA Review have no blank Note column.
+CA labels never leak internal prefixes (Equity /, Assets /, Liabilities /, Statement of P&L /). Do not duplicate wrapper rows such as Current statement result directly above Net profit or loss.
+Every derived or adjusted face figure references a numbered Note or Working Note whose total ties one-to-one to the face, through live formulas in Excel.

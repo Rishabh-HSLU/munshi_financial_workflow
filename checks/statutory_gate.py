@@ -104,7 +104,7 @@ def detect_from_tb(client, case):
     )
 
 
-def run_case(client, folder, stage, case, draft, errors):
+def run_case(client, folder, stage, case, draft, errors, layout_filter=None):
     body = dict(case.body, mode="draft" if draft else "final")
     if stage == "14b":
         body["entity_type"] = case.entity
@@ -138,6 +138,8 @@ def run_case(client, folder, stage, case, draft, errors):
             else (["vertical"] if stage == "14a" else [None, "horizontal", "vertical"])
         )
         for layout in layouts:
+            if layout_filter and (layout or "default") != layout_filter:
+                continue
             selected = {} if layout is None else dict(layout=layout)
             try:
                 r = response(client, route, body, **params, **selected)
@@ -149,7 +151,7 @@ def run_case(client, folder, stage, case, draft, errors):
                         destination = Path(inspection)
                         destination.mkdir(parents=True, exist_ok=True)
                         stem = f"f{stage}-{case.entity}-{'draft' if draft else 'final'}-{layout or 'default'}"
-                        subprocess.run(["pdftoppm", "-f", "1", "-l", "1", "-scale-to", "1200", "-png", "-singlefile", str(path), str(destination / stem)], check=True)
+                        subprocess.run(["pdftoppm", "-scale-to", "1200", "-png", str(path), str(destination / stem)], check=True)
                     args = (path, case, not vertical_only and layout != "vertical", draft)
                     if fmt == "xlsx":
                         inspect(*args, compiled)
@@ -163,7 +165,11 @@ def run_case(client, folder, stage, case, draft, errors):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--strict", nargs="?", const="all", choices=["14a", "14b", "all"])
+    parser.add_argument("--entity", choices=(*ENTITIES, "company"))
+    parser.add_argument("--layout", choices=("vertical", "horizontal", "default"))
     args = parser.parse_args()
+    if args.entity == "company":
+        args.entity = "company_schedule_iii"
     try:
         active = stages(json.loads((ROOT / "feature_list.json").read_text()), args.strict)
     except ValueError as exc:
@@ -177,13 +183,15 @@ def main():
     with TestClient(app) as client:
         for stage in active:
             for entity in ENTITIES if stage == "14a" else ENTITIES[2:]:
+                if args.entity and entity != args.entity:
+                    continue
                 for draft in (False, True):
                     case = make_case(entity, 7349 + int(draft))
                     try:
                         if stage == "14a":
                             ambiguous(client, case)
                             detect_from_tb(client, case)
-                        run_case(client, folder, stage, case, draft, errors)
+                        run_case(client, folder, stage, case, draft, errors, args.layout)
                     except Exception as exc:
                         errors.append(f"F{stage} {entity} {'draft' if draft else 'final'}: {exc}")
     if errors:

@@ -66,6 +66,7 @@ def verify_watermark(page, draft):
 
 
 def verify_vector_page(page, rows, draft):
+    verify_clean_labels("\n".join(line(r) for r in rows))
     verify_watermark(page, draft)
     h, v, bands = primitives(page)
     heads = [i for i, row in enumerate(rows) if table_header(line(row))]
@@ -113,6 +114,12 @@ def verify_vector_page(page, rows, draft):
         require(covers([(r.x0,r.x1) for r in bands if r.y0 <= top+.5 and
                         r.y1 >= max(w.bottom for w in header)-.5], left, right),
                 f"{where}: shade the full header band.")
+        if re.search(r"notes|working note|pending ca review", " ".join(line(r) for r in rows[:i]), re.I):
+            verify_note_table([w.text for w in header] + [line(r) for r in body], where)
+        for previous, following in zip(body, body[1:]):
+            verify_body_rule(line(previous), line(following), any(
+                max(w.bottom for w in previous) <= y <= min(w.y for w in following)
+                and covers([(a,b)], left, right) for y,a,b in h), where)
         for row in body:
             for w in row:
                 rules = sorted({round(y,2) for y,a,b in h if w.bottom-1 <= y <= w.bottom+9
@@ -122,3 +129,22 @@ def verify_vector_page(page, rows, draft):
                 require(not double or grand, f"{where}: reserve double rules for grand totals.")
                 if grand and w in amounts(row):
                     require(double, f"{where}: double-underline each grand total amount.")
+
+
+ROLLUP = re.compile(r"total|subtotal|net profit|gross profit|closing balance|add:|less:", re.I)
+
+def verify_clean_labels(text):
+    require(not re.search(r"(?:Equity|Assets|Liabilities|Statement of P&L)\s*/", text, re.I),
+            "Remove internal path prefixes from CA labels.")
+    require(not re.search(r"Current statement result\s*\n[^\n]*Net profit or loss", text, re.I),
+            "Remove duplicate Current statement result wrapper above Net profit or loss.")
+
+def verify_note_table(labels, context):
+    titles = [v for v in labels if re.match(r"^(?:Working\s+)?Note\s+\d+\b", v, re.I)]
+    require(len(titles) <= 1, f"{context}: split Notes into separately titled boxed tables.")
+    require(not any(re.fullmatch(r"(?:Working\s+)?Note", v.strip(), re.I) for v in labels),
+            f"{context}: remove the blank Note column from disclosure tables.")
+
+def verify_body_rule(previous, following, has_rule, context):
+    require(not has_rule or bool(ROLLUP.search(previous + " " + following)),
+            f"{context}: remove interior horizontal body gridlines; keep rules at roll-ups and totals only.")

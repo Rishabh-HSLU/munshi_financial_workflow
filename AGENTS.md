@@ -89,3 +89,7 @@ tests/
 - For F14a/F14b, run `uv run python checks/check_convergence.py 14a` or `14b`; continue fixing until it exits 0 and rendered PNGs match `docs/references/` and the statutory blueprint. Do not stop after partial commits.
 - Commit harness changes separately before editing `src/`; the Sensor-Immutability Guard rejects mixed uncommitted changes.
 - Break the loop only when the exact same failing assertion repeats for three iterations with zero reduction in failure count; log its layer, nature, and reason in `progress.txt`. Live budget limits still apply.
+
+- Keep progress.txt under 45 lines: Current State and only four recent milestones.
+- Fast craft loop: `uv run python checks/check_convergence.py 14a --entity company` (or `14b --entity partnership`); optional `--layout vertical|horizontal|default` narrows exports. This runs only the selected statutory gate and retains all PDF pages as PNGs.
+- Full pre-commit gate: run default `./init.sh`; fast previews never replace it.

@@ -6,7 +6,7 @@ from xml.etree import ElementTree as ET
 
 import pymupdf
 
-from checks.statutory_vectors import verify_vector_page
+from checks.statutory_vectors import verify_vector_page, verify_clean_labels
 from PIL import Image, ImageDraw
 
 from checks.statutory_layout import (
@@ -58,6 +58,7 @@ def verify_pdf(path, case, horizontal, draft):
     with pymupdf.open(path) as document:
         for vector_page, text_page in zip(document, pages, strict=True):
             verify_vector_page(vector_page, page_rows(text_page), draft)
+    verify_clean_labels(extract(path, "-layout").decode())
     raw = extract(path, "-raw").decode().split("\f")
     flat = extract(path, "-nodiag", "-layout").decode().split("\f")
     all_rows, indexed = [], []

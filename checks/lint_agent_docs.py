@@ -74,7 +74,7 @@ MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/STATUTORY_BLUEPRINT.m
                   Path("tests/fixtures/backtest/README.md")}
 DOC_FILES = {Path("docs/references/STATUTORY_BLUEPRINT.md"),
              Path("docs/references/balance_sheet_reference.png"),
-             Path("docs/references/note_1.png"), Path("docs/references/note_2.png")}
+             Path("docs/references/balance_sheet_ref.png"), Path("docs/references/note_2.png")}
 
 
 def allowlist_violations(root: Path) -> list[str]:
@@ -133,6 +133,8 @@ def main() -> int:
         print(f"Doc-drift & hygiene sensor failed: {exc}")
         return 1
     violations = tree_violations(ROOT, entries) + hygiene_violations(ROOT) + allowlist_violations(ROOT)
+    if len((ROOT / "progress.txt").read_text().splitlines()) >= 45:
+        violations.append("Keep progress.txt under 45 lines with only four recent milestones.")
     for requirement in ("Python 3.13+", "uv", "pdftotext", "pdftoppm",
                         "AI_BASE_URL", "reads environment variables", "does not auto-load `.env`"):
         if requirement not in guide:

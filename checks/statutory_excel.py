@@ -1,6 +1,8 @@
 """Inspect original OOXML styles/formulas and independently recalculate in Calc."""
 
 import re
+
+from checks.statutory_vectors import verify_clean_labels, verify_note_table, verify_body_rule
 import shutil
 import subprocess
 
@@ -86,6 +88,7 @@ def verify_table_geometry(sheet, values=None):
     def edge(cell, name):
         return getattr(getattr(cell.border, name), "style", None)
 
+    verify_clean_labels("\n".join(" ".join(str(c.value) for c in row if c.value is not None) for row in sheet))
     headers = [row for row in sheet if table_header(" ".join(str(c.value) for c in row if c.value is not None))]
     require(headers, f"{sheet.title}: identify each table with printed column captions.")
     require(sheet.sheet_properties.pageSetUpPr.fitToPage and sheet.page_setup.fitToWidth == 1,
@@ -102,6 +105,13 @@ def verify_table_geometry(sheet, values=None):
                 break
             bottom += 1
         require(bottom > top, f"{sheet.title}: provide data below row {top}.")
+        if re.search(r"notes|working note|pending ca review", sheet.title, re.I):
+            verify_note_table([str(c.value) for row in sheet.iter_rows(min_row=top, max_row=bottom) for c in row if c.value is not None], sheet.title)
+        for n in range(top + 1, bottom):
+            previous, following = sheet[n][first-1:last], sheet[n+1][first-1:last]
+            verify_body_rule(" ".join(str(c.value or "") for c in previous),
+                             " ".join(str(c.value or "") for c in following),
+                             any(edge(c, "bottom") for c in previous) or any(edge(c, "top") for c in following), sheet.title)
         covered.update(range(top, bottom + 1))
         for row in sheet.iter_rows(min_row=top, max_row=bottom, min_col=first, max_col=last):
             grand = GRAND.search(" ".join(str(c.value) for c in row if c.data_type == "s"))
