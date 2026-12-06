@@ -15,4 +15,5 @@ dependencies = [
 [dependency-groups]
 dev = [
     "httpx2>=2.18.0",
+    "pymupdf>=1.26,<2",
 ]

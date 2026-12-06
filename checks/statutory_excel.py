@@ -9,6 +9,8 @@ from openpyxl.formula import Tokenizer
 from openpyxl.utils import get_column_letter
 
 from checks.statutory_layout import (
+    GRAND,
+    table_header,
     Item,
     NUMBER,
     line,
@@ -79,12 +81,70 @@ def verify_printed_stress(printed, draft):
     require(note_pages >= 2, "Paginate the workbook stress ledger across multiple Notes pages.")
 
 
+def verify_table_geometry(sheet, values=None):
+    """Use populated header/body rows as the oracle, independent of formatting."""
+    def edge(cell, name):
+        return getattr(getattr(cell.border, name), "style", None)
+
+    headers = [row for row in sheet if table_header(" ".join(str(c.value) for c in row if c.value is not None))]
+    require(headers, f"{sheet.title}: identify each table with printed column captions.")
+    require(sheet.sheet_properties.pageSetUpPr.fitToPage and sheet.page_setup.fitToWidth == 1,
+            f"{sheet.title}: fit the printed table to one page wide.")
+    covered = set()
+    for header in headers:
+        captions = [c for c in header if c.value is not None]
+        first, last = captions[0].column, captions[-1].column
+        top = bottom = header[0].row
+        while bottom < sheet.max_row:
+            following = sheet[bottom + 1][first-1:last]
+            text = " ".join(str(c.value) for c in following if c.value is not None)
+            if not text or table_header(text):
+                break
+            bottom += 1
+        require(bottom > top, f"{sheet.title}: provide data below row {top}.")
+        covered.update(range(top, bottom + 1))
+        for row in sheet.iter_rows(min_row=top, max_row=bottom, min_col=first, max_col=last):
+            grand = GRAND.search(" ".join(str(c.value) for c in row if c.data_type == "s"))
+            for c in row:
+                where = f"{sheet.title}!{c.coordinate}"
+                if c.row == top:
+                    require(edge(c, "top"), f"{where}: draw the table top.")
+                    require(c.fill.patternType == "solid" and not (
+                        c.fill.fgColor.type == "rgb" and c.fill.fgColor.rgb.endswith("FFFFFF")),
+                        f"{where}: shade the column header.")
+                if c.row == bottom:
+                    require(edge(c, "bottom"), f"{where}: close the table bottom.")
+                require(edge(c, "left") or (c.column > first and edge(row[c.column-first-1], "right")),
+                        f"{where}: draw the left boundary or column divider.")
+                if c.column == last:
+                    require(edge(c, "right"), f"{where}: close the right boundary.")
+                double = edge(c, "bottom") == "double" or c.font.underline in ("double", "doubleAccounting")
+                require(not double or grand, f"{where}: reserve double rules for grand totals.")
+                if c.value is None:
+                    continue
+                amount = c.data_type in ("n", "f")
+                require(not (grand and amount) or double, f"{where}: double-underline the grand total.")
+                dim = sheet.column_dimensions.get(c.column_letter)
+                value = values[c.coordinate].value if values is not None else c.value
+                display = f"{abs(value):,.2f}" if isinstance(value, (int, float)) else str(value)
+                require(dim and not dim.hidden and dim.width >= 1 and (
+                    dim.width >= len(display) or (not amount and c.alignment.wrap_text)),
+                    f"{where}: fit the column to its displayed contents.")
+    for row in sheet:
+        if row[0].row not in covered:
+            require(not any(c.value is not None and c.data_type in ("n", "f") for c in row),
+                    f"{sheet.title}!{row[0].row}: include financial data in a headed table.")
+
+
 def verify_excel(path, case, horizontal, draft, statement):
     book = load_workbook(path)
+    values = load_workbook(convert(path, "xlsx"), data_only=True)
+    for sheet in book:
+        if sheet.sheet_state == "visible":
+            verify_table_geometry(sheet, values[sheet.title])
     require(any(c.data_type == "f" and re.search(r"\bSUM\s*\(", c.value, re.I) for sheet in book for row in sheet for c in row), "Use live SUM formulas.")
     require(any(c.data_type == "f" for sheet in book for row in sheet for c in row),
             "Replace static workbook totals with live formulas referencing detail cells.")
-    values = load_workbook(convert(path, "xlsx"), data_only=True)
     printed = extract(convert(path, "pdf"), "-layout").decode()
     verify_printed_stress(printed, draft)
     require(
@@ -116,37 +176,6 @@ def verify_excel(path, case, horizontal, draft, statement):
                 and ("0.0" in c.number_format or "#" in c.number_format)
             )
         }
-        require(
-            any(c.font.bold and c.has_style for row in sheet for c in row if isinstance(c.value, str)),
-            f"{sheet.title}: style the table headings.",
-        )
-        require(
-            any(
-                c.border
-                and any(
-                    getattr(c.border, s) and getattr(c.border, s).style
-                    for s in ("left", "right", "bottom", "top")
-                )
-                for row in sheet
-                for c in row
-                if c.value is not None
-            ),
-            f"{sheet.title}: add table borders.",
-        )
-        populated = [c for row in sheet for c in row if c.value is not None]
-        require(any(c.fill.patternType == "solid" and c.fill.fgColor.type in ("rgb", "indexed", "theme") for c in populated),
-                f"{sheet.title}: shade table headers.")
-        for side in ("left", "right", "top", "bottom"):
-            require(any(getattr(c.border, side) and getattr(c.border, side).style for row in sheet for c in row),
-                    f"{sheet.title}: draw the {side} table border.")
-        require(any(c.border.left and c.border.left.style and c.column > 1 for row in sheet for c in row),
-                f"{sheet.title}: draw vertical column dividers.")
-        for row in sheet:
-            label = " ".join(str(c.value) for c in row if isinstance(c.value, str) and c.data_type != "f")
-            is_grand = bool(re.search(r"grand total|total\s+(?:(?:equity|capital)\s+(?:and|&)\s+)?liabilities|total\s+assets", label, re.I))
-            for c in row:
-                double = (c.border.bottom and c.border.bottom.style == "double") or c.font.underline in ("double", "doubleAccounting")
-                require(not double or is_grand, f"{sheet.title}!{c.coordinate}: reserve double rules for statement grand totals.")
         rows.append([Item(sheet.title, 0, 0, 1, 1)])
         for row in sheet:
             items, aggregate, total = [], False, False

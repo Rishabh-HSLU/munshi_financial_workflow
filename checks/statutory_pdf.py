@@ -4,6 +4,9 @@ import re
 import subprocess
 from xml.etree import ElementTree as ET
 
+import pymupdf
+
+from checks.statutory_vectors import verify_vector_page
 from PIL import Image, ImageDraw
 
 from checks.statutory_layout import (
@@ -52,6 +55,9 @@ def double_rule(image, item):
 
 def verify_pdf(path, case, horizontal, draft):
     pages = ET.fromstring(extract(path, "-nodiag", "-bbox-layout")).findall(".//{*}page")
+    with pymupdf.open(path) as document:
+        for vector_page, text_page in zip(document, pages, strict=True):
+            verify_vector_page(vector_page, page_rows(text_page), draft)
     raw = extract(path, "-raw").decode().split("\f")
     flat = extract(path, "-nodiag", "-layout").decode().split("\f")
     all_rows, indexed = [], []

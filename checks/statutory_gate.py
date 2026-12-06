@@ -163,8 +163,7 @@ def main():
     if not active:
         print("F14 catalog OK. Craft gates parked. Preview with ./init.sh --strict 14a or --strict 14b.")
         return 0
-    # Do not certify an enabled feature until the remaining artifact probes exist.
-    errors = ["F14 harness incomplete: PDF vector box/divider/shading checks, table-scoped workbook geometry, and NPO-specific accounting and layouts require implementation."]
+    errors = []
     folder = ROOT / "reports"
     folder.mkdir(exist_ok=True)
     with TestClient(app) as client:

@@ -220,3 +220,16 @@ def verify_npo(rows, case, formula_cells=None):
                        for end in rows[start + 1:start + 16]):
                     return
     require(False, f"Roll Capital Fund opening {opening} and surplus/deficit {surplus} into {closing} using a live Excel formula.")
+
+# Identify printed columns by their captions, independently of their styling.
+CAPTION = re.compile(
+    r"Equity and Liabilities|Debit / To|Credit / By|Rounded (?:subtotal|children)|"
+    r"Current year|Previous year|Working Note|Particulars|Description|Liabilities|"
+    r"Assets|Amount|Inner|CY|PY|Note|Code|Subtotal|Period|Difference|20\d\d", re.I
+)
+GRAND = re.compile(r"\b(?:grand total|total (?:(?:(?:equity|capital) (?:and|&) )?liabilities|assets))\b", re.I)
+
+
+def table_header(text):
+    return bool(re.match(r"^(?:Particulars|Description|(?:Equity and )?Liabilities|Debit|Code)\b", text, re.I)
+                and re.search(r"\b(?:Amount|CY|Inner|year|20\d\d|Difference)\b", text, re.I))
