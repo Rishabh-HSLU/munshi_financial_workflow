@@ -120,9 +120,6 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
                     *((r, -1) for r in (*trading_cost, *other_cost)))
     profit_transfer = split("To Net profit transferred", statement.net_profit, ((result, 1),))
     loss_transfer = split("By Net loss transferred", _binary(zero, statement.net_profit, subtract=True), ((result, -1),))
-    # Retain the signed result as a working in Notes for capital and allocations.
-    tables = [Table(t.title, t.headers, (*t.rows, result)) if t.title == "Notes to Accounts" else t
-              for t in tables]
 
     def has_positive(amounts):
         return amounts.cy > 0 or (amounts.py is not None and amounts.py > 0)

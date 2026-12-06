@@ -75,6 +75,20 @@ def disclosure_groups(table):
     return groups
 
 
+def note_total_row(title):
+    label = re.sub(r"^(?:Working )?Note \d+\s*[:\-]\s*", "", title[0], flags=re.I)
+    if not re.match(r"^total(?:\s+|$)", label, re.I):
+        label = "Total " + label
+    return (label, *title[1:])
+
+
+def integral_notes_text(view: Presentation) -> str:
+    notes_rows = next((t.rows for t in view.other_tables if t.title == "Notes to Accounts"), ())
+    count = sum(1 for item in notes_rows if re.match(r"^Note \d+", item[0], re.I))
+    span = f" 1 to {count}" if count else ""
+    return f"The accompanying Notes{span} form an integral part of these Financial Statements."
+
+
 def render_xlsx(view: Presentation) -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
@@ -131,7 +145,7 @@ def render_xlsx(view: Presentation) -> bytes:
             parts = getattr(displayed, "parts", ((displayed, 0),))
             values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
             if kind == "total":
-                values = ("Total " + re.sub(r"^(?:Working )?Note \d+\s*[:\-]\s*", "", values[0], flags=re.I), *values[1:])
+                values = note_total_row(values)
             sheet.append(tuple(values[i] for i in columns))
             index = sheet.max_row
             for part, offset in parts:
@@ -161,9 +175,10 @@ def render_xlsx(view: Presentation) -> bytes:
             )
         if table.title in ("Balance Sheet", "Statement of P&L", "Income & Expenditure Account"):
             sheet.append(("",))
-            if table.title != "Balance Sheet":
-                count = sum(1 for row in next((t.rows for t in view.other_tables if t.title == "Notes to Accounts"), ()) if re.match(r"^Note \d+", row[0], re.I))
-                sheet.append((f"The accompanying Notes 1 to {count} form an integral part of these Financial Statements.",))
+            notes_line = integral_notes_text(view)
+            sheet.append((notes_line,))
+            label_width = 26 if len(table.headers) == 8 else 60
+            sheet.row_dimensions[sheet.max_row].height = max(22, 15 * (1 + len(notes_line) // label_width))
             gap = ("",) * (3 if len(table.headers) == 8 else 1)
             for ca, management in (("For Chartered Accountants", view.management),
                                    ("Firm registration no.: __________", "Authorised signatory: __________"),
@@ -173,18 +188,41 @@ def render_xlsx(view: Presentation) -> bytes:
         sheet.print_area = f"A1:{get_column_letter(len(columns))}{sheet.max_row}"
     # Numeric leaf inputs remain editable. Every displayed aggregate links to its
     # immediate children; no cached totals or formulas containing literal totals.
-    for cell, displayed, col, value in pending:
-        links = getattr(displayed, "links", ())
+    workings = {}
+
+    def link_reference(child, col):
+        source_col = 4 if col == 4 else (2 if getattr(child, "inner", False) else 3)
+        if id(child) in locations:
+            title, index, offset, child_columns = locations[id(child)]
+            return "'" + title.replace("'", "''") + "'!" + get_column_letter(child_columns.index(offset + source_col - 1) + 1) + str(index)
+        key = (id(child), source_col)
+        if key not in workings:
+            label = str(child[0]).strip()
+            tag = label if source_col != 4 else f"{label} (PY)"
+            expression = build_expression(getattr(child, "links", ()), col)
+            if expression:
+                inputs.append(("Working", None, tag))
+                inputs.cell(inputs.max_row, 3).data_type = "s"
+                op = "MAX(0," + expression + ")" if getattr(child, "operation", None) == "positive" else "SUM(" + expression + ")"
+                inputs.cell(inputs.max_row, 2).value = "=" + op
+            else:
+                inputs.append(("Source amount", Decimal(child[source_col - 1] or "0"), "Working result"))
+                inputs.cell(inputs.max_row, 3).data_type = "s"
+            workings[key] = f"Inputs!B{inputs.max_row}"
+        return workings[key]
+
+    def build_expression(links, col):
         terms = []
         for child, sign in links:
-            title, index, offset, child_columns = locations[id(child)]
-            source_col = 4 if col == 4 else (2 if getattr(child, "inner", False) else 3)
-            reference = "'" + title.replace("'", "''") + "'!" + get_column_letter(child_columns.index(offset + source_col - 1) + 1) + str(index)
+            reference = link_reference(child, col)
             coefficient = sign.copy_abs() if isinstance(sign, Decimal) else abs(sign)
             terms.append(("+" if sign >= 0 else "-") + reference
                          + ("*" + str(coefficient) if coefficient != 1 else ""))
-        if terms:
-            expression = "".join(terms).lstrip("+")
+        return "".join(terms).lstrip("+")
+
+    for cell, displayed, col, value in pending:
+        expression = build_expression(getattr(displayed, "links", ()), col)
+        if expression:
             cell.value = "=" + ("MAX(0," + expression + ")" if getattr(displayed, "operation", None) == "positive" else "SUM(" + expression + ")")
         else:
             inputs.append(("Source amount", Decimal(value), str(displayed[max(0, col - 3)]).strip()))
@@ -287,8 +325,10 @@ def render_pdf(view: Presentation) -> bytes:
         pdf.section = table.title
         pdf.add_page()
         sides = len(table.headers) // 4
+        line_h = 4.0 if view.layout == "horizontal" and sides > 1 else 4.5
+        pad = 3.0 if view.layout == "horizontal" else 4.0
         if table.title == "Rounding Warnings":
-            ratios = (22, 76, 12, 28, 28, 24)
+            ratios = (22, 70, 18, 28, 28, 24)
         else:
             ratios = (100, 14, 38, 38) if sides == 1 else (52, 29, 29, 28) * 2
         disclosure = table.title in ("Notes to Accounts", "Working Notes", "Pending CA Review")
@@ -296,7 +336,7 @@ def render_pdf(view: Presentation) -> bytes:
         ratios = [ratios[i] for i in visible]
         widths = [pdf.epw * r / sum(ratios) for r in ratios]
 
-        def draw_row(values, heading=False):
+        def row_metrics(values, heading=False):
             if not heading:
                 parts = getattr(values, "parts", ((values, 0),))
                 values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
@@ -309,8 +349,11 @@ def render_pdf(view: Presentation) -> bytes:
                 for label in side_labels
             ) or bool(re.search(r"gross profit", values[0], re.I))
             pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
-            heights = [pdf.multi_cell(w - 3, 4.5, t or " ", dry_run=True, output="HEIGHT") for w, t in zip(widths, text)]
-            height = max(heights) + 4
+            heights = [pdf.multi_cell(w - 3, line_h, t or " ", dry_run=True, output="HEIGHT") for w, t in zip(widths, text)]
+            return values, text, side_labels, bold, heights, max(heights) + pad
+
+        def draw_row(values, heading=False):
+            values, text, side_labels, bold, heights, height = row_metrics(values, heading)
             reserve = 14 if re.match(r"^Note \d+", values[0]) else 0
             if pdf.y + height + reserve > pdf.h - 20:
                 pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
@@ -334,7 +377,7 @@ def render_pdf(view: Presentation) -> bytes:
                     pdf.line(x, y + height, x + w, y + height)
                 pdf.set_xy(x + 1.5, y + 1)
                 align = "R" if table.headers[visible[i]] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "C" if table.headers[visible[i]] == "Note" else "L"
-                pdf.multi_cell(w - 3, 4.5, t or " ", align=align)
+                pdf.multi_cell(w - 3, line_h, t or " ", align=align)
                 grand_balance = table.title == "Balance Sheet" and any(
                     re.search(r"\btotal (?:(?:(?:equity|capital) (?:and|&) )?liabilities|assets)\b", label, re.I)
                     for label in side_labels
@@ -354,23 +397,22 @@ def render_pdf(view: Presentation) -> bytes:
 
         groups = disclosure_groups(table) if table.title in ("Notes to Accounts", "Working Notes") else []
         if groups:
+            page_top = pdf.y
             for title, details in groups:
-                if pdf.y + 35 > pdf.h - 20:
+                total = note_total_row(title) if title and any(title[2:]) else None
+                group_h = ((6 if title else 0) + row_metrics(table.headers, True)[5]
+                           + sum(row_metrics(item)[5] for item in details)
+                           + (row_metrics(total)[5] if total else 0))
+                needed = group_h if group_h <= pdf.h - 20 - page_top else 35
+                if pdf.y > page_top and pdf.y + needed > pdf.h - 20:
                     pdf.add_page()
                 if title:
                     pdf.set_font(pdf.family, "B", 9)
                     pdf.cell(0, 6, title[0], new_x="LMARGIN", new_y="NEXT")
                 draw_row(table.headers, True)
-                total = ("Total " + re.sub(r"^(?:Working )?Note \d+\s*[:\-]\s*", "", title[0], flags=re.I), *title[1:]) if title and any(title[2:]) else None
                 for index, item in enumerate(details):
                     if total and index == len(details) - 1:
-                        def row_height(values):
-                            parts = getattr(values, "parts", ((values, 0),))
-                            values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
-                            pdf.set_font(pdf.family, "B" if re.search(r"total|net profit|net surplus|gross profit|closing balance", values[0], re.I) else "", 8 if sides > 1 else 9)
-                            texts = [indian(v) if v and table.headers[i] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else v for i, v in enumerate(values)]
-                            return max(pdf.multi_cell(w - 3, 4.5, texts[i] or " ", dry_run=True, output="HEIGHT") for w, i in zip(widths, visible)) + 4
-                        if pdf.y + row_height(item) + row_height(total) > pdf.h - 20:
+                        if pdf.y + row_metrics(item)[5] + row_metrics(total)[5] > pdf.h - 20:
                             pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
                             pdf.add_page()
                             draw_row(table.headers, True)
@@ -385,21 +427,24 @@ def render_pdf(view: Presentation) -> bytes:
                 draw_row(item)
             pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
         if table.title in ("Balance Sheet", "Statement of P&L", "Income & Expenditure Account"):
-            if pdf.y > pdf.h - 65:
-                pdf.add_page()
-            pdf.ln(5)
+            notes_text = integral_notes_text(view)
             pdf.set_font(pdf.family, size=9)
+            notes_h = pdf.multi_cell(0, 5, notes_text, dry_run=True, output="HEIGHT")
+            sig_row_h = 7 if view.layout == "horizontal" else 8
+            block_h = 3 + notes_h + 3 + 3 * sig_row_h
+            if pdf.y + block_h > pdf.h - 15:
+                pdf.add_page()
+            pdf.ln(3)
+            pdf.set_font(pdf.family, size=9)
+            pdf.multi_cell(0, 5, notes_text, new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(3)
             for ca, management in (("For Chartered Accountants", view.management),
                                    ("Firm registration no.: __________", "Authorised signatory: __________"),
                                    ("Membership no.: __________", "Date / place: __________")):
                 y = pdf.y
                 pdf.set_xy(pdf.l_margin, y)
-                pdf.cell(pdf.epw / 2, 8, ca)
+                pdf.cell(pdf.epw / 2, sig_row_h, ca)
                 pdf.set_xy(pdf.w / 2 + 3, y)
-                pdf.cell(pdf.epw / 2 - 3, 8, management)
-                pdf.set_xy(pdf.l_margin, y + 8)
-            if table.title != "Balance Sheet":
-                count = sum(1 for item in next((t.rows for t in view.other_tables if t.title == "Notes to Accounts"), ()) if re.match(r"^Note \d+", item[0], re.I))
-                pdf.ln(3)
-                pdf.multi_cell(0, 5, f"The accompanying Notes 1 to {count} form an integral part of these Financial Statements.", new_x="LMARGIN", new_y="NEXT")
+                pdf.cell(pdf.epw / 2 - 3, sig_row_h, management)
+                pdf.set_xy(pdf.l_margin, y + sig_row_h)
     return bytes(pdf.output())

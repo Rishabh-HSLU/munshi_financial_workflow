@@ -4,6 +4,7 @@ import csv
 from dataclasses import replace
 from decimal import Decimal as D, Inexact, localcontext
 from io import BytesIO, StringIO
+import re
 import subprocess
 import unittest
 
@@ -126,6 +127,49 @@ class ExportTests(unittest.TestCase):
         self.assertTrue(any(row[0] == "rounding_warning" for row in xlsx_rows(book, "Rounding Warnings")))
         pages = pdf_pages(export_statement(result, "pdf").content)
         self.assertIn("Rounding Warnings", pages[-1])
+        self.assertRegex(pages[-1], r"Code\s+Subtotal\s+Period\s+Rounded")
+
+    def test_pdf_polish_note_totals_integral_notes_and_horizontal_layout(self):
+        for name, layout in (("company", "vertical"), ("partnership", "horizontal")):
+            with self.subTest(name=name, layout=layout):
+                tb, options = fixture(name)
+                unit = "hundreds" if name == "company" else "rupees"
+                statement = compile_balance_sheet(tb, **options)
+                pdf = export_statement(statement, "pdf", unit=unit, layout=layout).content
+                pages = pdf_pages(pdf)
+                full_text = "\n".join(pages)
+                self.assertNotIn("Total Total ", full_text)
+                self.assertIn("Total Expenses", full_text)
+
+                bs_page = next(p for p in pages if "Balance Sheet as at" in p)
+                pnl_page = next(p for p in pages if "Statement of P&L for the year ended" in p)
+                for page in (bs_page, pnl_page):
+                    match = re.search(r"The accompanying Notes 1 to \d+ form an integral part of these Financial Statements\.", page)
+                    self.assertIsNotNone(match, page)
+                    self.assertLess(match.start(), page.index("For Chartered Accountants"))
+
+                book = load_workbook(BytesIO(export_statement(statement, "xlsx", unit=unit, layout=layout).content), read_only=True)
+                notes_labels = [str(row[0]) for row in xlsx_rows(book, "Notes to Accounts") if row and row[0]]
+                self.assertFalse(any("Total Total " in label for label in notes_labels))
+                self.assertIn("Total Expenses", notes_labels)
+                if layout == "horizontal":
+                    notes_pages = [p for p in pages if "Notes to Accounts" in p]
+                    self.assertFalse(any("Net Profit or Loss" in p for p in notes_pages))
+                    self.assertNotIn("Net Profit or Loss", notes_labels)
+
+        tb, options = fixture("partnership")
+        costs = next(line for line in tb.lines if line.account_name == "Costs")
+        extras = tuple(replace(costs, account_name=f"Indirect expense {i:02}", current_year_debit=D("1"), previous_year_debit=D("0")) for i in range(1, 11))
+        lines = tuple(replace(line, current_year_debit=line.current_year_debit - D("10")) if line.account_name == "Bank" else line for line in tb.lines) + extras
+        for extra in extras:
+            options["mappings"][extra.account_name] = options["mappings"]["Costs"]
+        long_pnl = compile_balance_sheet(TrialBalance(tb.header, lines), **options)
+        pages = pdf_pages(export_statement(long_pnl, "pdf", layout="horizontal").content)
+        pnl_pages = [p for p in pages if "Statement of P&L for the year ended" in p]
+        self.assertEqual(len(pnl_pages), 1)
+        self.assertIn("Total debit", pnl_pages[0])
+        self.assertIn("For Chartered Accountants", pnl_pages[0])
+        self.assertLess(pnl_pages[0].index("form an integral part"), pnl_pages[0].index("For Chartered Accountants"))
 
     def test_draft_is_blocked_or_stamped_on_every_page_sheet_and_csv_header(self):
         tb, options = fixture("proprietorship")
