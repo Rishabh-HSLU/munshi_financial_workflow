@@ -197,6 +197,17 @@ def verify_note_box(page, title, header, body, top_rule, bottom_rule, total_rule
     where = f"page {page.number+1}, {line(title)!r}"
     require(title[-1].bottom < top_rule <= min(w.y for w in header),
             f"{where}: place the Note title above the table box.")
+    if body and not NOTE_TOTAL.search(line(body[-1])) and getattr(page, "rect", None) and bottom_rule > page.rect.height * .8:
+        label = re.sub(r"^(?:working\s+)?note\s+\d+\s*[:\-]\s*", "", line(title), flags=re.I)
+        for number in range(page.number + 1, len(page.parent)):
+            text = page.parent[number].get_text()
+            require(re.search(r"\bParticulars\b", text, re.I), f"{where}: repeat the table header on continued pages.")
+            total = re.search(r"\b(?:Total|Closing Balance)\s+" + re.escape(label), text, re.I)
+            next_note = re.search(r"(?:Working\s+)?Note\s+\d+\s*:", text, re.I)
+            if total and (not next_note or total.start() < next_note.start()):
+                return
+            if next_note:
+                break
     require(body and NOTE_TOTAL.search(line(body[-1])),
             f"{where}: end the Note box with a Total or Closing Balance row.")
     last = body[-1]

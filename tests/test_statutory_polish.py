@@ -46,6 +46,15 @@ class PolishTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'bold'):
                 verify_note_box(page, title, header, body, 25, 75, True)
 
+    def test_continued_note_requires_matching_total_before_next_note(self):
+        title, header = row('Note 1: Capital', 10, 10), row('Particulars', 10, 30)
+        continuation = SimpleNamespace(get_text=lambda: 'Particulars\nTotal Capital\nNote 2: Assets')
+        page = SimpleNamespace(number=0, rect=SimpleNamespace(height=800), parent=[None, continuation])
+        verify_note_box(page, title, header, [row('Capital', 10, 700)], 25, 730, False)
+        continuation.get_text = lambda: 'Particulars\nNote 2: Assets\nTotal Capital'
+        with self.assertRaisesRegex(ValueError, 'Total'):
+            verify_note_box(page, title, header, [row('Capital', 10, 700)], 25, 730, False)
+
     def test_note_column(self):
         header = row('Note', 44, 10, 12)
         verify_centered_note_column(header, [row('1', 48, 30, 4)], 0, 100, [40, 60], 'face')
