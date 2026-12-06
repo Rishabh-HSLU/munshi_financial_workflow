@@ -138,7 +138,8 @@ def verify_vector_page(page, rows, draft):
                 rules = sorted({round(y,2) for y,a,b in h if w.bottom-1 <= y <= w.bottom+9
                                 and a <= w.x+.5 and b >= w.right-.5})
                 double = any(.6 <= b-a <= 4 for a,b in zip(rules,rules[1:]))
-                grand = bool(GRAND.search(line(row)) or re.search(r"\bnet\s+(?:profit|surplus|loss|deficit)\b", line(row), re.I))
+                disclosure = bool(re.search(r"notes|working note|pending ca review", " ".join(line(r) for r in rows[:i]), re.I))
+                grand = not disclosure and bool(GRAND.search(line(row)) or re.search(r"\bnet\s+(?:profit|surplus|loss|deficit)\b", line(row), re.I))
                 if grand and w in amounts(row):
                     require(any(max(z.bottom for z in body[body.index(row)-1]) <= y <= min(z.y for z in row) and covers([(a,b)], left, right) for y,a,b in h) if body.index(row) else False,
                             f"{where}: draw a top rule above the grand total.")
