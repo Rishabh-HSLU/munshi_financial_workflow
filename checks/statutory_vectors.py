@@ -80,12 +80,12 @@ def verify_vector_page(page, rows, draft):
         header = rows[i]
         body = []
         for row in rows[i+1:stop]:
-            if re.match(r"^(?:Page\s+\d+|For Chartered Accountants|For the management)\b", line(row), re.I):
+            if re.match(r"^(?:Page\s+\d+|For Chartered Accountants|For the management|The accompanying Notes)\b", line(row), re.I):
                 break
             body.append(row)
         require(body, "Print detail below the PDF table header.")
         # If the next table has a title above its captions, exclude that title.
-        if stop < len(rows) and len(body) > 1 and not amounts(body[-1]) and len(body[-1]) == 1:
+        if stop < len(rows) and len(body) > 1 and NOTE_TITLE.match(line(body[-1])):
             body.pop()
         top = min(w.y for w in header)
         bottom = max(w.bottom for w in body[-1])
