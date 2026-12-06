@@ -9,6 +9,9 @@
 
 # Recent Milestones
 
+- Harness-Update (2026-12-06): added `checks/check_convergence.py` and sensor immutability guard, integrated guard into default `./init.sh`, and retained Poppler PNG previews under ignored `reports/convergence-inspection-*/`. Default `./init.sh` passed 89 tests, 6/8 mock with two known fixture contract errors, and clean hygiene. F14a convergence preview exited 1 with 26 failing assertions: 12 PDF border checks, 12 workbook top-border checks, and two NPO compile rejections; 12 first-page PNGs rendered. No `src/` changes or live calls.
+
+
 - Harness-Update (2026-12-06): completed the openpyxl table geometry and PyMuPDF vector geometry checks and removed the incomplete-harness certification guard. Regression tests exercise two tables and two PDF pages, including missing borders, dividers, shading, missing or misplaced double rules, width/print settings and missing, dark or horizontal draft stamps. Default ./init.sh exited 0 with 89 passing tests, mock 6/8 (two known fixture contract errors), INR 0 and clean output hygiene. Combined ./init.sh --strict exercised both stages and exited 1 with 24 missing Excel top borders, 24 missing outer PDF borders and four NPO compile rejections. No harness exceptions. F14a/F14b remain parked. No production changes or live calls.
 
 - Harness work in progress (2026-12-06): added workbook print-page stress checks for all five entities, including NPO: require long-note detail across multiple pages, repeated continuation headers, and a draft stamp on each printed page; reject stamps in finals. Added regression coverage for missing headers, stamps and pagination. Default ./init.sh passes all sensors, 87 tests and mock 6/8 at INR 0. PDF vector geometry and table-scoped workbook geometry remain unfinished; the certification guard remains in place. No production changes or live calls.

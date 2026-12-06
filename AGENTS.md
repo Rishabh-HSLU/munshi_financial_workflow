@@ -11,6 +11,8 @@ pyproject.toml
 uv.lock
 checks/
 ├── backtest.py
+├── check_convergence.py
+├── lint_sensor_immutability.py
 ├── lint_agent_docs.py
 └── lint_output_hygiene.py
 docs/
@@ -81,3 +83,9 @@ tests/
 - F13 is parked. F14a covers entity detection, LLP and vertical exports. F14b follows F14a and makes horizontal the default for partnerships and proprietorships.
 - Use `./init.sh --strict 14a` or `./init.sh --strict 14b` for a preview, or `./init.sh --strict` for both. Passing catalog flags activate their gates on every run. Strict workbook checks require LibreOffice Calc.
 - Follow [the statutory blueprint](docs/references/STATUTORY_BLUEPRINT.md). Exercise the public compile/export flow and keep synthetic case construction in the harness.
+
+## Convergence and circuit breaker
+
+- For F14a/F14b, run `uv run python checks/check_convergence.py 14a` or `14b`; continue fixing until it exits 0 and rendered PNGs match `docs/references/` and the statutory blueprint. Do not stop after partial commits.
+- Commit harness changes separately before editing `src/`; the Sensor-Immutability Guard rejects mixed uncommitted changes.
+- Break the loop only when the exact same failing assertion repeats for three iterations with zero reduction in failure count; log its layer, nature, and reason in `progress.txt`. Live budget limits still apply.

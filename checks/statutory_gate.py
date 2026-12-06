@@ -1,6 +1,8 @@
 """Gate the F14 catalog flags against the same endpoints used by API clients."""
 
 import argparse
+import os
+import subprocess
 from copy import deepcopy
 from decimal import Decimal as D
 import json
@@ -142,6 +144,12 @@ def run_case(client, folder, stage, case, draft, errors):
                 with TemporaryDirectory(dir=folder) as d:
                     path = Path(d) / f"statement.{fmt}"
                     path.write_bytes(r.content)
+                    inspection = os.environ.get("CONVERGENCE_INSPECTION_DIR")
+                    if fmt == "pdf" and inspection:
+                        destination = Path(inspection)
+                        destination.mkdir(parents=True, exist_ok=True)
+                        stem = f"f{stage}-{case.entity}-{'draft' if draft else 'final'}-{layout or 'default'}"
+                        subprocess.run(["pdftoppm", "-f", "1", "-l", "1", "-scale-to", "1200", "-png", "-singlefile", str(path), str(destination / stem)], check=True)
                     args = (path, case, not vertical_only and layout != "vertical", draft)
                     if fmt == "xlsx":
                         inspect(*args, compiled)
