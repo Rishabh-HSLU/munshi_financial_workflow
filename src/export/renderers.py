@@ -67,7 +67,8 @@ def render_xlsx(view: Presentation) -> bytes:
     workbook = Workbook()
     workbook.remove(workbook.active)
     locations, pending = {}, []
-    header_rows = {"Inputs": 2}
+    header_rows = {"Inputs": {2}}
+    table_bounds = {}
     inputs = workbook.create_sheet("Inputs")
     inputs.append((DRAFT_STAMP if view.draft else "Source amounts",))
     inputs.append(("Input", "Amount", "Description"))
@@ -84,30 +85,44 @@ def render_xlsx(view: Presentation) -> bytes:
         for text in (view.entity, table.title, view.heading(table.title), f"INR in {view.unit}"):
             sheet.append((text,))
             sheet.cell(sheet.max_row, 1).data_type = "s"
-        sheet.append(tuple("Amount" if h == "CY" else None if h == "PY" and not view.comparative else h for h in table.headers))
+        disclosure = table.title in ("Notes to Accounts", "Working Notes", "Pending CA Review")
+        columns = [i for i, h in enumerate(table.headers) if not (disclosure and h == "Note")]
+        sheet.append(tuple("Amount" if table.headers[i] == "CY" else None if table.headers[i] == "PY" and not view.comparative else table.headers[i] for i in columns))
         header_row = sheet.max_row
-        header_rows[sheet.title] = header_row
+        header_rows[sheet.title] = {header_row}
+        bounds = []
+        table_start = header_row
         sheet.freeze_panes = f"A{header_row + 1}"
         sheet.print_title_rows = f"1:{header_row}"
         for displayed in table.rows:
             parts = getattr(displayed, "parts", ((displayed, 0),))
             values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
-            sheet.append(values)
+            if disclosure and re.match(r"^(?:Working )?Note \d+", values[0], re.I) and sheet.max_row > table_start:
+                bounds.append((table_start, sheet.max_row))
+                sheet.append(())
+                sheet.append(tuple("Amount" if table.headers[i] == "CY" else None if table.headers[i] == "PY" and not view.comparative else table.headers[i] for i in columns))
+                table_start = sheet.max_row
+                header_rows[sheet.title].add(table_start)
+            sheet.append(tuple(values[i] for i in columns))
             index = sheet.max_row
             for part, offset in parts:
-                locations[id(part)] = (sheet.title, index, offset)
-            for col, (value, heading) in enumerate(zip(values, table.headers), 1):
+                locations[id(part)] = (sheet.title, index, offset, columns)
+            for col, source_index in enumerate(columns, 1):
+                value, heading = values[source_index], table.headers[source_index]
                 cell = sheet.cell(index, col)
                 if heading in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") and value:
-                    part, offset = next((part, offset) for part, offset in parts if offset < col <= offset + len(part))
-                    pending.append((cell, part, col - offset, value))
+                    part, offset = next((part, offset) for part, offset in parts if offset <= source_index < offset + len(part))
+                    pending.append((cell, part, source_index + 1 - offset, value))
                 else:
                     cell.data_type = "s"
                     cell.alignment = Alignment(vertical="top", wrap_text=True)
             label_width = 26 if len(table.headers) == 8 else 60
             longest = max(len(str(values[c])) for c in range(0, len(values), 4))
             sheet.row_dimensions[index].height = max(22, 15 * (1 + longest // label_width))
-        for col, heading in enumerate(table.headers, 1):
+        bounds.append((table_start, sheet.max_row))
+        table_bounds[sheet.title] = (bounds, len(columns))
+        for col, source_index in enumerate(columns, 1):
+            heading = table.headers[source_index]
             if heading == "PY" and not view.comparative:
                 sheet.column_dimensions[get_column_letter(col)].hidden = True
             sheet.column_dimensions[get_column_letter(col)].width = (
@@ -123,16 +138,16 @@ def render_xlsx(view: Presentation) -> bytes:
                                    ("Membership no.: __________", "Date / place: __________")):
                 sheet.append((ca, *gap, management))
                 sheet.row_dimensions[sheet.max_row].height = 34
-        sheet.print_area = f"A1:{get_column_letter(len(table.headers))}{sheet.max_row}"
+        sheet.print_area = f"A1:{get_column_letter(len(columns))}{sheet.max_row}"
     # Numeric leaf inputs remain editable. Every displayed aggregate links to its
     # immediate children; no cached totals or formulas containing literal totals.
     for cell, displayed, col, value in pending:
         links = getattr(displayed, "links", ())
         terms = []
         for child, sign in links:
-            title, index, offset = locations[id(child)]
+            title, index, offset, child_columns = locations[id(child)]
             source_col = 4 if col == 4 else (2 if getattr(child, "inner", False) else 3)
-            reference = "'" + title.replace("'", "''") + "'!" + get_column_letter(offset + source_col) + str(index)
+            reference = "'" + title.replace("'", "''") + "'!" + get_column_letter(child_columns.index(offset + source_col - 1) + 1) + str(index)
             coefficient = sign.copy_abs() if isinstance(sign, Decimal) else abs(sign)
             terms.append(("+" if sign >= 0 else "-") + reference
                          + ("*" + str(coefficient) if coefficient != 1 else ""))
@@ -158,13 +173,16 @@ def render_xlsx(view: Presentation) -> bytes:
             label = " ".join(str(cell.value) for cell in cells if cell.data_type == "s" and cell.value)
             total = bool(re.search(r"total|subtotal|gross profit|net profit|closing balance", label, re.I))
             for cell in cells:
-                heading = cell.row == header_rows[sheet.title]
+                heading = cell.row in header_rows[sheet.title]
                 note = bool(re.match(r"^Note \d+", str(cells[0].value or "")))
                 cell.font = Font(name="Calibri", size=11, bold=total or heading or note or cell.row <= 2, color="203449")
                 rule = Side(style="thin", color="A9B4BD")
                 grand = bool(re.search(r"\btotal (?:equity and liabilities|assets)\b", label, re.I))
-                cell.border = Border(left=rule, right=rule, top=rule if heading else None,
-                                     bottom=Side(style="double" if grand else "hair", color="A9B4BD"))
+                bounds, width = table_bounds.get(sheet.title, ([(2, sheet.max_row)], sheet.max_column))
+                bound = next(((start, end) for start, end in bounds if start <= cell.row <= end), None)
+                if bound and cell.column <= width:
+                    bottom = Side(style="double" if grand else "thin", color="A9B4BD") if heading or total or cell.row == bound[1] else None
+                    cell.border = Border(left=rule, right=rule, top=rule if heading else None, bottom=bottom)
                 if cell.data_type == "s":
                     cell.alignment = Alignment(wrap_text=True, vertical="top")
                 if cell.data_type in ("f", "n") and cell.value is not None:
@@ -234,7 +252,8 @@ def render_pdf(view: Presentation) -> bytes:
             ratios = (22, 76, 12, 28, 28, 24)
         else:
             ratios = (100, 14, 38, 38) if sides == 1 else (52, 29, 29, 28) * 2
-        visible = [i for i, h in enumerate(table.headers) if h != "PY" or view.comparative]
+        disclosure = table.title in ("Notes to Accounts", "Working Notes", "Pending CA Review")
+        visible = [i for i, h in enumerate(table.headers) if (h != "PY" or view.comparative) and not (disclosure and h == "Note")]
         ratios = [ratios[i] for i in visible]
         widths = [pdf.epw * r / sum(ratios) for r in ratios]
 
@@ -251,6 +270,7 @@ def render_pdf(view: Presentation) -> bytes:
             height = max(heights) + 4
             reserve = 14 if re.match(r"^Note \d+", values[0]) else 0
             if pdf.y + height + reserve > pdf.h - 20:
+                pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
                 pdf.add_page()
                 draw_row(table.headers, True)
             y, x = pdf.y, pdf.l_margin
@@ -260,7 +280,11 @@ def render_pdf(view: Presentation) -> bytes:
                     pdf.rect(x, y, w, height, style="F")
                 pdf.set_draw_color(172, 183, 193)
                 pdf.set_line_width(.15)
-                pdf.rect(x, y, w, height)
+                pdf.line(x, y, x, y + height)
+                pdf.line(x + w, y, x + w, y + height)
+                if heading:
+                    pdf.line(x, y, x + w, y)
+                    pdf.line(x, y + height, x + w, y + height)
                 pdf.set_xy(x + 1.5, y + 1)
                 align = "R" if table.headers[visible[i]] in ("Inner", "CY", "PY", "Rounded subtotal", "Rounded children", "Difference") else "L"
                 pdf.multi_cell(w - 3, 4.5, t or " ", align=align)
@@ -274,8 +298,16 @@ def render_pdf(view: Presentation) -> bytes:
             pdf.set_xy(pdf.l_margin, y + height)
 
         draw_row(table.headers, True)
-        for row in table.rows:
+        for index, row in enumerate(table.rows):
+            if disclosure and index and re.match(r"^(?:Working )?Note \d+", row[0], re.I):
+                pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
+                if pdf.y + 35 > pdf.h - 20:
+                    pdf.add_page()
+                else:
+                    pdf.ln(4)
+                draw_row(table.headers, True)
             draw_row(row)
+        pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
         if table.title == "Balance Sheet":
             if pdf.y > pdf.h - 65:
                 pdf.add_page()

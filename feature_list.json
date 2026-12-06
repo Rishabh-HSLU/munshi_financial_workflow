@@ -95,7 +95,7 @@
     "name": "Entity-first statutory vertical statements",
     "description": "Detect Company, LLP, Partnership and Proprietorship from general statutory or ledger cues with confidence and reason. Support explicit CA entity_type and layout overrides. Companies and LLPs hard-reject horizontal. Model LLP Partners' Funds as Contribution and Current Account, Partners' Remuneration in P&L and a Partner Movement Note per the ICAI LLP Guidance Note. Meet the Big-4 vertical PDF and live-formula Excel craft rubric across all four entities. Include NPO/Trust/Club and comply with docs/references/STATUTORY_BLUEPRINT.md.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "14b",

@@ -192,6 +192,11 @@ def _prepare_statement(
                 result.extend(descendants)
                 children.extend(links)
                 continue
+            if isinstance(child, StatementNode) and child.name.casefold() == "current statement result" and len(child.children) == 1:
+                descendants, links = detail_rows(child, path, indent, note)
+                result.extend(descendants)
+                children.extend(links)
+                continue
             displayed = row(indent + child.name, child.amounts, note)
             result.append(displayed)
             children.append((displayed, 1))
@@ -222,7 +227,7 @@ def _prepare_statement(
         if node.children:
             note_number += 1
             note = str(note_number)
-            heading = row(f"Note {note} - {path}", node.amounts)
+            heading = row(f"Note {note}: {path.rsplit(' / ', 1)[-1]}", node.amounts)
             details, links = detail_rows(node, path, "  ")
             heading.links = tuple(links)
             notes.extend((heading, *details))
