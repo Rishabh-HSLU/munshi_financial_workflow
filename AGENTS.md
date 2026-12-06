@@ -68,3 +68,9 @@ tests/
 - `src/ai/` reads environment variables and does not auto-load `.env`. Keep secrets in the environment or git-ignored `.env`.
 - Live calls require `AI_BASE_URL`, `AI_API_KEY`, a positive Decimal `USD_TO_INR_RATE`, and configured token rates. The built-in rates use Command A benchmarks. See `.env.example` for the Cohere compatibility URL and default models.
 - Routing checks `AI_MODEL_F3` or `AI_MODEL_F6`, then `AI_MODEL`, then the feature default. Set `AI_USAGE_LEDGER` to a path under `reports/` for standalone calls.
+
+## Statutory craft gates
+
+- F13 is parked. F14a covers entity detection, LLP and vertical exports. F14b follows F14a and makes horizontal the default for partnerships and proprietorships.
+- Use `./init.sh --strict 14a` or `./init.sh --strict 14b` for a preview, or `./init.sh --strict` for both. Passing catalog flags activate their gates on every run. Strict workbook checks require LibreOffice Calc.
+- Follow [the statutory craft rubric](checks/STATUTORY_CRAFT.md). Exercise the public compile/export flow and keep synthetic case construction in the harness.

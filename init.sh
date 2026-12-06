@@ -17,6 +17,7 @@ export USD_TO_INR_RATE=85.00
 uv sync
 uv run python checks/lint_agent_docs.py
 uv run python checks/lint_backtest_isolation.py
+uv run python -m checks.statutory_gate "$@"
 uv run python checks/lint_feature_modes.py
 uv run python checks/lint_engine_imports.py
 uv run python checks/lint_export_imports.py

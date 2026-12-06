@@ -1,0 +1,182 @@
+"""Common geometric and monetary assertions for PDF words and spreadsheet cells."""
+
+from dataclasses import dataclass
+from decimal import Decimal
+import re
+
+from checks.statutory_cases import CAPITAL, CURRENT, DEP, DRAWINGS, PLANT, PURCHASES, SALES
+
+
+def require(condition, remedy):
+    if not condition:
+        raise ValueError(remedy)
+
+
+@dataclass(frozen=True)
+class Item:
+    text: str
+    x: float
+    y: float
+    right: float
+    bottom: float
+
+
+def line(row):
+    return " ".join(item.text for item in row)
+
+
+NUMBER = re.compile(r"^\(?-?\d[\d,]*(?:\.\d+)?\)?$")
+
+
+def money(item):
+    if NUMBER.fullmatch(item.text):
+        return Decimal(item.text.replace(",", "").replace("(", "-").replace(")", ""))
+    return None
+
+
+def numbers(row, amount):
+    return [item for item in row if money(item) == amount]
+
+
+def verify_balance(rows, case, horizontal):
+    profit = case.display(case.profit)
+    require(
+        any(
+            re.search(r"net (?:profit|surplus)|profit (?:for|after)|profit.*transferred", line(row), re.I)
+            and numbers(row, profit)
+            for row in rows
+        ),
+        f"Show the reconciled net profit of {profit} in the exported statements.",
+    )
+    amount = case.display(case.assets)
+    liabilities = r"total\s+(?:(?:equity|capital)\s+(?:and|&)\s+)?liabilities"
+    assets = r"total\s+assets"
+    marked = []
+    for pattern in (liabilities, assets):
+        hits = [row for row in rows if re.search(pattern, line(row), re.I) and numbers(row, amount)]
+        require(hits, f"Label both Balance Sheet totals and reconcile each to {amount}.")
+        marked.append(hits[0])
+    require(
+        (marked[0] is marked[1]) == horizontal,
+        "Place both Balance Sheet totals on one horizontal row or separate vertical rows as selected.",
+    )
+    if horizontal:
+        row = marked[0]
+        amounts = numbers(row, amount)
+        require(
+            len(amounts) == 2
+            and re.search(liabilities + ".*" + assets, line(row), re.I)
+            and re.search(assets, line([item for item in row if item.x > amounts[0].x]), re.I),
+            "Align liabilities and their total on the left and assets and their total on the right.",
+        )
+    return marked
+
+
+def verify_tshape(rows, case, formula_cells=None):
+    # Each account must have its own two sides. A To/By legend alone cannot pass.
+    for title, debit, credit in [
+        (r"trading\s+(?:account|a/c)", PURCHASES, SALES),
+        (r"(?:profit\s*(?:and|&)\s*loss|p\s*&\s*l)\s*(?:account|a/c|statement)?", DEP, SALES - PURCHASES),
+    ]:
+        starts = [i for i, row in enumerate(rows) if re.search(title, line(row), re.I)]
+        matched = False
+        for start in starts:
+            region = []
+            for row in rows[start + 1 :]:
+                if re.search(
+                    r"trading account|profit and loss account|balance sheet|notes to accounts",
+                    line(row),
+                    re.I,
+                ):
+                    break
+                region.append(row)
+            left = [
+                cell.x
+                for row in region
+                for cell in row
+                if re.match(r"^To\b", cell.text, re.I) and any(cell.x < n.x for n in numbers(row, debit))
+            ]
+            right = [
+                cell.x
+                for row in region
+                for cell in row
+                if re.match(r"^By\b", cell.text, re.I) and any(cell.x < n.x for n in numbers(row, credit))
+            ]
+            if left and right:
+                matched |= any(
+                    n.right <= min(right)
+                    for row in region
+                    if any(re.match(r"^To\b", c.text, re.I) for c in row)
+                    for n in numbers(row, debit)
+                ) and max(left) < min(right)
+        require(matched, f"Give {title} separate To/By sides carrying {debit} and {credit}.")
+
+    # Match each component to its own inner column and its calculated outer total.
+    cap = CAPITAL + (CURRENT if case.entity == "partnership" else 0)
+    for components, total in [
+        ([(r"capital", cap), (r"add\s*:", case.profit), (r"less\s*:", DRAWINGS)], case.capital),
+        ([(r"plant|machinery", PLANT), (r"less\s*:", DEP)], PLANT - DEP),
+    ]:
+        positions = [
+            i
+            for i, row in enumerate(rows)
+            if re.search(components[0][0], line(row), re.I) and numbers(row, components[0][1])
+        ]
+        ok = False
+        for start in positions:
+            cursor = start
+            inner = numbers(rows[start], components[0][1])[0].x
+            for label, amount in components[1:]:
+                candidates = [
+                    i
+                    for i in range(cursor + 1, min(start + 12, len(rows)))
+                    if re.search(label, line(rows[i]), re.I)
+                    and any(
+                        abs(n.right - numbers(rows[start], components[0][1])[0].right) < 2
+                        for n in numbers(rows[i], amount)
+                    )
+                ]
+                if not candidates:
+                    break
+                cursor = candidates[0]
+            else:
+                ok |= any(
+                    n.x > inner and n.x >= numbers(rows[start], components[0][1])[0].right
+                    and (formula_cells is None or id(n) in formula_cells)
+                    for row in rows[cursor : cursor + 4]
+                    for n in numbers(row, total)
+                )
+        require(
+            ok,
+            f"Roll up the {components[0][0]} inner column to {total} outside it. Use a live formula in Excel.",
+        )
+
+
+def verify_movement(rows, case):
+    start = next(
+        (i for i, r in enumerate(rows) if re.search(r"partner[s'’]*\s+movement", line(r), re.I)), None
+    )
+    require(start is not None, "Add a numbered Partner Movement Note.")
+    note = []
+    for row in rows[start + 1 :]:
+        if re.match(r"^(?:working )?note\s+(?:no\.?\s*)?\d+\s*[-.:]", line(row), re.I):
+            break
+        note.append(row)
+    text = " ".join(line(r) for r in note)
+    require(
+        all(owner in text for owner in case.body["partners"]), "Identify both partners in the movement note."
+    )
+    require(
+        re.search(r"opening|beginning", text, re.I) and re.search(r"closing|end of", text, re.I),
+        "Label opening and closing balances in the Partner Movement Note.",
+    )
+    # Accept separate contribution/current columns or a combined movement per partner.
+    opening = (CAPITAL / 2 - 250, CURRENT / 2 - 50)
+    closing = (CAPITAL / 2, (CURRENT + case.profit) / 2)
+    for amounts in (opening, closing):
+        amounts = [case.display(n) for n in amounts]
+        require(
+            all(any(numbers(row, n) for row in note) for n in amounts)
+            or any(numbers(row, sum(amounts)) for row in note),
+            f"Reconcile each partner's movement from {opening} to {closing}.",
+        )
