@@ -66,7 +66,7 @@ class CompileRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     trial_balance: TrialBalance
-    entity_type: Literal["company_schedule_iii", "partnership", "proprietorship"]
+    entity_type: Literal["company_schedule_iii", "llp", "partnership", "proprietorship"] | None = None
     mappings: dict[str, LedgerMapping]
     partners: dict[str, PartnerTerms] | None = None
     suggestions: tuple[MappingSuggestion, ...] = ()

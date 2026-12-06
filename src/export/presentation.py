@@ -31,6 +31,15 @@ class RoundingWarning:
         )
 
 
+class DisplayRow(tuple):
+    """Display strings plus signed links to the rows that calculate this amount."""
+
+    def __new__(cls, values, links=()):
+        result = super().__new__(cls, values)
+        result.links = tuple(links)
+        return result
+
+
 @dataclass(frozen=True, slots=True)
 class Table:
     title: str
@@ -77,6 +86,8 @@ def prepare_statement(
 
     revenue, expenses = statement.profit_and_loss.children
     company = statement.entity_type == "company_schedule_iii"
+    if statement.entity_type in ("company_schedule_iii", "llp") and layout == "horizontal":
+        raise ValueError("Company and LLP statements require vertical layout")
     if company and not draft:
         if layout != "vertical":
             raise ValueError("Final Schedule III requires the vertical layout")
@@ -119,8 +130,8 @@ def prepare_statement(
         return rounded if rounded else rounded.copy_abs()
 
     def row(label: str, amounts: PeriodAmounts, note: str = "") -> tuple[str, ...]:
-        return (label, note, format(scaled(amounts.cy), "f"),
-                "" if amounts.py is None else format(scaled(amounts.py), "f"))
+        return DisplayRow((label, note, format(scaled(amounts.cy), "f"),
+                           "" if amounts.py is None else format(scaled(amounts.py), "f")))
 
     def check(
         path: str, total: PeriodAmounts, children: tuple[StatementNode | LedgerDetail, ...],
@@ -141,55 +152,109 @@ def prepare_statement(
             if difference.copy_abs() >= CENT:
                 warnings.append(RoundingWarning(path, attr.upper(), rounded, children_sum, difference))
 
-    def drilldown(node: StatementNode, path: str, indent: str, note: str):
-        check(path, node.amounts, node.children)
-        for child in node.children:
-            yield row(indent + child.name, child.amounts, note)
-            if isinstance(child, StatementNode):
-                yield from drilldown(child, f"{path} / {child.name}", indent + "  ", note)
-            elif child.quarantine_reason:
-                yield (indent + "  " + child.quarantine_reason, "", "", "")
+    detail_sources = {}
+    node_rows = {}
+    profit_rows = []
+    allocation_rows = []
 
-    def reference(node: StatementNode, path: str, label: str | None = None) -> tuple[str, ...]:
+    def detail_rows(node, path, indent="", note=""):
+        check(path, node.amounts, node.children)
+        result = []
+        children = []
+        for child in node.children:
+            displayed = row(indent + child.name, child.amounts, note)
+            result.append(displayed)
+            children.append((displayed, 1))
+            if isinstance(child, LedgerDetail):
+                if id(child) in detail_sources:
+                    displayed.links = ((detail_sources[id(child)], 1),)
+                else:
+                    detail_sources[id(child)] = displayed
+                    if child.name == "Net profit or loss":
+                        profit_rows.append(displayed)
+                    if child.name == "Residual profit or loss share":
+                        allocation_rows.append((node.name, displayed))
+            if isinstance(child, StatementNode):
+                node_rows.setdefault(id(child), displayed)
+                descendants, links = detail_rows(child, path + " / " + child.name, indent + "  ", note)
+                displayed.links = tuple(links)
+                result.extend(descendants)
+            elif child.quarantine_reason:
+                result.append(DisplayRow((indent + "  " + child.quarantine_reason, "", "", "")))
+        return result, children
+
+    def drilldown(node, path, indent, note):
+        return detail_rows(node, path, indent, note)[0]
+
+    def reference(node, path, label=None):
         nonlocal note_number
-        note = ""
+        displayed = row(label or node.name, node.amounts)
         if node.children:
             note_number += 1
             note = str(note_number)
-            notes.append(row(path, node.amounts, note))
-            notes.extend(drilldown(node, path, "  ", note))
-        return row(label or node.name, node.amounts, note)
+            heading = row(f"Note {note} - {path}", node.amounts)
+            details, links = detail_rows(node, path, "  ")
+            heading.links = tuple(links)
+            notes.extend((heading, *details))
+            displayed = row(label or node.name, node.amounts, note)
+            displayed.links = ((heading, 1),)
+        return displayed
 
-    def section_rows(section: StatementNode):
+    def section_rows(section):
         check(f"Balance Sheet / {section.name}", section.amounts, section.children)
-        yield row(section.name, section.amounts)
-        for head in section.children:
-            yield reference(head, f"{section.name} / {head.name}", "  " + head.name)
+        children = [reference(head, f"{section.name} / {head.name}", "  " + head.name)
+                    for head in section.children if not head.is_zero or head.children]
+        heading = row(section.name, section.amounts)
+        heading.links = tuple((child, 1) for child in children)
+        return [heading, *children]
 
     assets, equity, liabilities = statement.sections
-    left = Table("Equity and Liabilities", HEADERS, (
-        *section_rows(equity), *section_rows(liabilities),
-        row("Total Equity and Liabilities", statement.total_equity_and_liabilities),
-    ))
-    right = Table("Assets", HEADERS, (
-        *section_rows(assets), row("Total Assets", statement.total_assets),
-    ))
+    equity_rows, liability_rows, asset_rows = map(section_rows, (equity, liabilities, assets))
+    total_left = row("Total Equity and Liabilities", statement.total_equity_and_liabilities)
+    total_left.links = ((equity_rows[0], 1), (liability_rows[0], 1))
+    total_right = row("Total Assets", statement.total_assets)
+    total_right.links = ((asset_rows[0], 1),)
+    left = Table("Equity and Liabilities", HEADERS, (*equity_rows, *liability_rows, total_left))
+    right = Table("Assets", HEADERS, (*asset_rows, total_right))
     check("Balance Sheet / Total Equity and Liabilities",
           statement.total_equity_and_liabilities, (equity, liabilities))
 
-    pnl = Table("Statement of P&L", HEADERS, (
-        reference(revenue, "Statement of P&L / Total Income", "Total Income"),
-        reference(expenses, "Statement of P&L / Total Expenses", "Total Expenses"),
-        row("Net Profit or Loss", statement.net_profit),
-    ))
+    income = reference(revenue, "Statement of P&L / Total Income", "Total Income")
+    expenditure = reference(expenses, "Statement of P&L / Total Expenses", "Total Expenses")
+    result = row("Net Profit or Loss", statement.net_profit)
+    result.links = ((income, 1), (expenditure, -1))
+    for displayed in profit_rows:
+        displayed.links = ((result, 1),)
+    pnl = Table("Statement of P&L", HEADERS, (income, expenditure, result))
     check("Statement of P&L / Net Profit or Loss",
           statement.net_profit, (revenue, expenses), subtract_last=True)
     tables = [pnl]
     if appropriation := statement.appropriation:
-        tables.append(Table(appropriation.name, HEADERS, (
-            *drilldown(appropriation, appropriation.name, "", ""),
-            row("Total Appropriated", appropriation.amounts),
-        )))
+        details, links = detail_rows(appropriation, appropriation.name)
+        total = row("Total Appropriated", appropriation.amounts)
+        total.links = tuple(links)
+        tables.append(Table(appropriation.name, HEADERS, (*details, total)))
+    if statement.appropriation:
+        ratios = dict(statement.partner_ratios)
+        fixed_rows = [displayed for displayed in detail_sources.values()
+                      if displayed[0].strip() in ("Interest on capital", "Remuneration")]
+        for partner_name, displayed in allocation_rows:
+            ratio = ratios[partner_name] / Decimal(100)
+            displayed.links = ((result, ratio), *((fixed, -ratio) for fixed in fixed_rows))
+    if statement.entity_type == "llp":
+        note_number += 1
+        movement = [DisplayRow((f"Note {note_number} - Partner Movement", "", "", ""))]
+        for head in equity.children:
+            for partner in head.children:
+                opening = PeriodAmounts(partner.amounts.py or Decimal(0))
+                closing = PeriodAmounts(partner.amounts.cy)
+                start = row(f"{partner.name} / {head.name} - Opening balance", opening)
+                change = row("Changes during the year", PeriodAmounts(closing.cy - opening.cy))
+                finish = row("Closing balance", closing)
+                finish.links = ((node_rows[id(partner)], 1),)
+                change.links = ((finish, 1), (start, -1))
+                movement.extend((start, change, finish))
+        notes.extend(movement)
     tables.append(Table("Notes to Accounts", HEADERS, tuple(notes)))
     if quarantine:
         tables.append(Table("Pending CA Review", HEADERS, (

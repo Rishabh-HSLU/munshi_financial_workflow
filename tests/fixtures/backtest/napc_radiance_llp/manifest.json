@@ -1,7 +1,9 @@
 {
-  "entity_name": "NAPC Radiance",
-  "party_names": ["Axis Bank"],
-  "entity_type": "partnership",
+  "entity_name": "NAPC Radiance Contracting LLP",
+  "party_names": [
+    "Axis Bank"
+  ],
+  "entity_type": "llp",
   "source_url": "https://www.radiancerealty.in/images/statutory-compliance/LLP_2021-22.pdf",
   "source_sha256": "776b88d6aadc7485d7047593b1f781eedb9839b5c2214af5682033f7f09ceb42",
   "expected_outcome": "export",
@@ -47,10 +49,10 @@
       ],
       "mock_heads": {
         "Axis Bank A/c 917020060044023": "Cash and cash equivalents",
-        "NAPC Limited": "Partners' capital accounts",
-        "Profit & Loss A/c": "Partners' current accounts",
+        "NAPC Limited": "Contribution",
+        "Profit & Loss A/c": "Current Account",
         "Radiance Realty Developers India Limited": "Other liabilities",
-        "Radiance Realty Developers India Limited - Capital": "Partners' capital accounts"
+        "Radiance Realty Developers India Limited - Capital": "Contribution"
       },
       "overrides": {
         "Rates & Taxes": "Expenses"

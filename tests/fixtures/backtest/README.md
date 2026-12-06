@@ -27,7 +27,7 @@ Each active `manifest.json` records the publisher URL, original hash, one-based 
 | --- | --- | --- |
 | Solar91 Project Four | 15 | Company compilation and exports |
 | Picard Angst India | 13 | Company compilation and exports |
-| NAPC Radiance | 7 | Partnership compilation and exports |
+| NAPC Radiance | 7 | LLP compilation and exports |
 | Sree Venkateswara Transports | 6 | Partnership compilation and exports |
 | Salafi ITE | 1 | Hard rejection for Difference in opening balances |
 | Isai Ragam | 1–2 | Balanced closing leaf ledgers from searchable text |

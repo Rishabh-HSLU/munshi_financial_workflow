@@ -65,7 +65,7 @@ class ExportTests(unittest.TestCase):
                     total_col = 4 if layout == "horizontal" else 0
                     total_row = next(row for row in rows if row[total_col] == "Total Assets")
                     self.assertEqual(total_row[0] == "Total Equity and Liabilities", layout == "horizontal")
-                    self.assertEqual(total_row[total_col + 2], display_total)
+                    self.assertTrue(total_row[total_col + 2].startswith("="))
                     self.assertEqual(total_row[total_col + 3] is None, name == "proprietorship")
                     self.assertIn("Statement of P&L", book.sheetnames)
                     self.assertEqual("P&L Appropriation" in book.sheetnames, name == "partnership")

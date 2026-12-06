@@ -8,6 +8,7 @@ from typing import Literal, Protocol
 
 from src.schema import MAPPING_REVIEW_THRESHOLD, approved_heads
 
+from .entity import EntityDetection, detect_entity
 from .adjustments import AdjustedTrialBalance
 from .suspense_validator import SuspensePlug, ValidationReport, validate_trial_balance
 from .trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader, _money
@@ -21,6 +22,7 @@ EQUITY_HEADS = {
         "Share capital", "Reserves and surplus", "Money received against share warrants",
         "Share application money pending allotment",
     ),
+    "llp": ("Contribution", "Current Account"),
     "partnership": ("Partners' capital accounts", "Partners' current accounts"),
     "proprietorship": ("Proprietor's capital",),
 }
@@ -112,6 +114,8 @@ class CompiledBalanceSheet:
     total_assets: PeriodAmounts
     total_equity_and_liabilities: PeriodAmounts
     balance_difference: PeriodAmounts
+    entity_detection: EntityDetection | None = None
+    partner_ratios: tuple[tuple[str, Decimal], ...] = ()
 
 
 def _binary(left: PeriodAmounts, right: PeriodAmounts, *, subtract: bool = False) -> PeriodAmounts:
@@ -135,7 +139,7 @@ def _node(
 def _validate_partners(
     entity_type: str, partners: Mapping[str, PartnerTerms] | None, zero: PeriodAmounts,
 ) -> None:
-    if entity_type != "partnership":
+    if entity_type not in ("partnership", "llp"):
         if partners is not None:
             raise ValueError("Partner terms require a partnership")
         return
@@ -183,7 +187,7 @@ def _allocate_profit(
 
 def compile_balance_sheet(
     trial_balance: TrialBalance | AdjustedTrialBalance | ValidationReport, *,
-    entity_type: str,
+    entity_type: str | None = None,
     mappings: Mapping[str, LedgerMapping],
     suggestions: Iterable[MappingSuggestion] = (),
     partners: Mapping[str, PartnerTerms] | None = None,
@@ -197,7 +201,6 @@ def compile_balance_sheet(
     """
     if mode not in ("final", "draft"):
         raise ValueError(f"Unsupported compilation mode {mode!r}")
-    heads = approved_heads(entity_type)
     if isinstance(trial_balance, AdjustedTrialBalance):
         header, source = trial_balance.trial_balance.header, trial_balance.validation
     elif isinstance(trial_balance, TrialBalance):
@@ -208,6 +211,9 @@ def compile_balance_sheet(
         raise ValueError("An F4 validation report requires its Trial Balance header")
 
     lines = source.lines if isinstance(source, TrialBalance) else source.normalized_lines
+    detection = detect_entity(header, lines, entity_type)
+    entity_type = detection.entity_type
+    heads = approved_heads(entity_type)
     values = [HUNDRED]
     for line in lines:
         values.extend((line.current_year_debit, line.current_year_credit,
@@ -227,13 +233,14 @@ def compile_balance_sheet(
         context.prec = magnitude - 2 * scale + 2 * len(str(len(values))) + 8
         context.traps[Inexact] = True
         report = validate_trial_balance(source, draft_mode=mode == "draft") if isinstance(source, TrialBalance) else source
-        return _compile(header, report, entity_type, heads, mappings, suggestions, partners, mode)
+        return _compile(header, report, entity_type, heads, mappings, suggestions, partners, mode, detection)
 
 
 def _compile(
     header: TrialBalanceHeader, report: ValidationReport, entity_type: str, heads: tuple[str, ...],
     mappings: Mapping[str, LedgerMapping], suggestions: Iterable[MappingSuggestion],
     partners: Mapping[str, PartnerTerms] | None, mode: Literal["final", "draft"],
+    detection: EntityDetection,
 ) -> CompiledBalanceSheet:
     zero = PeriodAmounts(ZERO, None if report.previous_year is None else ZERO)
     _validate_partners(entity_type, partners, zero)
@@ -310,13 +317,16 @@ def _compile(
                         profit.cy == 0 and profit.py in (None, ZERO))
     appropriation = None
     if partners is not None:
-        appropriation = _allocate_profit(profit, partners, zero, buckets["Partners' current accounts"])
+        if entity_type == "llp" and any(t.remuneration != PeriodAmounts(ZERO) or t.interest_on_capital != PeriodAmounts(ZERO) for t in partners.values()):
+            raise ValueError("LLP remuneration and interest must be booked in P&L ledgers, not appropriated")
+        target = "Current Account" if entity_type == "llp" else "Partners' current accounts"
+        appropriation = _allocate_profit(profit, partners, zero, buckets[target])
     else:
         target = "Reserves and surplus" if entity_type == "company_schedule_iii" else "Proprietor's capital"
         buckets[target].setdefault("Current statement result", []).append(LedgerDetail("Net profit or loss", profit))
 
     sections = tuple(_node(label, (build_head(head) for head in section_heads), zero)
-                     for label, section_heads in (("Assets", assets), ("Equity", equity), ("Liabilities", liabilities)))
+                     for label, section_heads in (("Assets", assets), ("Partners' Funds" if entity_type == "llp" else "Equity", equity), ("Liabilities", liabilities)))
     total_assets = sections[0].amounts
     total_equity_and_liabilities = _binary(sections[1].amounts, sections[2].amounts)
     difference = _binary(total_assets, total_equity_and_liabilities, subtract=True)
@@ -331,5 +341,6 @@ def _compile(
     return CompiledBalanceSheet(
         header.entity_name, entity_type, (header.financial_year_start, header.financial_year_end),
         RULESET_VERSION, mode == "final" and not reasons, sections, pnl, profit, appropriation,
-        quarantine, tuple(warnings), tuple(reasons), total_assets, total_equity_and_liabilities, difference,
+        quarantine, tuple(warnings), tuple(reasons), total_assets, total_equity_and_liabilities, difference, detection,
+        tuple((name, terms.ratio_percent) for name, terms in (partners or {}).items()),
     )

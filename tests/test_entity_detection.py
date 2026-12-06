@@ -1,0 +1,54 @@
+"""Legal-form evidence and LLP accounting through the public compile contract."""
+
+from copy import deepcopy
+from decimal import Decimal
+import unittest
+from types import SimpleNamespace
+
+from src.engine.entity import detect_entity
+
+from checks.statutory_cases import CAPITAL, CURRENT, make_case
+from src.api.main import CompileRequest, _compile
+
+
+class EntityDetectionTests(unittest.TestCase):
+    def test_opaque_and_renamed_entities_use_ledgers_before_mappings(self):
+        for entity in ("company_schedule_iii", "llp", "partnership", "proprietorship"):
+            body = make_case(entity, 113).body
+            for name in ("Opaque 0042", "Opaque 0187"):
+                body["trial_balance"]["header"]["entity_name"] = name
+                request = CompileRequest.model_validate(dict(body, mappings={}, mode="draft"))
+                result = _compile(request)
+                self.assertEqual(result.entity_type, entity)
+                self.assertTrue(result.entity_detection.reason)
+                self.assertIsInstance(result.entity_detection.confidence, Decimal)
+
+    def test_llp_funds_and_partner_movements_reconcile(self):
+        request = CompileRequest.model_validate(make_case("llp", 217).body)
+        result = _compile(request)
+        funds = result.sections[1]
+        self.assertEqual(funds.name, "Partners' Funds")
+        self.assertEqual(funds.children[0].amounts.cy, CAPITAL)
+        self.assertEqual(funds.children[1].amounts.cy, CURRENT + result.net_profit.cy)
+        self.assertEqual(result.total_assets, result.total_equity_and_liabilities)
+        self.assertEqual(funds.amounts.py, CAPITAL + CURRENT - 600)
+
+    def test_explicit_override_precedes_conflicting_legal_suffix(self):
+        body = deepcopy(make_case("proprietorship", 114).body)
+        body["trial_balance"]["header"]["entity_name"] = "Opaque LLP"
+        body["entity_type"] = "proprietorship"
+        self.assertEqual(_compile(CompileRequest.model_validate(body)).entity_type, "proprietorship")
+
+    def test_multiple_unlabelled_owner_capitals_identify_a_firm(self):
+        for labels in (("Owner North Capital Account", "Owner South Capital Account"),
+                       ("Owner South Capital Account", "Owner North Capital Account")):
+            decision = detect_entity(SimpleNamespace(entity_name="Opaque"),
+                                     [SimpleNamespace(account_name=name) for name in labels])
+            self.assertEqual(decision.entity_type, "partnership")
+
+    def test_ambiguous_tb_requires_ca_override(self):
+        header = SimpleNamespace(entity_name="Opaque")
+        lines = [SimpleNamespace(account_name="Bank"), SimpleNamespace(account_name="Payable")]
+        with self.assertRaisesRegex(ValueError, "Ambiguous"):
+            detect_entity(header, lines)
+        self.assertEqual(detect_entity(header, lines, "proprietorship").entity_type, "proprietorship")

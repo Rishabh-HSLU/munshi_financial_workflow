@@ -25,6 +25,7 @@ src/
 ├── engine/
 │   ├── adjustments.py
 │   ├── balance_sheet.py
+│   ├── entity.py
 │   ├── suspense_validator.py
 │   └── trial_balance.py
 ├── export/

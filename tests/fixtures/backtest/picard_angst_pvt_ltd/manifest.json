@@ -1,6 +1,10 @@
 {
-  "entity_name": "Picard Angst India",
-  "party_names": ["INDE Corporate Services Pvt Ltd", "Sunil Kulshreshtha & Associates", "Deutsche Bank"],
+  "entity_name": "Picard Angst India Private Limited",
+  "party_names": [
+    "INDE Corporate Services Pvt Ltd",
+    "Sunil Kulshreshtha & Associates",
+    "Deutsche Bank"
+  ],
   "entity_type": "company_schedule_iii",
   "source_url": "https://weisshornrealty.in/wp-content/uploads/2024/04/Finnancials_2021.pdf",
   "source_sha256": "0e0455a10a50a6b49921bb9c7998b1a1bab707d56de5534066410ac340ead01b",

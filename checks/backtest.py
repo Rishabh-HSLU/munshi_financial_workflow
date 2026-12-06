@@ -18,6 +18,7 @@ from openpyxl import load_workbook
 from src.ai import AIGatewayError, decode_json_response, suggest_head_mappings
 from src.ai.gateway import use_call_policy
 from src.engine.adjustments import apply_adjustments
+from src.engine.entity import detect_entity
 from src.engine.balance_sheet import LedgerMapping, PartnerTerms, compile_balance_sheet
 from src.engine.suspense_validator import OpeningDifferenceError, validate_trial_balance
 from src.export.presentation import DRAFT_STAMP, Presentation, prepare_statement
@@ -265,7 +266,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseRe
                 try:
                     trial = read_pdf_trial_balance(
                         period["pdf"], source_doc_id=source_id, user_id="system",
-                        entity_name=directory.name, financial_year_start=period["fy_start"],
+                        entity_name=manifest.get("entity_name", directory.name), financial_year_start=period["fy_start"],
                         financial_year_end=period_end, scanned_tally_layout=period.get("scanned_tally_layout"),
                         on_text_extracted=lambda pages: trace.update(text_pages=pages),
                     )
@@ -289,6 +290,9 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseRe
                 if outcome == "validate":
                     continue
 
+                decision = detect_entity(trial.header, trial.lines)
+                trace["entity_detection"] = {"entity_type": decision.entity_type,
+                                             "confidence": str(decision.confidence), "reason": decision.reason}
                 layer, stage_calls = "adjust", calls.calls
                 adjusted = apply_adjustments(trial, ())
                 layer = "ai_mapping"
@@ -308,7 +312,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseRe
                     }
                 trace["overrides"] = period.get("overrides", {})
                 suggestions = suggest_head_mappings(
-                    context, entity_type=manifest["entity_type"], user_id="system", source_doc_id=source_id,
+                    context, entity_type=decision.entity_type, user_id="system", source_doc_id=source_id,
                 )
                 pending = [
                     suggestion.ledger_name for suggestion in suggestions
@@ -318,7 +322,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict]) -> CaseRe
                 layer = "compile"
                 # A drawings suggestion has no partner sub-head. Leave it unmapped for CA allocation.
                 statement = compile_balance_sheet(
-                    adjusted, entity_type=manifest["entity_type"], mappings=overrides,
+                    adjusted, mappings=overrides,
                     suggestions=[s for s in suggestions if s.head != "Partners' drawings"], partners=partners,
                     mode="draft" if pending else "final",
                 )
