@@ -53,6 +53,9 @@ function render() {
       const c = document.createElement("input"); c.type="checkbox"; c.checked=m[flag]; c.setAttribute("aria-label", name + " " + flag);
       c.onchange=() => action(async () => {m[flag]=c.checked; render(); await edited();}); add(c);
     }
+    const wrapper=document.createElement("span"); wrapper.innerHTML='<button type="button" data-testid="edit-ledger">Edit ledger</button>';
+    const button=wrapper.querySelector("button"); button.setAttribute("aria-controls",tr.id);
+    button.onclick=()=>openEditor(tr.id,button); tr.children[0].append(button);
     $("rows").append(tr);
   }
 }
@@ -68,7 +71,8 @@ function body() {
 function jumpTo(target) {
   const node=$(target);
   if(!node) return;
-  for(let parent=node.parentElement; parent; parent=parent.parentElement) if(parent.tagName === "DETAILS") parent.open=true;
+  node.hidden=false;
+  for(let parent=node.parentElement; parent; parent=parent.parentElement) {parent.hidden=false; if(parent.tagName === "DETAILS") parent.open=true;}
   node.setAttribute("tabindex","-1"); node.focus({preventScroll:true}); node.scrollIntoView({block:"center",behavior:"instant"});
 }
 function ledgerTarget(result,name) {
@@ -119,6 +123,9 @@ function attentionItems(result) {
   return items;
 }
 function attention(result) {
+  $("badge-fy").textContent=`FY ${$("fy-start").value} to ${$("fy-end").value}`;
+  $("badge-entity").textContent=$("entity-name").value+" · "+$("entity").value.replaceAll("_"," ");
+  $("badge-layout").textContent="Layout · "+($("layout").value || "Entity default");
   const items=attentionItems(result);
   $("attention").textContent = `${items.length} items need your attention`;
   $("attention-list").replaceChildren();
@@ -158,7 +165,7 @@ function statement(result) {
         const td=document.createElement("td"); td.textContent=text; if(i) td.className="amount"; else td.style.paddingLeft=`${6 + depth*16}px`;
         if(!i && leaf) {
           const a=document.createElement("a"); a.href=`#ledger-${index}`; a.textContent=text; a.title="Review ledger classification";
-          a.onclick=e => {e.preventDefault();jumpTo(`ledger-${index}`);}; td.textContent=""; td.append(a);
+          a.onclick=e => {e.preventDefault();openEditor(`ledger-${index}`,a);}; td.textContent=""; td.append(a);
         }
         tr.append(td);
       }
@@ -246,3 +253,55 @@ for(const format of ["pdf","xlsx"]) $(format).onclick=() => action(async () => {
   a.href=url; a.download="financial-statements."+format; a.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
   status("Export downloaded.");
 });
+
+function openEditor(id, opener) {
+  const editor=$(id); editor.hidden=false; jumpTo(id);
+  const field=editor.querySelector("input,select,textarea,button"); if(field) field.focus();
+  editor.onkeydown=e=>{if(e.key==="Escape") {e.preventDefault();editor.hidden=true;opener.focus();}};
+}
+for(const name of ["fy","entity","layout"]) $("badge-"+name).onclick=()=>openEditor("editor-"+name,$("badge-"+name));
+function journalEntry(purpose, text) {
+  if(!purpose.trim()) throw new Error("A written purpose is required.");
+  const lines=JSON.parse(text);
+  if(!Array.isArray(lines) || !lines.length) throw new Error("Enter non-zero balanced journal lines.");
+  const values=[];
+  for(const line of lines) {
+    if(typeof line.account_name!=="string" || !line.account_name.trim()) throw new Error("Each line requires a ledger name.");
+    for(const side of ["debit","credit"]) {
+      if(typeof line[side]!=="string" || !/^\d+(?:\.\d+)?$/.test(line[side])) throw new Error("Amounts must be non-negative decimal strings.");
+      values.push(line[side]);
+    }
+  }
+  const scale=Math.max(...values.map(v=>(v.split(".")[1] || "").length));
+  const exact=v=>{const [whole,fraction=""]=v.split(".");return BigInt(whole+fraction.padEnd(scale,"0"));};
+  let total=0n,nonzero=false;
+  for(const line of lines) {
+    const dr=exact(line.debit),cr=exact(line.credit);
+    if(dr && cr) throw new Error("Use only one side per journal line.");
+    total+=dr-cr; nonzero ||= !!(dr || cr);
+  }
+  if(!nonzero) throw new Error("Enter a non-zero journal.");
+  if(total!==0n) throw new Error("The journal must be balanced exactly.");
+  return {adjustment_id:"year-end-"+Date.now(),adjustment_type:"accrual_provision",source:"human",purpose:purpose.trim(),lines};
+}
+$("add-adjustment").onclick=()=>{
+  if(!tb) {status("Upload a Trial Balance first.");return;}
+  $("journal-purpose").value="";$("journal-lines").value="[]";$("journal-error").textContent="";
+  openEditor("journal-editor",$("add-adjustment"));
+};
+$("cancel-journal").onclick=()=>{$("journal-editor").hidden=true;$("add-adjustment").focus();};
+let savingJournal=false;
+$("save-journal").onclick=async ()=>{
+  if(savingJournal) return;
+  try {
+    const entry=journalEntry($("journal-purpose").value,$("journal-lines").value);
+    const adjustments=[...JSON.parse($("adjustments").value),entry];
+    savingJournal=true;$("save-journal").disabled=true;
+    const version=revision, candidate={...body(),mode:"draft",adjustments};
+    await response(await fetch("/compile",json(candidate)));
+    if(version!==revision) throw new Error("The statement changed. Review and save again.");
+    $("adjustments").value=JSON.stringify(adjustments); render(); await edited();
+    $("journal-editor").hidden=true;$("add-adjustment").focus();status("Year-end adjustment saved.");
+  } catch(e) {$("journal-error").textContent=e.message;}
+  finally {savingJournal=false;$("save-journal").disabled=false;}
+};

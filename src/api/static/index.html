@@ -11,10 +11,12 @@
 </form>
 <p id="source">Source audit details stay with every ledger.</p>
 <div class="badges">
-<label>Entity name <input id="entity-name"></label>
-<label>FY from <input id="fy-start" type="date"></label><label>to <input id="fy-end" type="date"></label>
-<label>Entity <select id="entity"></select></label>
-<label>Layout <select id="layout"><option value="">Entity default</option><option>vertical</option><option>horizontal</option></select></label>
+<button id="badge-fy" data-testid="edit-fy" aria-controls="editor-fy">Edit FY</button>
+<div id="editor-fy" hidden><label>FY from <input id="fy-start" type="date"></label><label>to <input id="fy-end" type="date"></label></div>
+<button id="badge-entity" data-testid="edit-entity" aria-controls="editor-entity">Edit entity</button>
+<div id="editor-entity" hidden><label>Entity name <input id="entity-name"></label><label>Entity <select id="entity"></select></label></div>
+<button id="badge-layout" data-testid="edit-layout" aria-controls="editor-layout">Edit layout</button>
+<div id="editor-layout" hidden><label>Layout <select id="layout"><option value="">Entity default</option><option>vertical</option><option>horizontal</option></select></label></div>
 </div>
 <p id="detection">Provisional Proprietorship · current Indian FY (Asia/Kolkata). Editable after upload.</p>
 <button id="confirm" disabled>Confirm FY / entity / layout</button>
@@ -25,9 +27,15 @@
 <div class="scroll"><table><thead><tr><th>Ledger · Dr / Cr</th><th>Head</th><th>Sub-head</th><th>Reason</th><th>CA approved</th><th>Contra</th></tr></thead><tbody id="rows"></tbody></table></div>
 <label>User ID for optional AI suggestions <input id="user"></label><button id="suggest" disabled>Suggest mappings</button>
 </details>
-<details><summary>+ Year-End Adjustment</summary>
-<p>Balanced journal JSON; amounts must be decimal strings. Each entry requires adjustment_id, adjustment_type (depreciation, accrual_provision, deferred_tax), source (human), written purpose and lines [{account_name, debit, credit}].</p>
-<label>Adjustments JSON <textarea id="adjustments" rows="6">[]</textarea></label>
+<button id="add-adjustment" data-testid="add-year-end-adjustment" aria-controls="journal-editor">+ Year-End Adjustment</button>
+<section id="journal-editor" data-testid="adjustment-editor" hidden aria-label="Year-end adjustment">
+<label>Written purpose <textarea id="journal-purpose" data-testid="adjustment-purpose" rows="2"></textarea></label>
+<label>Journal lines (account_name, debit, credit as decimal strings) <textarea id="journal-lines" data-testid="adjustment-lines" rows="5">[]</textarea></label>
+<p id="journal-error" role="alert"></p>
+<button id="save-journal" data-testid="save-adjustment">Save adjustment</button><button id="cancel-journal" data-testid="cancel-adjustment">Cancel</button>
+</section>
+<details><summary>Advanced journal and partner terms</summary>
+<label>Saved adjustments JSON <textarea id="adjustments" rows="6">[]</textarea></label>
 <label>Partner terms JSON <textarea id="partners" rows="3">null</textarea></label>
 <p>Key by partner name with ratio_percent and optional interest_on_capital / remuneration objects containing cy and py.</p>
 </details>
