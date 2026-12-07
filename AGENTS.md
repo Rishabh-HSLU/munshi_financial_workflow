@@ -12,6 +12,7 @@ uv.lock
 checks/
 ├── backtest.py
 ├── check_convergence.py
+├── check_ui_legibility.py
 ├── lint_sensor_immutability.py
 ├── lint_gui_contract.py
 ├── lint_agent_docs.py
@@ -98,3 +99,5 @@ tests/
 - Keep progress.txt under 45 lines: Current State and only four recent milestones.
 - Fast craft loop: `uv run python checks/check_convergence.py 14a --entity company` (or `14b --entity partnership`); optional `--layout vertical|horizontal|default` narrows exports. This runs only the selected statutory gate and retains all PDF pages as PNGs.
 - Full pre-commit gate: run default `./init.sh`; fast previews never replace it.
+
+- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the pending shell gate; F15a passing enables it automatically. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome.

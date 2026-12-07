@@ -1,0 +1,354 @@
+#!/usr/bin/env python3
+"""Exercise the real local UI using Chrome/CDP; no provider calls or browser packages.
+
+Run explicitly before human review. Evidence is replaced in reports/ui_legibility/.
+The regular init gate runs the fast mocked tests, not Chrome.
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from checks.lint_gui_contract import F15A_HOOKS
+
+OUT = ROOT / 'reports/ui_legibility'
+DEFAULT_TB = ROOT / 'tests/fixtures/indian_trial_balance.xlsx'
+
+
+def strict_enabled(catalog):
+    return any(str(f['id']) in {'15a', 'F15a'} and f['passes'] is True for f in catalog)
+
+
+def assess(trace, dom, strict):
+    """Pure acceptance rules shared by live execution and offline regression tests."""
+    checks = []
+
+    def check(name, ok, fix):
+        checks.append({'name': name, 'status': 'pass' if ok else 'fail', 'fix': fix})
+
+    check('console', not trace['console_errors'], 'Fix console.error calls; inspect console_errors in trace.json.')
+    check('exceptions', not trace['page_errors'], 'Fix uncaught page exceptions; inspect page_errors in trace.json.')
+    check('http', not trace['http_errors'], 'Fix failed routes/assets; inspect HTTP status and URL in http_errors.')
+    check('raw-json', not re.search(r'\{\s*"detail"\s*:', dom.get('text', '') + trace.get('initial_dom', {}).get('text', '')),
+          'Render a readable user-facing error instead of a raw {"detail":...} response.')
+    if strict:
+        hooks = dom.get('hooks', {})
+        for hook, fix in F15A_HOOKS.items():
+            item = hooks.get(hook, {})
+            check(hook, item.get('count') == 1 and item.get('visible') and item.get('typed'),
+                  f'{fix}; render it once, visibly, with the expected element type.')
+        preview = hooks.get('pdf-preview', {})
+        check('loaded-pdf', preview.get('loaded_pdf', False),
+              'Load a successful application/pdf response or PDF Blob in the visible preview iframe.')
+        left, right = hooks.get('statement-pane', {}), preview
+        check('split-panes', left.get('right', float('inf')) <= right.get('left', -1),
+              'Place the statement pane on the left and the PDF iframe on the right at desktop width.')
+        check('refresh-label', hooks.get('refresh-pdf', {}).get('label') == 'Refresh PDF',
+              'Label the PDF refresh button Refresh PDF.')
+        check('auto-refresh-label', 'auto-refresh' in hooks.get('auto-refresh-pdf', {}).get('label', '').lower(),
+              'Give the toggle a visible or accessible Auto-refresh label.')
+    trace['dom_checks'] = checks
+    trace['status'] = 'pass' if all(c['status'] == 'pass' for c in checks) else 'fail'
+    return trace['status'] == 'pass'
+
+
+class CDP:
+    """Small RFC6455 localhost client: masked writes, fragmentation, ping and CDP events."""
+    def __init__(self, url, trace):
+        from urllib.parse import urlsplit
+        parsed = urlsplit(url)
+        if parsed.hostname not in {'127.0.0.1', 'localhost'} or parsed.scheme != 'ws':
+            raise ValueError('CDP must use a localhost ws:// endpoint')
+        self.sock = socket.create_connection((parsed.hostname, parsed.port), timeout=1)
+        self.trace, self.sequence, self.buffer = trace, 0, b''
+        key = base64.b64encode(os.urandom(16)).decode()
+        request = (f'GET {parsed.path} HTTP/1.1\r\nHost: {parsed.netloc}\r\n'
+                   f'Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\n'
+                   'Sec-WebSocket-Version: 13\r\n\r\n')
+        self.sock.sendall(request.encode())
+        while b'\r\n\r\n' not in self.buffer:
+            self.buffer += self.sock.recv(4096)
+        header, self.buffer = self.buffer.split(b'\r\n\r\n', 1)
+        accept = base64.b64encode(hashlib.sha1((key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').encode()).digest())
+        if b' 101 ' not in header or accept not in header:
+            raise RuntimeError('Chrome rejected WebSocket upgrade')
+
+    def read(self, size):
+        while len(self.buffer) < size:
+            data = self.sock.recv(65536)
+            if not data:
+                raise RuntimeError('Chrome closed CDP connection')
+            self.buffer += data
+        result, self.buffer = self.buffer[:size], self.buffer[size:]
+        return result
+
+    def send(self, payload, opcode=1):
+        mask = os.urandom(4)
+        size = len(payload)
+        header = bytes([128 | opcode, 128 | (size if size < 126 else 126 if size < 65536 else 127)])
+        if size >= 126:
+            header += struct.pack('!H' if size < 65536 else '!Q', size)
+        self.sock.sendall(header + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def receive(self):
+        chunks = []
+        while True:
+            first, second = self.read(2)
+            length = second & 127
+            if length in {126, 127}:
+                length = struct.unpack('!H' if length == 126 else '!Q', self.read(2 if length == 126 else 8))[0]
+            mask = self.read(4) if second & 128 else None
+            payload = self.read(length)
+            if mask:
+                payload = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+            opcode = first & 15
+            if opcode == 8:
+                raise RuntimeError('Chrome closed WebSocket')
+            if opcode == 9:
+                self.send(payload, 10)
+                continue
+            if opcode == 10:
+                continue
+            chunks.append(payload)
+            if first & 128:
+                return json.loads(b''.join(chunks))
+
+    def event(self, message):
+        method, params = message.get('method'), message.get('params', {})
+        if method == 'Runtime.consoleAPICalled' and params.get('type') == 'error':
+            self.trace['console_errors'].append(params)
+        elif method == 'Runtime.exceptionThrown':
+            self.trace['page_errors'].append(params)
+        elif method == 'Network.responseReceived':
+            response = params['response']
+            self.trace['http_responses'].append(response)
+            if response['status'] >= 400:
+                self.trace['http_errors'].append(response)
+        elif method == 'Network.loadingFailed':
+            self.trace['http_errors'].append(params)
+
+    def call(self, method, params=None, timeout=30):
+        self.sequence += 1
+        sequence = self.sequence
+        self.send(json.dumps({'id': sequence, 'method': method, 'params': params or {}}).encode())
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                message = self.receive()
+            except socket.timeout:
+                continue
+            self.event(message)
+            if message.get('id') == sequence:
+                if 'error' in message:
+                    raise RuntimeError(f'{method}: {message["error"]}')
+                return message.get('result', {})
+        raise TimeoutError(f'CDP timeout: {method}')
+
+    def js(self, expression):
+        result = self.call('Runtime.evaluate', {'expression': expression, 'returnByValue': True, 'awaitPromise': True})
+        if result.get('exceptionDetails'):
+            raise RuntimeError(f'Browser automation: {result["exceptionDetails"]}')
+        return result.get('result', {}).get('value')
+
+    def wait(self, expression, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.js(expression):
+                return
+            time.sleep(.1)
+        raise TimeoutError(f'UI did not become ready: {expression}. Inspect trace and screenshots; fix upload/compile handling.')
+
+    def screenshot(self, name):
+        result = self.call('Page.captureScreenshot', {'format': 'png', 'captureBeyondViewport': True})
+        (OUT / name).write_bytes(base64.b64decode(result['data']))
+        self.trace['screenshots'].append(str((OUT / name).relative_to(ROOT)))
+
+
+DOM = r"""(() => {
+ const visible = e => { const r=e.getBoundingClientRect(), s=getComputedStyle(e);
+   return r.width>0 && r.height>0 && s.display!=='none' && s.visibility==='visible' && Number(s.opacity)>0 && e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); };
+ const hooks={};
+ for(const hook of HOOKS) {
+   const matches=document.querySelectorAll(`[data-testid="${hook}"]`), e=matches[0];
+   if(!e) continue;
+   const r=e.getBoundingClientRect(), tag=e.tagName.toLowerCase();
+   const typed=hook==='pdf-preview'?tag==='iframe':hook==='refresh-pdf'?tag==='button':
+     hook==='auto-refresh-pdf'?((tag==='input'&&e.type==='checkbox')||e.getAttribute('role')==='switch'):
+     ['div','section','main','article','aside','form','label','input'].includes(tag);
+   const label=e.getAttribute('aria-label')||[...(e.labels||[])].map(x=>x.innerText).join(' ')||e.innerText||'';
+   hooks[hook]={frame_loaded:window.__legibilityFrames?.get(e)===e.src,count:matches.length,visible:visible(e),typed,left:r.left,right:r.right,label:label.trim(),src:e.src||'', loaded_pdf:false};
+ }
+ return {text:document.body.innerText,hooks};
+})()""".replace('HOOKS', json.dumps(list(F15A_HOOKS)))
+
+
+def serve(fd, log_path):
+    """Wrap the real ASGI app without modifying source; log completed HTTP responses."""
+    import uvicorn
+    from src.api.main import app
+
+    async def logged(scope, receive, send):
+        async def record(message):
+            if scope['type'] == 'http' and message['type'] == 'http.response.start':
+                with open(log_path, 'a') as stream:
+                    stream.write(json.dumps({'method': scope['method'], 'path': scope['path'],
+                                             'status': message['status']}) + '\n')
+            await send(message)
+        await app(scope, receive, record)
+    uvicorn.run(logged, fd=fd, log_level='warning', access_log=False)
+
+
+def run(tb, strict, trace):
+    chrome_path = shutil.which('google-chrome')
+    if not chrome_path:
+        raise RuntimeError('Install google-chrome on PATH to run the live legibility sensor.')
+    if not tb.is_file() or tb.suffix.lower() != '.xlsx':
+        raise ValueError(f'Provide an existing .xlsx Trial Balance with --tb: {tb}')
+    with tempfile.TemporaryDirectory(prefix='munshi-chrome-') as profile, socket.socket() as listener:
+        listener.bind(('127.0.0.1', 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        env = dict(os.environ, AI_PROVIDER='mock', USD_TO_INR_RATE='85.00')
+        server = chrome = cdp = None
+        with (OUT / 'server.log').open('w') as server_log, (OUT / 'chrome.log').open('w') as chrome_log:
+            try:
+                code = 'from checks.check_ui_legibility import serve; import sys; serve(int(sys.argv[1]), sys.argv[2])'
+                server = subprocess.Popen([sys.executable, '-c', code, str(listener.fileno()), str(OUT / 'http.jsonl')],
+                                          cwd=ROOT, env=env, pass_fds=(listener.fileno(),), stdout=server_log, stderr=server_log)
+                listener.close()
+                base = f'http://127.0.0.1:{port}'
+                deadline = time.monotonic() + 30
+                while True:
+                    try:
+                        with urlopen(base + '/', timeout=1):
+                            break
+                    except OSError:
+                        if server.poll() is not None or time.monotonic() > deadline:
+                            raise RuntimeError('App startup failed. Inspect server.log.')
+                        time.sleep(.1)
+                chrome = subprocess.Popen([chrome_path, '--headless=new', '--remote-debugging-port=0',
+                                           '--remote-debugging-address=127.0.0.1', f'--user-data-dir={profile}',
+                                           '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+                                           '--window-size=1440,1000', 'about:blank'], stdout=chrome_log, stderr=chrome_log)
+                active = Path(profile) / 'DevToolsActivePort'
+                deadline = time.monotonic() + 20
+                while not active.exists():
+                    if chrome.poll() is not None or time.monotonic() > deadline:
+                        raise RuntimeError('Chrome startup failed. Inspect chrome.log and sandbox support.')
+                    time.sleep(.1)
+                debug_port = active.read_text().splitlines()[0]
+                with urlopen(f'http://127.0.0.1:{debug_port}/json/list', timeout=5) as response:
+                    target = next(t for t in json.load(response) if t['type'] == 'page')
+                cdp = CDP(target['webSocketDebuggerUrl'], trace)
+                for domain in ('Page', 'Runtime', 'Network', 'DOM'):
+                    cdp.call(domain + '.enable')
+                cdp.call('Page.addScriptToEvaluateOnNewDocument', {'source': '''
+                  window.__legibilityFrames = new WeakMap();
+                  addEventListener('load', event => {
+                    if(event.target.tagName === 'IFRAME') window.__legibilityFrames.set(event.target, event.target.src);
+                  }, true);
+                '''})
+                cdp.call('Page.navigate', {'url': base + '/'})
+                cdp.wait('document.readyState === "complete"')
+                cdp.screenshot('01_initial.png')
+                trace['initial_dom'] = cdp.js(DOM)
+                cdp.wait('!!document.querySelector("input[type=file]")')
+                document = cdp.call('DOM.getDocument')['root']['nodeId']
+                node = cdp.call('DOM.querySelector', {'nodeId': document, 'selector': 'input[type=file]'})['nodeId']
+                cdp.call('DOM.setFileInputFiles', {'nodeId': node, 'files': [str(tb)]})
+                # F15 uses an explicit submit/confirmation; F15a must start on file change.
+                cdp.js('''(() => { const f=document.querySelector('input[type=file]');
+                  if(!document.querySelector('[data-testid="drop-zone"]')) {
+                    const s=document.querySelector('[name=source_doc_id]'); if(s) s.value=f.files[0].name;
+                    f.form.requestSubmit();
+                  } })()''')
+                if not cdp.js('!!document.querySelector("[data-testid=drop-zone]")'):
+                    cdp.wait('!!document.querySelector("#confirm:not(:disabled)")')
+                    cdp.js('document.querySelector("#confirm").click(); document.querySelector("#compile").click()')
+                    cdp.wait('!!document.querySelector("#preview")?.innerText.trim()')
+                else:
+                    cdp.wait('''(() => { const e=document.querySelector('[data-testid=pdf-preview]');
+                      return e && !!e.getAttribute('src') && window.__legibilityFrames.get(e)===e.src; })()''')
+                # Let response, exception and iframe load events settle while pumping CDP.
+                cdp.js('new Promise(resolve => setTimeout(resolve, 750))')
+            finally:
+                if cdp:
+                    try:
+                        cdp.screenshot('02_after_upload.png')
+                        dom = cdp.js(DOM)
+                        preview = dom['hooks'].get('pdf-preview', {})
+                        src = preview.get('src', '')
+                        if preview.get('frame_loaded') and src.startswith('blob:'):
+                            preview['loaded_pdf'] = cdp.js('''(async () => {const e=document.querySelector('[data-testid=pdf-preview]');
+                              const r=await fetch(e.src); const b=await r.blob();
+                              return e.contentWindow!==null && r.ok && b.type.split(';')[0]==='application/pdf' &&
+                                (await b.slice(0,5).text())==='%PDF-';})()''')
+                        elif preview.get('frame_loaded') and src:
+                            preview['loaded_pdf'] = any(r['url'] == src and r['status'] < 400 and
+                                                        r.get('mimeType') == 'application/pdf' for r in trace['http_responses'])
+                        trace['dom'] = dom
+                        assess(trace, dom, strict)
+                    except Exception as exc:
+                        trace['evidence_failure'] = str(exc)
+                        trace['status'] = 'fail'
+                    finally:
+                        cdp.sock.close()
+                for process in (chrome, server):
+                    if process:
+                        process.terminate()
+                        try:
+                            process.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            process.kill()
+                            process.wait()
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tb', type=Path, default=DEFAULT_TB, help='Existing .xlsx fixture (default: tests/fixtures/indian_trial_balance.xlsx)')
+    parser.add_argument('--strict-f15a', action='store_true', help='Require visible F15a hooks and loaded PDF; automatic when F15a passes')
+    args = parser.parse_args(argv)
+    strict = args.strict_f15a or strict_enabled(json.loads((ROOT / 'feature_list.json').read_text()))
+    OUT.mkdir(parents=True, exist_ok=True)
+    for name in ('01_initial.png', '02_after_upload.png', 'http.jsonl'):
+        (OUT / name).unlink(missing_ok=True)
+    trace = {'layer': 'ui_legibility', 'status': 'fail', 'strict_f15a': strict,
+             'console_errors': [], 'page_errors': [], 'http_errors': [], 'http_responses': [],
+             'dom_checks': [], 'screenshots': []}
+    try:
+        run(args.tb.resolve(), strict, trace)
+    except Exception as exc:
+        trace['status'] = 'fail'
+        trace['failure'] = str(exc)
+    if (OUT / 'http.jsonl').exists():
+        trace['server_http'] = [json.loads(line) for line in (OUT / 'http.jsonl').read_text().splitlines()]
+        for response in trace['server_http']:
+            if response['status'] >= 400:
+                trace['http_errors'].append(response)
+                trace['status'] = 'fail'
+    (OUT / 'trace.json').write_text(json.dumps(trace, indent=2) + '\n')
+    print(f'UI legibility: {trace["status"]}; evidence: {OUT / "trace.json"}')
+    for check in trace['dom_checks']:
+        if check['status'] == 'fail':
+            print(f'{check["name"]}: {check["fix"]}')
+    for field in ('failure', 'evidence_failure'):
+        if field in trace:
+            print(trace[field])
+    return 0 if trace['status'] == 'pass' else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
