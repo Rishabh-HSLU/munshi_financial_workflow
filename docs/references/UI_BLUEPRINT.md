@@ -1,0 +1,55 @@
+# Phase A UI blueprint
+
+These seven decisions are locked. F15a is Subset 1: the shell and smart defaults.
+The remaining Phase A interactions guide later subsets; they do not activate F15a.
+
+1. **Drop to preview, zero upfront forms.** Use one drop zone for .xlsx/.xls/.pdf.
+   Derive `source_doc_id` from the filename. Infer FY and entity from the document;
+   otherwise use the current Indian FY (April–March, Asia/Kolkata) and Proprietorship
+   as editable provisional defaults. Label assumptions for CA attention. Never block
+   upload on source ID, FY, entity name or entity selection.
+2. **Overleaf split-screen.** Left: an interactive financial statement. Right:
+   a live, unwatermarked PDF preview with PDF and Excel download actions.
+   Keep both panes visible on desktop; retain access to both on narrow screens.
+3. **Quiet summary strip.** Say “N items need your attention” at the top, using
+   Indian CA wording (FY, Trial Balance, ledger, year-end adjustment, CA review).
+   Each attention item jumps to its statement line or relevant header badge.
+4. **Click to edit in place.** Editable header badges expose FY/entity/layout;
+   ledger rows expose reclassification; `+ Year-End Adjustment` opens a balanced
+   journal editor requiring a written purpose. Preserve source audit metadata.
+5. **Two refresh speeds.** Recompute Left numbers instantly after edits. Default
+   to one-click `Refresh PDF`; offer an `Auto-refresh PDF` toggle, initially off.
+   Show when the PDF is stale and replace it after a successful refresh.
+6. **Expanded grouped attention list.** Show expanded groups with sub-lists using
+   `What · Why · 1-Click Fix`. Use deterministic explanation templates plus F6
+   rationale where available. CA approval remains explicit for suggested changes.
+7. **Immediate preview, automatic Final eligibility.** Generate the live,
+   unwatermarked preview immediately after drop and ingestion, even during review.
+   Auto-unlock Final when all attention items are resolved and deterministic
+   reconciliation/finalization gates pass. Opening differences remain rejected.
+
+The unwatermarked preview is a review surface, not final approval. Preserve the
+existing opt-in draft download watermark (`Pending CA Review`) and export gates.
+Final exports still require Assets = Liabilities + Equity and resolved quarantine.
+
+## F15a objective and fast contract
+
+F15 stays passing. F15a stays deterministic and `passes: false` until implemented
+and verified. Its objective is one drop zone, editable smart FY/entity defaults,
+the two-pane shell, live PDF preview, refresh controls and PDF/Excel downloads.
+
+Once F15a passes, the fast sensor requires these exact `data-testid` attributes
+on real markup elements in `src/api/static/` (HTML or JavaScript templates):
+
+| Hook | Element contract |
+| --- | --- |
+| `drop-zone` | Single upload/drop container or file input |
+| `statement-pane` | Left interactive statement container |
+| `pdf-preview` | Right PDF preview `iframe` |
+| `refresh-pdf` | `button` for Refresh PDF |
+| `auto-refresh-pdf` | Checkbox input or element with `role="switch"` |
+
+No manual `source_doc_id` input may have the HTML boolean `required` attribute.
+The fast sensor checks structural hooks and this upload constraint; behavioral
+acceptance (defaults, live preview, downloads and export gates) requires UI/API
+verification before marking F15a passing. Existing F15 boundary checks stay active.

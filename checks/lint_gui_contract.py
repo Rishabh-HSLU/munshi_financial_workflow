@@ -1,6 +1,7 @@
 """Guard F15's offline static boundary and paths against the live ASGI app."""
 
 import ast
+from html.parser import HTMLParser
 import json
 from pathlib import Path
 import re
@@ -18,6 +19,54 @@ EXTERNAL = re.compile(r'https?://|(?<=["\'`(])//[\w.-]', re.I)
 WORKFLOW_TARGETS = {'/ingest', '/detect-entity', '/suggest-mappings', '/compile', '/export/'}
 STATIC_FILES = {'index.html', 'style.css', 'app.js'}
 PERSISTENCE_IMPORTS = {'sqlite3', 'sqlalchemy', 'shelve', 'pickle', 'redis'}
+F15A_HOOKS = {
+    'drop-zone': 'add a single upload/drop element with data-testid="drop-zone"',
+    'statement-pane': 'add the left interactive statement container with data-testid="statement-pane"',
+    'pdf-preview': 'add the right PDF preview iframe with data-testid="pdf-preview"',
+    'refresh-pdf': 'add a Refresh PDF button with data-testid="refresh-pdf"',
+    'auto-refresh-pdf': 'add a checkbox or role="switch" control with data-testid="auto-refresh-pdf"',
+}
+
+
+class ShellMarkup(HTMLParser):
+    """Inspect actual tags, including declarative tags in JS templates, not comments."""
+
+    def __init__(self):
+        super().__init__()
+        self.elements = []
+
+    def handle_starttag(self, tag, attrs):
+        self.elements.append((tag, dict(attrs)))
+
+
+def f15a_violations(static: Path) -> list[str]:
+    parser = ShellMarkup()
+    for path in sorted(static.rglob('*')):
+        if path.is_file() and not path.is_symlink() and path.suffix in {'.html', '.js'}:
+            try:
+                parser.feed(path.read_text(encoding='utf-8'))
+                parser.close()
+            except UnicodeDecodeError:
+                return ['F15a markup rule broken: static markup is not UTF-8. Fix: save HTML/JavaScript as UTF-8 and expose the shell hooks in markup.']
+    errors = []
+    for hook, fix in F15A_HOOKS.items():
+        matches = [(tag, attrs) for tag, attrs in parser.elements if attrs.get('data-testid') == hook]
+        valid = len(matches) == 1
+        if valid:
+            tag, attrs = matches[0]
+            valid = (tag == 'iframe' if hook == 'pdf-preview' else
+                     tag == 'button' if hook == 'refresh-pdf' else
+                     (tag == 'input' and attrs.get('type', '').lower() == 'checkbox'
+                      or attrs.get('role') == 'switch') if hook == 'auto-refresh-pdf' else
+                     tag in {'div', 'section', 'main', 'article', 'aside', 'form', 'label', 'input'})
+        if not valid:
+            errors.append(f'F15a shell hook rule broken: {hook} must occur once on the expected element. Fix: {fix}; keep that hook unique.')
+    for tag, attrs in parser.elements:
+        if (tag == 'input' and 'required' in attrs
+                and attrs.get('type', '').lower() != 'hidden'
+                and 'source_doc_id' in {attrs.get('name'), attrs.get('id')}):
+            errors.append('F15a upload rule broken: manual source_doc_id input is required. Fix: remove the required attribute and derive source_doc_id from the filename so dropping a file starts ingestion without a form.')
+    return errors
 
 
 def route_pattern(path: str) -> re.Pattern:
@@ -32,9 +81,10 @@ def violations(root: Path, routes) -> list[str]:
     if feature is None:
         return ['F15 catalog rule broken: F15 is missing. Fix: add the deterministic F15 target with passes=false.']
     static = root / 'src/api/static'
-    if not static.exists() and not feature['passes']:
+    shell_active = any(str(f['id']) in {'15a', 'F15a'} and f['passes'] is True for f in catalog)
+    if not static.exists() and not feature['passes'] and not shell_active:
         return []
-    errors = []
+    errors = f15a_violations(static) if shell_active else []
     for path in sorted((root / 'src/api').rglob('*.py')):
         try:
             tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))

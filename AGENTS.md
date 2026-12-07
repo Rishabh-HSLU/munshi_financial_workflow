@@ -18,7 +18,8 @@ checks/
 └── lint_output_hygiene.py
 docs/
 └── references/
-    └── STATUTORY_BLUEPRINT.md
+    ├── STATUTORY_BLUEPRINT.md
+    └── UI_BLUEPRINT.md
 reports/
 src/
 ├── ai/
@@ -53,6 +54,8 @@ tests/
 ```
 
 ## Workflow
+
+- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions and F15a shell contract.
 
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.

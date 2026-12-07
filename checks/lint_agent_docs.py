@@ -70,9 +70,9 @@ def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
 
 
 TOP_DIRECTORIES = {"checks", "docs", "reports", "src", "tests"}
-MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/STATUTORY_BLUEPRINT.md"),
+MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/UI_BLUEPRINT.md"), Path("docs/references/STATUTORY_BLUEPRINT.md"),
                   Path("tests/fixtures/backtest/README.md")}
-DOC_FILES = {Path("docs/references/STATUTORY_BLUEPRINT.md"),
+DOC_FILES = {Path("docs/references/STATUTORY_BLUEPRINT.md"), Path("docs/references/UI_BLUEPRINT.md"),
              Path("docs/references/balance_sheet_reference.png"),
              Path("docs/references/balance_sheet_ref.png"), Path("docs/references/note_2.png")}
 

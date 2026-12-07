@@ -6,14 +6,15 @@
 - F11 mock corpus: 6/8 at INR 0, with zero deterministic failures. MES is missing its Trial Balance continuation. Apeejay lacks verified mock transcriptions for both scanned periods. Both are fixture contract errors.
 - Autonomy Level 2 is active. Use `AGENTS.md` for the loop and its stop conditions. The mock run writes `reports/backtest_mock.json`. For authorized live work, start with `reports/backtest_latest.json` and its linked `reports/debug/` traces. Check the report's case scope before comparing runs.
 - F15 is passing in deterministic mode: offline local CA review GUI, stateless entity detection and F6 suggestions, explicit CA overrides, F5 adjustment input, draft preview and PDF/Excel downloads. Implementation commit: 497d328.
+- F15a is pending in deterministic mode: locked Phase A UI blueprint and gated shell contract are ready; no UI implementation changes.
 - Use `feature_list.json` for feature scope and `tests/fixtures/backtest/README.md` for corpus provenance, case outcomes, and report locations.
 
 # Recent Milestones
+
+- F15a harness lock (2026-12-07): added the 55-line UI blueprint, smart-default/split-screen objective (passes=false; F15 stays true), stable typed data-testid hooks and required-source-ID checks gated on F15a activation, with eight new regression tests. Full ./init.sh exited 0 outside the sandbox: 127 tests in 17.508s, all sensors and 14a/14b gates passed, mock 6/8 at INR 0 with two known fixture contract errors. AGENTS.md: 100 lines. No src/ changes or live calls; existing reference-image changes preserved and excluded from this commit.
 
 - F15 GUI activation (2026-12-07): implementation 497d328; offline assets total 159 lines. Six fast ASGI tests passed in 0.051s; full ./init.sh exited 0 with 119 tests, GUI boundary sensor and 14a/14b gates passing, mock 6/8 at INR 0 with two known fixture contract errors. Active-F15 rerun also exited 0: 119 tests in 21.619s, all sensors and statutory gates passed. Reference-image changes preserved; no live calls.
 
 - F15 harness contract (2026-12-07): added the Thin Local CA Review GUI objective, dormant-until-UI boundary sensor wired into ./init.sh, and six deterministic sensor regression tests. ./init.sh exited 0 outside the sandbox (sandbox ASGI requests stalled): all sensors and 14a/14b gates passed, 109 tests OK, mock baseline 6/8 at INR 0 with two known fixture contract errors. Existing reference-image edits left untouched.
 
 - Final 5-point PDF polish cleanup (2026-12-06): deduplicated Note total labels (`Total Expenses`/`Total Income`), placed the accompanying Notes line above signatures on both Balance Sheet and P&L/I&E, tightened landscape row padding and signature break thresholds to avoid orphan P&L signature pages, moved the horizontal P&L signed working out of Note 10 into hidden Excel `Inputs`, kept single-page Notes together, and widened `Period` in Rounding Warnings. Verified Sree Venkateswara, Solar91, and Picard Angst PDFs visually; `./init.sh` exited 0 (14a/14b passed, 100 tests OK, 6/8 mock at INR 0). Offline only.
-
-- F14b horizontal T-shape statements enabled (2026-12-06): fixed Balance Sheet inner profit roll-up wording, isolated P&L transfer rows onto closing lines, and checked both horizontal side labels in PDF rendering. F14b convergence passed with 0 failures across partnership, proprietorship, and all entities (332 PNGs; Partnership horizontal PNGs verified). Full ./init.sh exited 0: 14a/14b gates passed, 99 tests OK, 6/8 mock at INR 0. Offline only.
