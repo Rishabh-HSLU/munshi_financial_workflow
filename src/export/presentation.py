@@ -330,10 +330,11 @@ def _prepare_statement(
                                      for child, sign in equity_rows[0].links)
     if flow := statement.cash_flow:
         cash_rows = {}
-        for key, label in (("profit_before_tax", "Profit before tax"), ("non_cash_adjustments", "Non-cash adjustments"),
+        for key, label in (("profit_before_tax", "Profit before tax"), ("non_cash_adjustments", "Non-cash and non-operating adjustments"),
                            ("working_capital_changes", "Working capital changes and tax refunds"), ("tax_paid", "Income tax paid"),
                            ("operating", "Operating cash flow"), ("investing", "Investing cash flow"),
-                           ("financing", "Financing cash flow"), ("net_change", "Net change in cash"),
+                           ("financing", "Financing cash flow"), ("interest_paid", "Of financing: interest paid"),
+                           ("investment_income_received", "Of investing: interest/dividends received"), ("net_change", "Net change in cash"),
                            ("opening_cash", "Opening cash and cash equivalents"), ("closing_cash", "Closing cash and cash equivalents")):
             cash_rows[key] = row(label, PeriodAmounts(getattr(flow, key)))
         cash_rows["operating"].links = tuple((cash_rows[key], sign) for key, sign in

@@ -176,9 +176,10 @@ function statement(result) {
   if(result.cash_flow) {
     const flow=result.cash_flow, section=document.createElement("section"), title=document.createElement("h3"), table=document.createElement("table");
     title.textContent="Cash Flow Statement";section.append(title,table);
-    for(const [key,label] of [["profit_before_tax","Profit before tax"],["non_cash_adjustments","Non-cash adjustments"],
+    for(const [key,label] of [["profit_before_tax","Profit before tax"],["non_cash_adjustments","Non-cash and non-operating adjustments"],
       ["working_capital_changes","Working capital changes and tax refunds"],["tax_paid","Income tax paid"],["operating","Operating cash flow"],
-      ["investing","Investing cash flow"],["financing","Financing cash flow"],["net_change","Net change in cash"],
+      ["investing","Investing cash flow"],["financing","Financing cash flow"],["interest_paid","Of financing: interest paid"],
+      ["investment_income_received","Of investing: interest/dividends received"],["net_change","Net change in cash"],
       ["opening_cash","Opening cash and cash equivalents"],["closing_cash","Closing cash and cash equivalents"]]) {
       const tr=table.insertRow(),labelCell=document.createElement("td"),value=document.createElement("td");
       labelCell.textContent=label;value.textContent=money(flow[key]);value.className="amount";tr.append(labelCell,value);
