@@ -331,12 +331,6 @@ def _prepare_statement(
     tables.append(Table("Notes to Accounts", HEADERS, tuple(notes)))
     if nonprofit:
         tables.append(Table("Working Notes", HEADERS, tuple(working)))
-    if quarantine:
-        tables.append(Table("Pending CA Review", HEADERS, (
-            row("Exact difference (displayed in selected units)", statement.balance_difference),
-            row("Quarantined balances (debit-positive)", quarantine.amounts),
-            *drilldown(quarantine, quarantine.name, "  ", ""),
-        )))
     if warnings:
         tables.append(Table("Rounding Warnings", WARNING_HEADERS, tuple(warning.row() for warning in warnings)))
 

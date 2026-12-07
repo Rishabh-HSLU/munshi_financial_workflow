@@ -144,6 +144,7 @@ def read_excel_trial_balance(
     financial_year_start: date | None = None,
     financial_year_end: date | None = None,
     timestamp: datetime | None = None,
+    inference_metadata: dict | None = None,
 ) -> TrialBalance:
     """Read an .xls or .xlsx trial balance with stable source/audit context."""
     path = Path(path)
@@ -230,7 +231,10 @@ def read_excel_trial_balance(
     if not kept:
         raise ValueError("no ledger account rows found")
     if entity_name is None:
-        entity_name = next((_text(row[0]) for row in rows[:header_position] if _text(row[0])), path.stem)
+        names = (_text(row[0]) for row in rows[:header_position])
+        entity_name = next((name for name in names if name
+                            and name.casefold() not in ("trial balance", "trial balance report")
+                            and not re.search(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}", name)), path.stem)
     start = _date(None, financial_year_start) if financial_year_start else None
     end = _date(None, financial_year_end) if financial_year_end else None
     # Banner date text is commonly present as a cell; explicit dates are preferred.
@@ -247,6 +251,12 @@ def read_excel_trial_balance(
             for match in re.findall(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}", value):
                 candidates.append(_date(match, None))
         end = candidates[-1] if candidates else None
+    if not financial_year_start and not financial_year_end and start is not None and start == end:
+        # A single as-at date supplies the closing date; infer the Indian FY start.
+        year = end.year if end.month >= 4 else end.year - 1
+        start, end = date(year, 4, 1), date(year + 1, 3, 31)
+        if inference_metadata is not None:
+            inference_metadata["fy_assumed"] = True
     if start is None or end is None:
         raise ValueError("financial_year_start and financial_year_end are required when not inferable")
     audit_time = timestamp or datetime.now(timezone.utc)

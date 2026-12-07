@@ -6,6 +6,7 @@ and optional partners, adjustments, and mode. POST /export/{format} accepts
 the same compile body and layout, unit, and allow_draft query parameters.
 """
 
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -75,6 +76,9 @@ class CompileRequest(BaseModel):
     suggestions: tuple[MappingSuggestion, ...] = ()
     adjustments: tuple[Adjustment, ...] = ()
     mode: Literal["final", "draft"] = "final"
+    # Existing stateless callers supply explicit mappings; the CA review UI opts into
+    # approval tracking for every imported and adjustment ledger.
+    require_ca_approval: bool = False
 
 
 CompileBody = Annotated[CompileRequest, BeforeValidator(_require_decimal_strings)]
@@ -83,8 +87,20 @@ CompileBody = Annotated[CompileRequest, BeforeValidator(_require_decimal_strings
 def _compile(body: CompileRequest) -> CompiledBalanceSheet:
     try:
         source = apply_adjustments(body.trial_balance, body.adjustments) if body.adjustments else body.trial_balance
-        return compile_balance_sheet(source, entity_type=body.entity_type, mappings=body.mappings,
-                                     suggestions=body.suggestions, partners=body.partners, mode=body.mode)
+        unapproved = sorted({line.account_name for line in (source.trial_balance if body.adjustments else source).lines
+                             if body.require_ca_approval and (not body.mappings.get(line.account_name)
+                             or not body.mappings[line.account_name].ca_approved)})
+        if body.mode == "final" and unapproved:
+            raise ValueError("CA approval required: " + ", ".join(unapproved))
+        statement = compile_balance_sheet(source, entity_type=body.entity_type, mappings=body.mappings,
+                                          suggestions=body.suggestions, partners=body.partners, mode=body.mode)
+        reasons = (*statement.final_ready_reasons,
+                   *(f"{name}: CA approval required" for name in unapproved),
+                   *(f"{w.ledger_name}: {w.code}" for w in statement.warnings if body.require_ca_approval))
+        if body.mode == "final" and reasons:
+            raise ValueError("Balance Sheet blocked: " + "; ".join(reasons))
+        return replace(statement, final_ready_reasons=tuple(dict.fromkeys(reasons)),
+                       is_final_ready=statement.is_final_ready and not reasons)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
@@ -111,7 +127,7 @@ def ingest(
     fy_assumed = False
     try:
         with TemporaryDirectory() as directory:
-            path = Path(directory) / f"trial_balance{extension}"
+            path = Path(directory) / (Path(file.filename or f"trial_balance{extension}").stem + extension)
             with path.open("wb") as output:
                 while chunk := file.file.read(65536):
                     output.write(chunk)
@@ -134,8 +150,9 @@ def ingest(
                 kwargs["financial_year_end"] = financial_year_end or (pair[1] if pair else date(year + 1, 3, 31))
                 result = read_pdf_trial_balance(path, user_id=user_id, **kwargs)
             else:
+                metadata = {}
                 try:
-                    result = read_excel_trial_balance(path, **kwargs)
+                    result = read_excel_trial_balance(path, inference_metadata=metadata, **kwargs)
                 except ValueError as exc:
                     if "required when not inferable" not in str(exc):
                         raise
@@ -143,6 +160,7 @@ def ingest(
                     kwargs["financial_year_start"] = financial_year_start or date(year, 4, 1)
                     kwargs["financial_year_end"] = financial_year_end or date(year + 1, 3, 31)
                     result = read_excel_trial_balance(path, **kwargs)
+                fy_assumed = fy_assumed or metadata.get("fy_assumed", False)
     except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return Response(trial_balance_json.dump_json(result), media_type="application/json",

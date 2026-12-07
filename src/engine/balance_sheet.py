@@ -245,7 +245,11 @@ def _compile(
     detection: EntityDetection,
 ) -> CompiledBalanceSheet:
     zero = PeriodAmounts(ZERO, None if report.previous_year is None else ZERO)
-    _validate_partners(entity_type, partners, zero)
+    missing_partners = entity_type in ("partnership", "llp") and not partners
+    if not (mode == "draft" and missing_partners):
+        _validate_partners(entity_type, partners, zero)
+    if missing_partners:
+        partners = None
     allowed_heads = approved_mapping_heads(entity_type)
     equity = EQUITY_HEADS[entity_type]
     assets = heads[heads.index(ASSET_START):]
@@ -262,6 +266,8 @@ def _compile(
     pending = []
     warnings = []
     reasons = list(report.final_ready_reasons)
+    if missing_partners:
+        reasons.append("Partner terms require CA review: supply ratios totaling exactly 100%")
     if not report.is_final_ready and not reasons:
         reasons.append("F4 suspense quarantine")
     for line in report.normalized_lines:
@@ -291,7 +297,7 @@ def _compile(
             raise ValueError(f"Invalid taxonomy mapping for {name!r}: {mapping}")
         head = DRAWINGS_TARGETS.get(mapping.head, mapping.head)
         is_contra = mapping.is_contra or mapping.head in DRAWINGS_TARGETS
-        if mapping.head == "Partners' drawings" and mapping.sub_head not in partners:
+        if mapping.head == "Partners' drawings" and mapping.sub_head not in (partners or {}):
             raise ValueError(f"Drawings ledger {name!r} requires a valid partner sub-head")
         debit_normal = head in assets or head == "Expenses"
         amounts = net if debit_normal else _binary(zero, net, subtract=True)
@@ -326,7 +332,8 @@ def _compile(
         target = "Current Account" if entity_type == "llp" else "Partners' current accounts"
         appropriation = _allocate_profit(profit, partners, zero, buckets[target])
     else:
-        target = {"company_schedule_iii": "Reserves and surplus", "npo": "Capital fund"}.get(entity_type, "Proprietor's capital")
+        target = {"company_schedule_iii": "Reserves and surplus", "npo": "Capital fund",
+                  "llp": "Current Account", "partnership": "Partners' current accounts"}.get(entity_type, "Proprietor's capital")
         buckets[target].setdefault("Current statement result", []).append(LedgerDetail("Net profit or loss", profit))
 
     sections = tuple(_node(label, (build_head(head) for head in section_heads), zero)
