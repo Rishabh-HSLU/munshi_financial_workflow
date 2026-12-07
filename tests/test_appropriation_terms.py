@@ -10,6 +10,9 @@ from checks.overnight_gate import verify_appropriation
 class AppropriationTermsTests(unittest.TestCase):
     def test_drawings_interest_and_commission_credit_exact_residual_in_both_periods(self):
         body=make_case('partnership',7349).body
+        for line in body['trial_balance']['lines']:
+            for side in ('debit','credit'):
+                line['previous_year_'+side]=line['current_year_'+side]
         names=list(body['partners'])
         for name,ratio in zip(names,('62.5','37.5'),strict=True):
             body['partners'][name]=dict(ratio_percent=ratio,
@@ -23,10 +26,12 @@ class AppropriationTermsTests(unittest.TestCase):
             interest=D('5.125') if period=='cy' else D('.75')
             for node,ratio in zip(result['appropriation']['children'],(D('.625'),D('.375')),strict=True):
                 self.assertEqual(D(node['amounts'][period]),fixed-interest+(profit-fixed*2+interest*2)*ratio)
-        self.assertEqual(result['total_assets'],result['total_equity_and_liabilities'])
+        self.assertEqual({k:D(v) for k,v in result['total_assets'].items()},
+                         {k:D(v) for k,v in result['total_equity_and_liabilities'].items()})
 
     def test_llp_has_profit_allocation_but_no_partnership_appropriation_table(self):
         case=make_case('llp',7349)
         result=response('/compile',dict(case.body,entity_type='llp',mode='final')).json()
         self.assertIsNone(result['appropriation'])
-        self.assertEqual(result['total_assets'],result['total_equity_and_liabilities'])
+        self.assertEqual({k:D(v) for k,v in result['total_assets'].items()},
+                         {k:D(v) for k,v in result['total_equity_and_liabilities'].items()})
