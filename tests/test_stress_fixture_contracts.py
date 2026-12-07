@@ -13,6 +13,7 @@ class StressFixtureContracts(unittest.TestCase):
         path=stress.ROOT/'tests/fixtures/indian_trial_balance.xlsx'
         with TemporaryDirectory(dir=stress.ROOT/'reports') as folder:
             result=stress.dataset_backtest(path,Path(folder),{}, {})
+            self.assertFalse(list(Path(folder).rglob('input.*')), 'Temporary input copies must not survive validation')
         self.assertEqual(result['status'],'pass')
         self.assertEqual(result['layer'],'validate')
         self.assertEqual(result['cost_inr'],'0')

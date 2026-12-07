@@ -82,7 +82,10 @@ def dataset_backtest(path, folder, period, contract, financial_year=None):
     if opening:
         manifest['expected_reason'] = 'opening'
     (case / 'manifest.json').write_text(json.dumps(manifest) + '\n')
-    row = run_case(case, mode='mock', budget=Budget(D(0)), debug_root=folder / 'backtest_debug')
+    try:
+        row = run_case(case, mode='mock', budget=Budget(D(0)), debug_root=folder / 'backtest_debug')
+    finally:
+        source.unlink(missing_ok=True)
     evidence = asdict(row)
     expected = contract.get('pattern')
     if expected and row.status == 'pass' and not opening:
