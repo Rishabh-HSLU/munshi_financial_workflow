@@ -21,11 +21,15 @@ class GUIContractSensorTests(unittest.TestCase):
     def catalog(self, passing):
         (self.root / 'feature_list.json').write_text(json.dumps([{'id': 15, 'passes': passing}]))
 
-    def ui(self, content=''):
+    def ui(self, content='', workflow=True):
         self.static.mkdir(parents=True, exist_ok=True)
-        (self.static / 'index.html').write_text(content)
+        targets = "fetch('/ingest'); fetch('/detect-entity'); fetch('/suggest-mappings'); fetch('/compile'); fetch(`/export/${format}`);\n" if workflow else ''
+        (self.static / 'index.html').write_text(targets + content)
 
     def test_pending_without_ui_is_dormant(self):
+        api = self.root / 'src/api'
+        api.mkdir(parents=True)
+        (api / 'main.py').write_text('import sqlite3')
         self.assertEqual(violations(self.root, []), [])
 
     def test_passing_requires_ui_and_all_methods(self):
@@ -36,9 +40,9 @@ class GUIContractSensorTests(unittest.TestCase):
 
     def test_ui_activates_route_checks_before_passing(self):
         self.ui()
-        self.assertEqual(len(violations(self.root, [])), len(REQUIRED))
+        self.assertEqual(sum('route rule broken:' in error for error in violations(self.root, [])), len(REQUIRED))
         wrong_method = [SimpleNamespace(path=route.path, methods={'GET'}) for route in self.routes]
-        self.assertEqual(len(violations(self.root, wrong_method)), len(REQUIRED) - 1)
+        self.assertEqual(sum('route rule broken:' in error for error in violations(self.root, wrong_method)), len(REQUIRED) - 1)
 
     def test_registered_paths_templates_queries_and_local_assets(self):
         self.ui('''<script src="/static/app.js"></script>
@@ -60,10 +64,63 @@ fetch('/detect-entity'); fetch(`/export/${ format }?allow_draft=true`);''')
         (nested / 'package.json').write_text('{}')
         (nested / 'style.css').write_text('@import url(//cdn.example/a.css);')
         errors = violations(self.root, self.routes)
-        self.assertEqual(len(errors), 5)
+        self.assertEqual(len(errors), 7)
         self.assertTrue(all('rule broken:' in error and 'Fix:' in error for error in errors))
         self.assertTrue(any('/invented' in error for error in errors))
 
+
+    def test_workflow_requires_each_target_and_accepts_split_files(self):
+        self.ui(workflow=False)
+        errors = violations(self.root, self.routes)
+        self.assertEqual(len(errors), 5)
+        self.assertTrue(all('workflow coverage rule broken:' in error and 'Fix:' in error for error in errors))
+        self.ui("fetch('/ingest'); fetch('/detect-entity');", workflow=False)
+        (self.static / 'app.js').write_text("fetch('/suggest-mappings'); fetch('/compile'); fetch('/export/pdf')")
+        self.assertEqual(violations(self.root, self.routes), [])
+        (self.static / 'app.js').write_text("fetch('/suggest-mappings'); fetch('/compile')")
+        self.assertTrue(any('does not reference /export/' in error for error in violations(self.root, self.routes)))
+
+    def test_static_file_allowlist_and_count(self):
+        self.ui()
+        (self.static / 'style.css').write_text('')
+        (self.static / 'app.js').write_text('')
+        self.assertEqual(violations(self.root, self.routes), [])
+        (self.static / 'extra.js').write_text('')
+        errors = violations(self.root, self.routes)
+        self.assertEqual(len(errors), 2)
+        self.assertTrue(all('Fix:' in error for error in errors))
+        (self.static / 'extra.js').unlink()
+        nested = self.static / 'nested'
+        nested.mkdir()
+        (self.static / 'app.js').rename(nested / 'app.js')
+        self.assertTrue(any('allowlist rule broken:' in error for error in violations(self.root, self.routes)))
+
+    def test_static_line_budget_is_combined_and_inclusive(self):
+        self.ui()
+        (self.static / 'style.css').write_text('/* line */\n' * 300)
+        (self.static / 'app.js').write_text('// line\n' * 299)
+        self.assertEqual(violations(self.root, self.routes), [])
+        (self.static / 'app.js').write_text('// line\n' * 300)
+        errors = violations(self.root, self.routes)
+        self.assertEqual(len(errors), 1)
+        self.assertIn('601 lines', errors[0])
+        self.assertIn('Fix:', errors[0])
+
+    def test_stateless_imports_use_ast_including_nested_and_aliased_imports(self):
+        self.ui()
+        api = self.root / 'src/api'
+        (api / 'nested').mkdir()
+        for statement in ('import sqlite3 as db', 'from sqlalchemy.orm import Session',
+                          'def handler():\n    import shelve', 'import os, pickle',
+                          'from redis import Redis'):
+            with self.subTest(statement=statement):
+                (api / 'nested/handler.py').write_text(statement)
+                errors = violations(self.root, self.routes)
+                self.assertEqual(len(errors), 1)
+                self.assertIn('stateless API rule broken:', errors[0])
+                self.assertIn('Fix:', errors[0])
+        (api / 'nested/handler.py').write_text('# import redis\nlabel = "import pickle"\nimport json\nfrom .redis import local')
+        self.assertEqual(violations(self.root, self.routes), [])
 
 if __name__ == '__main__':
     unittest.main()
