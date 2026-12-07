@@ -158,7 +158,7 @@
     "name": "Cash Flow Table (AS-3 indirect)",
     "description": "Always render operating/investing/financing cash flow with exact Decimal bridge to BS cash. Missing opening balances are 0.00 and require the explicit single-year note. Non-cash movements excluded; no balancing plug. Gate public compile/export and Hypothesis invariants. Preview --strict cash-flow.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "corpus-accounting",
