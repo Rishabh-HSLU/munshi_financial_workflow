@@ -1,6 +1,11 @@
 """Cash flows use classified movements and documented non-cash journals."""
 from decimal import Decimal as D
 import unittest
+from hypothesis import given, settings, strategies as st
+from hypothesis.configuration import set_hypothesis_home_dir
+from pathlib import Path
+
+set_hypothesis_home_dir(Path(__file__).resolve().parents[1] / "reports/hypothesis")
 from fastapi.testclient import TestClient
 from src.api.main import app
 from checks.overnight_gate import verify_cash_flow
@@ -82,3 +87,23 @@ class CashFlowTests(unittest.TestCase):
         result=self.compile(body);verify_cash_flow(result,D(100),D(105),False)
         self.assertEqual(D(result['cash_flow']['operating']),0)
         self.assertEqual(D(result['cash_flow']['financing']),-5)
+
+    @settings(max_examples=60, derandomize=True, deadline=None)
+    @given(expense=st.integers(0,10**6), income=st.integers(0,10**6),
+           payable_share=st.integers(0,100), receivable_share=st.integers(0,100),
+           borrow=st.booleans(), investment=st.booleans())
+    def test_fractional_interest_accrual_classification_property(self,expense,income,payable_share,receivable_share,borrow,investment):
+        capital,sales=D('100000000'),D('123.45')
+        expense,income=D(expense)/100,D(income)/100
+        payable,receivable=expense*D(payable_share)/100,income*D(receivable_share)/100
+        cash=capital+sales+income-receivable-expense+payable
+        body=payload([('Bank',str(cash),str(capital)),('Capital',str(-capital),str(-capital)),('Sales',str(-sales),'0'),
+                      ('Interest expense',str(expense),'0'),('Accrued interest payable',str(-payable),'0'),
+                      ('Interest income',str(-income),'0'),('Interest receivable',str(receivable),'0')],
+            {'Bank':'Cash and cash equivalents','Capital':"Proprietor's capital",'Sales':'Revenue',
+             'Interest expense':'Expenses','Accrued interest payable':'Long-term borrowings' if borrow else 'Other liabilities',
+             'Interest income':'Revenue','Interest receivable':'Investments' if investment else 'Other assets'})
+        result=self.compile(body);verify_cash_flow(result,cash,capital,False)
+        self.assertEqual(D(result['cash_flow']['operating']),sales)
+        self.assertEqual(D(result['cash_flow']['investing']),income-receivable)
+        self.assertEqual(D(result['cash_flow']['financing']),payable-expense)
