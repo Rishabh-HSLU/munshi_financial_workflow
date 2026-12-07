@@ -10,7 +10,6 @@ Layout = Literal["vertical", "horizontal"]
 Unit = Literal["rupees", "hundreds", "thousands", "lakhs", "millions", "crores"]
 UNIT_POWERS = {"rupees": 0, "hundreds": 2, "thousands": 3, "lakhs": 5, "millions": 6, "crores": 7}
 CENT = Decimal("0.01")
-DRAFT_STAMP = "DRAFT — NOT FOR STATUTORY FILING"
 HEADERS = ("Particulars", "Note", "CY", "PY")
 WARNING_HEADERS = ("Code", "Subtotal", "Period", "Rounded subtotal", "Rounded children", "Difference")
 

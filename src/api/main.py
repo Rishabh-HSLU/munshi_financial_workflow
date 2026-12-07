@@ -1,18 +1,20 @@
 """Run locally with uv run uvicorn src.api.main:app.
 
-POST /ingest accepts multipart file, source_doc_id, and optional entity/date
+POST /ingest accepts multipart file, optional filename-derived source_doc_id and entity/date
 metadata. POST /compile accepts canonical trial_balance, entity_type, mappings,
 and optional partners, adjustments, and mode. POST /export/{format} accepts
 the same compile body and layout, unit, and allow_draft query parameters.
 """
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from pathlib import Path
-from subprocess import CalledProcessError
+import re
+from subprocess import CalledProcessError, run
 from tempfile import TemporaryDirectory
 from typing import Annotated, Literal
 from zipfile import BadZipFile
+from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.exceptions import RequestValidationError
@@ -95,7 +97,7 @@ def health():
 @app.post("/ingest", response_model=TrialBalance)
 def ingest(
     file: Annotated[UploadFile, File()],
-    source_doc_id: Annotated[str, Form()],
+    source_doc_id: Annotated[str | None, Form()] = None,
     entity_name: Annotated[str | None, Form()] = None,
     financial_year_start: Annotated[date | None, Form()] = None,
     financial_year_end: Annotated[date | None, Form()] = None,
@@ -104,23 +106,47 @@ def ingest(
     extension = Path(file.filename or "").suffix.lower()
     if extension not in {".xlsx", ".xls", ".pdf"}:
         raise HTTPException(415, "Upload an .xlsx, .xls, or .pdf Trial Balance")
-    if extension == ".pdf" and (financial_year_start is None or financial_year_end is None):
-        raise HTTPException(422, "PDF ingestion requires both financial year dates")
-    kwargs = dict(source_doc_id=source_doc_id, entity_name=entity_name,
+    kwargs = dict(source_doc_id=source_doc_id or Path(file.filename or "trial-balance").name, entity_name=entity_name,
                   financial_year_start=financial_year_start, financial_year_end=financial_year_end)
+    fy_assumed = False
     try:
         with TemporaryDirectory() as directory:
             path = Path(directory) / f"trial_balance{extension}"
             with path.open("wb") as output:
                 while chunk := file.file.read(65536):
                     output.write(chunk)
+            today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
+            year = today.year if today.month >= 4 else today.year - 1
             if extension == ".pdf":
+                text = run(["pdftotext", "-layout", str(path), "-"], capture_output=True, check=True).stdout.decode("utf-8")
+                dates = []
+                for token in re.findall(r"\b\d{1,2}[-/.]\d{1,2}[-/.]\d{4}\b", text):
+                    try:
+                        dates.append(datetime.strptime(re.sub(r"[/.]", "-", token), "%d-%m-%Y").date())
+                    except ValueError:
+                        continue
+                # Use only an unambiguous April–March banner pair.
+                pairs = {(d, date(d.year + 1, 3, 31)) for d in dates
+                         if (d.month, d.day) == (4, 1) and date(d.year + 1, 3, 31) in dates}
+                pair = next(iter(pairs)) if len(pairs) == 1 else None
+                fy_assumed = pair is None and not (financial_year_start and financial_year_end)
+                kwargs["financial_year_start"] = financial_year_start or (pair[0] if pair else date(year, 4, 1))
+                kwargs["financial_year_end"] = financial_year_end or (pair[1] if pair else date(year + 1, 3, 31))
                 result = read_pdf_trial_balance(path, user_id=user_id, **kwargs)
             else:
-                result = read_excel_trial_balance(path, **kwargs)
+                try:
+                    result = read_excel_trial_balance(path, **kwargs)
+                except ValueError as exc:
+                    if "required when not inferable" not in str(exc):
+                        raise
+                    fy_assumed = True
+                    kwargs["financial_year_start"] = financial_year_start or date(year, 4, 1)
+                    kwargs["financial_year_end"] = financial_year_end or date(year + 1, 3, 31)
+                    result = read_excel_trial_balance(path, **kwargs)
     except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
         raise HTTPException(422, str(exc)) from exc
-    return Response(trial_balance_json.dump_json(result), media_type="application/json")
+    return Response(trial_balance_json.dump_json(result), media_type="application/json",
+                    headers={"X-FY-Assumed": str(fy_assumed).lower()})
 
 
 @app.post("/compile", response_model=CompiledBalanceSheet)
@@ -207,3 +233,8 @@ def review_style():
 @app.get("/static/app.js")
 def review_script():
     return FileResponse(STATIC / "app.js")
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)

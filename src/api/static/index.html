@@ -2,43 +2,42 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Munshi · CA review</title><link rel="stylesheet" href="/static/style.css">
+<header><div><strong>Munshi</strong> <span>CA review workspace</span></div><p id="attention" aria-live="polite">Drop a Trial Balance to begin.</p></header>
 <main>
-<h1>Munshi · CA review</h1>
-<p>Local review workspace. Upload, confirm legal form, review mappings, then compile. State lasts only in this tab.</p>
-<form id="upload">
-<h2>1 · Trial Balance</h2>
-<label>File <input name="file" type="file" accept=".xlsx,.xls,.pdf" required></label>
-<label>Source document ID <input name="source_doc_id" required></label>
-<label>Entity name <input name="entity_name"></label>
-<label>Year start <input name="financial_year_start" type="date"></label>
-<label>Year end <input name="financial_year_end" type="date"></label>
-<button>Upload and detect entity</button>
+<section data-testid="statement-pane" class="statement">
+<h1>Financial statements</h1>
+<form id="upload" data-testid="drop-zone">
+<label class="drop">Drop your Trial Balance here <span>or choose .xlsx, .xls or .pdf</span><input name="file" type="file" accept=".xlsx,.xls,.pdf" aria-label="Trial Balance file"></label>
 </form>
-<section><h2>2 · Confirm entity and presentation</h2>
-<p id="detection">Upload a Trial Balance first.</p>
+<p id="source">Source audit details stay with every ledger.</p>
+<div class="badges">
+<label>Entity name <input id="entity-name"></label>
+<label>FY from <input id="fy-start" type="date"></label><label>to <input id="fy-end" type="date"></label>
 <label>Entity <select id="entity"></select></label>
 <label>Layout <select id="layout"><option value="">Entity default</option><option>vertical</option><option>horizontal</option></select></label>
-<button id="confirm" disabled>Confirm entity / layout</button>
-<label>User ID for optional AI suggestions <input id="user"></label>
-<button id="suggest" disabled>Suggest mappings (uses configured AI provider)</button>
-</section>
-<section><h2>3 · CA mapping review</h2>
-<p>Unmapped and low confidence rows need review. Check CA approval after reviewing each override. Draft preview shows quarantined balances.</p>
-<div class="scroll"><table><thead><tr><th>Ledger / CY Dr / CY Cr</th><th>Head</th><th>Sub-head</th><th>Confidence / reason</th><th>CA approved</th><th>Contra</th></tr></thead><tbody id="rows"></tbody></table></div>
-<details><summary>F5 adjustments and partner terms</summary>
-<p>Amounts and ratios must be quoted decimal strings. New adjustment ledger names get mapping rows when this field changes.</p>
-<label>Adjustments JSON <textarea id="adjustments" rows="8">[]</textarea></label>
-<p>Each adjustment: adjustment_id, adjustment_type (depreciation, accrual_provision, deferred_tax), source ("human"), written purpose, lines [{account_name, debit, credit}].</p>
-<label>Partner terms JSON (if needed) <textarea id="partners" rows="3">null</textarea></label>
+</div>
+<p id="detection">Provisional Proprietorship · current Indian FY (Asia/Kolkata). Editable after upload.</p>
+<button id="confirm" disabled>Confirm FY / entity / layout</button>
+<div id="attention-list"></div>
+<div id="preview"><p>Your statement will appear here immediately after upload.</p></div>
+<details open><summary>Ledger classification · CA review</summary>
+<p>Choose a head and approve each classification. Unresolved ledgers stay in quarantine.</p>
+<div class="scroll"><table><thead><tr><th>Ledger · Dr / Cr</th><th>Head</th><th>Sub-head</th><th>Reason</th><th>CA approved</th><th>Contra</th></tr></thead><tbody id="rows"></tbody></table></div>
+<label>User ID for optional AI suggestions <input id="user"></label><button id="suggest" disabled>Suggest mappings</button>
+</details>
+<details><summary>+ Year-End Adjustment</summary>
+<p>Balanced journal JSON; amounts must be decimal strings. Each entry requires adjustment_id, adjustment_type (depreciation, accrual_provision, deferred_tax), source (human), written purpose and lines [{account_name, debit, credit}].</p>
+<label>Adjustments JSON <textarea id="adjustments" rows="6">[]</textarea></label>
+<label>Partner terms JSON <textarea id="partners" rows="3">null</textarea></label>
 <p>Key by partner name with ratio_percent and optional interest_on_capital / remuneration objects containing cy and py.</p>
 </details>
 </section>
-<section><h2>4 · Preview and export</h2>
-<label>Mode <select id="mode"><option value="draft">Draft · Pending CA Review</option><option value="final">Final</option></select></label>
-<button id="compile" disabled>Compile preview</button>
-<button id="pdf" disabled>Export PDF</button><button id="xlsx" disabled>Export Excel</button>
-<pre id="preview"></pre>
-</section>
-<p id="status" role="status" aria-live="polite">Ready.</p>
-</main><script src="/static/app.js" defer></script>
+<aside class="pdf-pane">
+<div class="toolbar"><h2>PDF preview</h2><button id="refresh" data-testid="refresh-pdf" disabled>Refresh PDF</button><label><input id="auto" data-testid="auto-refresh-pdf" type="checkbox"> Auto-refresh PDF</label></div>
+<div class="toolbar"><span id="pdf-state">Waiting for Trial Balance</span><label>Mode <select id="mode"><option value="draft">Draft</option><option value="final" disabled>Final</option></select></label><button id="pdf" disabled>Download PDF</button><button id="xlsx" disabled>Download Excel</button></div>
+<iframe data-testid="pdf-preview" id="pdf-frame" title="Live financial statement PDF preview"></iframe>
+</aside>
+</main>
+<p id="status" role="status" aria-live="polite">Ready. State lasts only in this tab.</p>
+<script src="/static/app.js" defer></script>
 </html>

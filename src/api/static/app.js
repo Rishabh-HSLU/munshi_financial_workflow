@@ -1,30 +1,25 @@
 "use strict";
 const $ = id => document.getElementById(id);
-let tb, schemas, confirmed = false, suggestions = [], overrides = {};
 const entities = ["company_schedule_iii", "llp", "partnership", "proprietorship", "npo"];
-entities.forEach(e => $("entity").add(new Option(e, e)));
+entities.forEach(e => $("entity").add(new Option(e.replaceAll("_", " "), e)));
+$("entity").value = "proprietorship";
+const india = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"numeric",month:"2-digit",day:"2-digit"}).formatToParts(new Date());
+const part = type => Number(india.find(p => p.type === type).value);
+const year = part("year") - (part("month") < 4 ? 1 : 0);
+$("fy-start").value = `${year}-04-01`; $("fy-end").value = `${year+1}-03-31`;
+let tb, schemas, suggestions = [], overrides = {}, assumptions = [], revision = 0, pdfURL, pdfRevision = -1, refreshTimer;
 function status(message) { $("status").textContent = message; }
+async function action(fn) { try { await fn(); } catch (e) { status(e.message); } }
 async function response(r) {
-  if (!r.ok) throw new Error(JSON.stringify(await r.json()));
+  if (!r.ok) { const data = await r.json(); throw new Error(typeof data.detail === "string" ? data.detail : "Check the entered dates, journal and ledger mappings."); }
   return r;
 }
-async function action(fn) {
-  try { await fn(); } catch (e) { status(e.message); }
-}
 function json(body) { return {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}; }
-function enable() {
-  ["suggest", "compile", "pdf", "xlsx"].forEach(id => $(id).disabled = !confirmed);
-}
-function invalidate() {
-  confirmed = false; suggestions = []; overrides = {}; $("rows").replaceChildren();
-  $("preview").textContent = ""; enable();
-}
-$("entity").onchange = invalidate;
-$("layout").onchange = () => { confirmed = false; enable(); };
+function enable(ready) { ["confirm","suggest","refresh","pdf","xlsx"].forEach(id => $(id).disabled = !ready); }
 function select(values, value, change) {
   const s = document.createElement("select");
-  ["", ...values].forEach(v => s.add(new Option(v || "Pending CA Review", v)));
-  s.value = value || ""; s.onchange = () => change(s.value); return s;
+  ["", ...values].forEach(v => s.add(new Option(v || "Choose head", v)));
+  s.value = value || ""; s.onchange = () => action(async () => {change(s.value); render(); await edited();}); return s;
 }
 function render() {
   $("rows").replaceChildren();
@@ -33,73 +28,131 @@ function render() {
   for (const name of names) {
     const suggestion = suggestions.find(s => s.ledger_name === name);
     const m = overrides[name] ||= {head:suggestion?.head || "", sub_head:suggestion?.sub_head || "General", ca_approved:false, is_contra:false};
-    const tr = document.createElement("tr");
-    tr.className = !m.ca_approved && (!suggestion || suggestion.requires_review) ? "review" : "";
+    const tr = document.createElement("tr"); tr.id = `ledger-${[...names].indexOf(name)}`;
+    tr.className = !m.ca_approved ? "review" : "";
     const add = node => { const td = document.createElement("td"); td.append(node); tr.append(td); };
     const l = tb.lines.find(l => l.account_name === name);
     add(document.createTextNode(name + (l ? " · " + l.current_year_debit + " / " + l.current_year_credit : " · adjustment")));
-    add(select(schemas[$("entity").value].heads, m.head, v => {m.head=v; m.ca_approved=false; render();}));
-    add(select(schemas[$("entity").value].sub_heads, m.sub_head, v => m.sub_head=v));
-    add(document.createTextNode(suggestion ? suggestion.confidence + " · " + suggestion.rationale : "Manual review required"));
+    add(select(schemas[$("entity").value].heads, m.head, v => {m.head=v; m.ca_approved=false;}));
+    add(select(schemas[$("entity").value].sub_heads, m.sub_head, v => {m.sub_head=v; m.ca_approved=false;}));
+    add(document.createTextNode(suggestion ? suggestion.confidence + " · " + suggestion.rationale : "CA classification required"));
     for (const flag of ["ca_approved", "is_contra"]) {
-      const c = document.createElement("input"); c.type="checkbox"; c.checked=m[flag];
-      c.setAttribute("aria-label", name + " " + flag);
-      c.onchange=() => {m[flag]=c.checked; render();}; add(c);
+      const c = document.createElement("input"); c.type="checkbox"; c.checked=m[flag]; c.setAttribute("aria-label", name + " " + flag);
+      c.onchange=() => action(async () => {m[flag]=c.checked; render(); await edited();}); add(c);
     }
     $("rows").append(tr);
   }
 }
-$("upload").onsubmit = event => {
-  event.preventDefault();
-  action(async () => {
-    invalidate(); status("Reading Trial Balance…");
-    const data = new FormData(event.target);
-    for (const [key,value] of [...data.entries()]) if (value === "") data.delete(key);
-    tb = await (await response(await fetch("/ingest", {method:"POST",body:data}))).json();
-    const detected = await (await response(await fetch("/detect-entity", json({trial_balance:tb})))).json();
-    schemas = detected.schemas;
-    if (!detected.ambiguous) $("entity").value=detected.entity_type;
-    $("detection").textContent = detected.ambiguous ? "Ambiguous legal form. Select and confirm an entity." :
-      detected.entity_type + " · confidence " + detected.confidence + " · " + detected.reason +
-      (detected.confidence < "0.90" ? " · CA confirmation required" : "");
-    $("confirm").disabled=false; status("Confirm entity and layout to continue.");
-  });
-};
-$("confirm").onclick = () => action(async () => {
-  if (!tb) throw new Error("Upload a Trial Balance first.");
-  if (["company_schedule_iii","llp"].includes($("entity").value) && $("layout").value === "horizontal")
-    throw new Error("Companies and LLPs require vertical layout.");
-  confirmed=true; render(); enable(); status("Entity and layout confirmed. Review ledger mappings.");
-});
-$("suggest").onclick = () => action(async () => {
-  status("Requesting mapping suggestions…");
-  const ledger_context = Object.fromEntries(tb.lines.map(l => [l.account_name, "CY debit " + l.current_year_debit + ", credit " + l.current_year_credit]));
-  const result = await (await response(await fetch("/suggest-mappings", json({
-    ledger_context, entity_type:$("entity").value, user_id:$("user").value,
-    source_doc_id:tb.lines[0].source_doc_id
-  })))).json();
-  suggestions=result.suggestions;
-  for (const s of suggestions) if (!overrides[s.ledger_name]?.ca_approved) delete overrides[s.ledger_name];
-  render(); status("Suggestions ready. Review highlighted rows.");
-});
-$("adjustments").onchange = () => action(async () => {if (confirmed) render();});
 function body() {
-  if (!confirmed) throw new Error("Confirm entity and layout first.");
-  const mappings = Object.fromEntries(Object.entries(overrides).filter(([,m]) => m.head));
-  return {trial_balance:tb, entity_type:$("entity").value, mappings,
+  if (!tb) throw new Error("Upload a Trial Balance first.");
+  tb.header.entity_name = $("entity-name").value;
+  tb.header.financial_year_start = $("fy-start").value; tb.header.financial_year_end = $("fy-end").value;
+  return {trial_balance:tb, entity_type:$("entity").value,
+    mappings:Object.fromEntries(Object.entries(overrides).filter(([,m]) => m.head)),
     suggestions:suggestions.map(({ledger_name,head,confidence,sub_head}) => ({ledger_name,head,confidence,sub_head})),
     adjustments:JSON.parse($("adjustments").value), partners:JSON.parse($("partners").value), mode:$("mode").value};
 }
-$("compile").onclick = () => action(async () => {
+function attention(result) {
+  const items = assumptions.map(text => [text, "confirm"]);
+  for (const [i, name] of Object.keys(overrides).entries()) if (!overrides[name].head || !overrides[name].ca_approved)
+    items.push([`${name} · Review classification · Choose a head and approve`, `ledger-${i}`]);
+  for (const warning of result.warnings || []) items.push([`${warning.ledger_name} · ${warning.code} · Review statement`, "preview"]);
+  $("attention").textContent = `${items.length} items need your attention`;
+  $("attention-list").replaceChildren();
+  for (const [text,target] of items) { const p=document.createElement("p"), a=document.createElement("a"); a.href="#"+target; a.textContent=text; p.append(a); $("attention-list").append(p); }
+}
+function statement(result) {
+  $("preview").replaceChildren();
+  const money = value => {
+    if(value == null) return "—";
+    const negative=String(value).startsWith("-");
+    const [whole,fraction="00"] = String(value).replace(/^-/, "").split(".");
+    const grouped=whole.slice(0,-3).replace(/\B(?=(\d{2})+(?!\d))/g, ",");
+    return (negative ? "−" : "") + (grouped ? grouped + "," : "") + whole.slice(-3) + "." + fraction;
+  };
+  for (const node of [...result.sections, result.profit_and_loss, result.pending_ca_review]) {
+    if (!node) continue;
+    const h=document.createElement("h3"); h.textContent=node.name; $("preview").append(h);
+    const table=document.createElement("table");
+    function row(n, depth) {
+      const tr=document.createElement("tr"); if(depth) tr.className="node-child";
+      for (const [i, text] of [n.name,money(n.amounts.cy),money(n.amounts.py)].entries()) {
+        const td=document.createElement("td"); td.textContent=text; if(i) td.className="amount"; tr.append(td);
+      }
+      table.append(tr); for(const child of n.children || []) row(child, depth+1);
+    }
+    row(node,0); $("preview").append(table);
+  }
+  attention(result);
+  $("mode").options[1].disabled = result.final_ready_reasons.length > 0 || assumptions.length > 0;
+}
+async function compile(version) {
   const result = await (await response(await fetch("/compile", json(body())))).json();
-  $("preview").textContent=JSON.stringify(result,null,2);
-  status("Preview compiled. Inspect Pending CA Review, warnings and reconciliation before exporting.");
-});
-for (const format of ["pdf","xlsx"]) $(format).onclick = () => action(async () => {
+  if (version === revision) statement(result);
+}
+async function edited() {
+  revision++; const version=revision;
+  $("mode").value="draft"; $("mode").options[1].disabled=true;
+  $("pdf-state").textContent="PDF is stale · Refresh PDF to update";
+  await compile(version);
+  clearTimeout(refreshTimer);
+  if ($("auto").checked) refreshTimer=setTimeout(() => action(refreshPDF),200);
+}
+async function exported(format) {
   const query = new URLSearchParams({allow_draft:$("mode").value === "draft" ? "true":"false"});
   if ($("layout").value) query.set("layout",$("layout").value);
-  const r = await response(await fetch(`/export/${format}?${query}`, json(body())));
-  const url = URL.createObjectURL(await r.blob()), a=document.createElement("a");
-  a.href=url; a.download="financial-statements."+format; a.click();
-  setTimeout(() => URL.revokeObjectURL(url),1000); status("Export downloaded.");
+  return response(await fetch(`/export/${format}?${query}`, json(body())));
+}
+async function refreshPDF() {
+  const version=revision;
+  $("pdf-state").textContent="Refreshing PDF…";
+  const blob = await (await exported("pdf")).blob();
+  if(version !== revision) return;
+  const old=pdfURL; pdfURL=URL.createObjectURL(blob); pdfRevision=version;
+  $("pdf-frame").src=pdfURL;
+  if(old) URL.revokeObjectURL(old);
+  $("pdf-state").textContent="PDF is up to date";
+}
+async function upload(file) {
+  if(!file) return;
+  enable(false); revision++; status("Reading Trial Balance…");
+  suggestions=[]; overrides={}; assumptions=[]; $("mode").value="draft";
+  $("adjustments").value="[]"; $("partners").value="null"; $("layout").value="";
+  const data=new FormData(); data.set("file",file); data.set("source_doc_id",file.name);
+  const r=await response(await fetch("/ingest", {method:"POST",body:data})); tb=await r.json();
+  if(r.headers.get("X-FY-Assumed") === "true") assumptions.push("FY assumed · Current Indian FY · Confirm or edit dates");
+  $("entity-name").value=tb.header.entity_name; $("fy-start").value=tb.header.financial_year_start; $("fy-end").value=tb.header.financial_year_end;
+  $("source").textContent="Source · " + tb.lines[0].source_doc_id;
+  const detected=await (await response(await fetch("/detect-entity",json({trial_balance:tb})))).json();
+  schemas=detected.schemas; $("entity").value=detected.ambiguous ? "proprietorship" : detected.entity_type;
+  if(detected.ambiguous || Number(detected.confidence)<0.90) assumptions.push("Entity needs confirmation · Provisional legal form · Confirm or edit entity");
+  $("detection").textContent=detected.ambiguous ? "Provisional Proprietorship · legal form not inferable" : `${detected.entity_type} · confidence ${detected.confidence} · ${detected.reason}`;
+  render(); await compile(revision); await refreshPDF(); enable(true); status("Preview ready. Review attention items alongside your statement.");
+}
+$("upload").onsubmit=e => e.preventDefault();
+$("upload").querySelector("input").onchange=e => action(() => upload(e.target.files[0]));
+$("upload").ondragover=e => {e.preventDefault(); $("upload").classList.add("drag");};
+$("upload").ondragleave=() => $("upload").classList.remove("drag");
+$("upload").ondrop=e => {e.preventDefault(); $("upload").classList.remove("drag"); action(() => upload(e.dataTransfer.files[0]));};
+for(const id of ["entity-name","fy-start","fy-end","layout","adjustments","partners"]) $(id).onchange=() => action(async () => {if(tb) {render(); await edited();}});
+$("entity").onchange=() => action(async () => {
+  if(!tb) return; suggestions=[]; overrides={};
+  if(["company_schedule_iii","llp"].includes($("entity").value)) $("layout").value="vertical";
+  render(); await edited();
+});
+$("confirm").onclick=() => action(async () => {assumptions=[]; await edited(); status("FY, entity and layout confirmed.");});
+$("refresh").onclick=() => action(refreshPDF);
+$("auto").onchange=() => {clearTimeout(refreshTimer); if($("auto").checked && tb && pdfRevision!==revision) action(refreshPDF);};
+$("mode").onchange=() => action(async () => {revision++; await compile(revision); $("pdf-state").textContent="PDF is stale · Refresh PDF to update"; if($("auto").checked) await refreshPDF();});
+$("suggest").onclick=() => action(async () => {
+  const ledger_context=Object.fromEntries(tb.lines.map(l => [l.account_name,`CY debit ${l.current_year_debit}, credit ${l.current_year_credit}`]));
+  const result=await (await response(await fetch("/suggest-mappings",json({ledger_context, entity_type:$("entity").value,user_id:$("user").value,source_doc_id:tb.lines[0].source_doc_id})))).json();
+  suggestions=result.suggestions;
+  for(const s of suggestions) if(!overrides[s.ledger_name]?.ca_approved) delete overrides[s.ledger_name];
+  render(); await edited();
+});
+for(const format of ["pdf","xlsx"]) $(format).onclick=() => action(async () => {
+  const url=URL.createObjectURL(await (await exported(format)).blob()), a=document.createElement("a");
+  a.href=url; a.download="financial-statements."+format; a.click(); setTimeout(() => URL.revokeObjectURL(url),1000);
+  status("Export downloaded.");
 });

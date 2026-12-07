@@ -11,17 +11,16 @@ from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
-from .presentation import DRAFT_STAMP, Presentation
+from .presentation import Presentation
 
 
 def render_csv(view: Presentation) -> bytes:
     output = StringIO(newline="")
     writer = csv.writer(output)
-    stamp = (DRAFT_STAMP,) if view.draft else ()
     writer.writerow((
         "Statement", "Side", "Particulars", "Note", "CY", "PY", "Unit", "Layout",
         "Entity", "Financial year", "Code", "Period", "Rounded subtotal", "Rounded children",
-        "Difference", "Inner", *stamp,
+        "Difference", "Inner",
     ))
     metadata = (view.unit, view.layout, view.entity, view.period)
 
@@ -30,7 +29,7 @@ def render_csv(view: Presentation) -> bytes:
         inner = values[1] if getattr(displayed, "inner", False) else ""
         if inner:
             values = (values[0], "", *values[2:])
-        writer.writerow((title, side, *values, *metadata, "", "", "", "", "", inner, *stamp))
+        writer.writerow((title, side, *values, *metadata, "", "", "", "", "", inner))
 
     for side in view.balance_sides:
         for displayed in side.rows:
@@ -44,7 +43,7 @@ def render_csv(view: Presentation) -> bytes:
     for warning in view.rounding_warnings:
         code, subtotal, period, rounded, children, difference = warning.row()
         writer.writerow(("Rounding Warnings", "", subtotal, "", "", "", *metadata,
-                         code, period, rounded, children, difference, "", *stamp))
+                         code, period, rounded, children, difference, ""))
     return output.getvalue().encode("utf-8")
 
 
@@ -96,18 +95,13 @@ def render_xlsx(view: Presentation) -> bytes:
     header_rows = {"Inputs": {2}}
     table_bounds = {}
     inputs = workbook.create_sheet("Inputs")
-    inputs.append((DRAFT_STAMP if view.draft else "Source amounts",))
+    inputs.append(("Source amounts",))
     inputs.append(("Input", "Amount", "Description"))
     inputs.sheet_state = "hidden"
     inputs.print_title_rows = "1:2"
-    if view.draft:
-        inputs.oddHeader.center.text = DRAFT_STAMP
     for table in view.tables:
         sheet = workbook.create_sheet(table.title)
         sheet.sheet_view.showGridLines = False
-        if view.draft:
-            sheet.append((DRAFT_STAMP,))
-            sheet.oddHeader.center.text = DRAFT_STAMP
         for text in (view.entity.upper(), view.heading(table.title), f"INR in {view.unit}"):
             sheet.append((text,))
             sheet.cell(sheet.max_row, 1).data_type = "s"
@@ -292,16 +286,6 @@ class StatementPDF(FPDF):
             self.add_font(self.family, style="B", fname=bold)
 
     def header(self):
-        if self.view.draft:
-            with self.rotation(45, self.w / 2, self.h / 2):
-                self.set_font(self.family, "B", 62)
-                self.set_text_color(228, 231, 234)
-                self.set_xy(self.w / 2 - 45, self.h / 2 - 14)
-                self.cell(90, 28, "DRAFT", align="C")
-            self.set_xy(self.l_margin, self.t_margin)
-            self.set_font(self.family, "B", 8)
-            self.set_text_color(110, 120, 130)
-            self.cell(0, 6, DRAFT_STAMP, align="C", new_x="LMARGIN", new_y="NEXT")
         self.set_text_color(32, 52, 73)
         self.set_font(self.family, "B", 13)
         self.multi_cell(0, 7, self.view.entity.upper(), align="C", new_x="LMARGIN", new_y="NEXT")
