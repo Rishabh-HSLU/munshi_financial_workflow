@@ -208,6 +208,8 @@ def detect(body: Annotated[DetectRequest, BeforeValidator(_require_decimal_strin
     from src.schema import BALANCE_SHEET_HEADS, PROFIT_SUB_HEADS, approved_mapping_heads
     schemas = {entity: {"heads": approved_mapping_heads(entity), "sub_heads": PROFIT_SUB_HEADS}
                for entity in BALANCE_SHEET_HEADS}
+    for entity in ("partnership", "llp"):
+        schemas[entity]["partner_names"] = ("Partner 1", "Partner 2")
     try:
         result = detect_entity(body.trial_balance.header, body.trial_balance.lines, body.entity_type)
     except ValueError:

@@ -26,19 +26,28 @@ function ledgerNames() {
   JSON.parse($("adjustments").value).forEach(a => a.lines.forEach(l => names.add(l.account_name)));
   return [...names];
 }
+function subHeads(head) {
+  const schema=schemas[$("entity").value];
+  const partnerHead={partnership:["Partners' drawings","Partners' capital accounts","Partners' current accounts"],llp:["Contribution","Current Account"]};
+  if (!(partnerHead[$("entity").value] || []).includes(head)) return schema.sub_heads;
+  const names=Object.keys(JSON.parse($("partners").value) || {});
+  return names.length ? names : schema.partner_names;
+}
 function render() {
   const names = ledgerNames(); // Validate the journal before changing the visible rows.
   $("rows").replaceChildren();
   for (const name of names) {
     const suggestion = suggestions.find(s => s.ledger_name === name);
     const m = overrides[name] ||= {head:suggestion?.head || "", sub_head:suggestion?.sub_head || "General", ca_approved:false, is_contra:false};
+    const subs=subHeads(m.head);
+    if(subs !== schemas[$("entity").value].sub_heads && !subs.includes(m.sub_head)) {m.sub_head=subs[0]; m.ca_approved=false;}
     const tr = document.createElement("tr"); tr.id = `ledger-${names.indexOf(name)}`;
     tr.className = !m.ca_approved ? "review" : "";
     const add = node => { const td = document.createElement("td"); td.append(node); tr.append(td); };
     const l = tb.lines.find(l => l.account_name === name);
     add(document.createTextNode(name + (l ? " · " + l.current_year_debit + " / " + l.current_year_credit : " · adjustment")));
     add(select(schemas[$("entity").value].heads, m.head, v => {m.head=v; m.ca_approved=false;}, "Select head"));
-    add(select(schemas[$("entity").value].sub_heads, m.sub_head, v => {m.sub_head=v; m.ca_approved=false;}, "Select sub-head"));
+    add(select(subs, m.sub_head, v => {m.sub_head=v; m.ca_approved=false;}, "Select sub-head"));
     add(document.createTextNode(suggestion ? suggestion.confidence + " · " + suggestion.rationale : "CA classification required"));
     for (const flag of ["ca_approved", "is_contra"]) {
       const c = document.createElement("input"); c.type="checkbox"; c.checked=m[flag]; c.setAttribute("aria-label", name + " " + flag);
@@ -62,9 +71,10 @@ function attention(result) {
     items.push([`${name} · Review classification · Choose a head and approve`, `ledger-${i}`]);
   for (const reason of result.final_ready_reasons || []) {
     const listed=ledgerNames().some(name => (!overrides[name]?.head || !overrides[name]?.ca_approved) && reason.startsWith(name+": "));
-    if(!listed) items.push([reason, reason.startsWith("Partner terms") ? "partners" : "preview"]);
+    const warning=(result.warnings || []).some(w => reason === `${w.ledger_name}: ${w.code}`);
+    if(!listed && !warning) items.push([reason, reason.startsWith("Partner terms") ? "partners" : "preview"]);
   }
-  for (const warning of result.warnings || []) items.push([`${warning.ledger_name} · ${warning.code} · Review statement`, "preview"]);
+  for (const text of new Set((result.warnings || []).map(w => `${w.ledger_name} · ${w.code} · Review statement`))) items.push([text, "preview"]);
   $("attention").textContent = `${items.length} items need your attention`;
   $("attention-list").replaceChildren();
   for (const [text,target] of items) { const p=document.createElement("p"), a=document.createElement("a"); a.href="#"+target; a.textContent=text; p.append(a); $("attention-list").append(p); }
@@ -129,11 +139,14 @@ async function refreshPDF() {
 }
 async function upload(file) {
   if(!file) return;
-  enable(false); $("mode").options[1].disabled=true; revision++; status("Reading Trial Balance…");
+  status("Reading Trial Balance…");
+  const data=new FormData(); data.set("file",file); data.set("source_doc_id",file.name); data.set("user_id",$("user").value.trim() || "local-ca");
+  let r, incoming;
+  try {r=await response(await fetch("/ingest", {method:"POST",body:data})); incoming=await r.json();}
+  catch(e) {status(e.message); return;}
+  enable(false); $("mode").options[1].disabled=true; revision++; tb=incoming;
   suggestions=[]; overrides={}; assumptions=[]; $("mode").value="draft";
   $("adjustments").value="[]"; $("partners").value="null"; $("layout").value="";
-  const data=new FormData(); data.set("file",file); data.set("source_doc_id",file.name); data.set("user_id",$("user").value.trim() || "local-ca");
-  const r=await response(await fetch("/ingest", {method:"POST",body:data})); tb=await r.json();
   if(r.headers.get("X-FY-Assumed") === "true") assumptions.push("FY inferred · Confirm or edit April–March dates");
   $("entity-name").value=tb.header.entity_name; $("fy-start").value=tb.header.financial_year_start; $("fy-end").value=tb.header.financial_year_end;
   $("source").textContent="Source · " + tb.lines[0].source_doc_id;

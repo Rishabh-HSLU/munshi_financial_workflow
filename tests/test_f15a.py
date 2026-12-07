@@ -130,14 +130,14 @@ const elements = new Map();
 const get = id => { if(!elements.has(id)) elements.set(id, {
   value:'', add(){}, querySelector(){return {};}, options:[{},{}]
 }); return elements.get(id); };
-const context=vm.createContext({document:{getElementById:get}, Intl, Date,
+const context=vm.createContext({assert,document:{getElementById:get}, Intl, Date,
   Option:function(){}, FormData, fetch:async (url, options) => {
     assert.equal(url, '/ingest');
     assert.equal(options.body.get('user_id'), 'local-ca');
     throw new Error('form-captured');
   }});
 vm.runInContext(SOURCE,context);
-vm.runInContext("upload({name:'scan.pdf'}).then(()=>{throw Error('missing ingest')},e=>{if(e.message!=='form-captured') throw e})",context);
+vm.runInContext("upload({name:'scan.pdf'}).then(()=>{assert.equal($('status').textContent,'form-captured')})",context);
 """.replace("SOURCE", __import__("json").dumps(js))
         result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

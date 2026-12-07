@@ -285,6 +285,8 @@ def _compile(
             reason = "F4 suspense quarantine"
         elif mapping is None:
             reason = "Unmapped ledger"
+        elif missing_partners and mapping.head == "Partners' drawings" and mapping.sub_head in ("", "General"):
+            reason = "Drawings require a partner sub-head"
         elif suggestion is not None and not mapping.ca_approved and (
             suggestion.head is None or suggestion.confidence < MAPPING_REVIEW_THRESHOLD
         ):
@@ -297,7 +299,7 @@ def _compile(
             raise ValueError(f"Invalid taxonomy mapping for {name!r}: {mapping}")
         head = DRAWINGS_TARGETS.get(mapping.head, mapping.head)
         is_contra = mapping.is_contra or mapping.head in DRAWINGS_TARGETS
-        if mapping.head == "Partners' drawings" and mapping.sub_head not in (partners or {}):
+        if mapping.head == "Partners' drawings" and not missing_partners and mapping.sub_head not in partners:
             raise ValueError(f"Drawings ledger {name!r} requires a valid partner sub-head")
         debit_normal = head in assets or head == "Expenses"
         amounts = net if debit_normal else _binary(zero, net, subtract=True)
