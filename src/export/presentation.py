@@ -268,11 +268,11 @@ def _prepare_statement(
         details, links = detail_rows(appropriation, appropriation.name)
         total = row("Total Appropriated", appropriation.amounts)
         total.links = tuple(links)
-        tables.append(Table(appropriation.name, HEADERS, (*details, total)))
-    if statement.appropriation:
+        tables.append(Table(appropriation.name, HEADERS, (row("Profit for the year transferred", statement.net_profit), *details, total)))
+    if statement.partner_ratios:
         ratios = dict(statement.partner_ratios)
         fixed_rows = [displayed for displayed in detail_sources.values()
-                      if displayed[0].strip() in ("Interest on capital", "Remuneration")]
+                      if displayed[0].strip() in ("Interest on capital", "Remuneration", "Commission", "Less: Interest on drawings")]
         for partner_name, displayed in allocation_rows:
             ratio = ratios[partner_name] / Decimal(100)
             displayed.links = ((result, ratio), *((fixed, -ratio) for fixed in fixed_rows))

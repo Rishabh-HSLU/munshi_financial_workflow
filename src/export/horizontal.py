@@ -155,5 +155,23 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
                        [carried_profit, *other_income], pnl_value,
                        (profit_transfer,) if show_profit else (),
                        (loss_transfer,) if show_loss else ())
+    other_tables = list(tables[1:])
+    if statement.appropriation:
+        debits, credits = [], []
+        for partner in statement.appropriation.children:
+            for detail in leaves(partner):
+                for sign, destination, prefix in ((1, debits, "To "), (-1, credits, "By ")):
+                    value = detail.amounts if sign == 1 else _binary(zero, detail.amounts, subtract=True)
+                    if has_positive(value):
+                        destination.append(split(prefix + partner.name + " / " + detail.name,
+                                                 value, ((details[id(detail)], sign),)))
+        if has_positive(statement.net_profit) or not has_negative(statement.net_profit):
+            credits.insert(0, split("By Profit for the year transferred", statement.net_profit, ((result, 1),)))
+        if has_negative(statement.net_profit):
+            debits.insert(0, split("To Loss for the year transferred", _binary(zero, statement.net_profit, subtract=True), ((result, -1),)))
+        appropriation_total = add([positive(detail.amounts) for partner in statement.appropriation.children
+                                   for detail in leaves(partner)] + [positive(_binary(zero, statement.net_profit, subtract=True))])
+        account = make_account(statement.appropriation.name, debits, credits, appropriation_total)
+        other_tables = [account if table.title == statement.appropriation.name else table for table in other_tables]
     return (Table(left.title, HEADERS, tuple(lrows)), Table(right.title, HEADERS, tuple(rrows)),
-            [*([trading] if has_trading else []), pnl, *tables[1:]])
+            [*([trading] if has_trading else []), pnl, *other_tables])

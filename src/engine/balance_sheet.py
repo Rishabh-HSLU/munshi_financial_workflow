@@ -70,6 +70,8 @@ class PartnerTerms:
     ratio_percent: Decimal
     interest_on_capital: PeriodAmounts = PeriodAmounts(ZERO)
     remuneration: PeriodAmounts = PeriodAmounts(ZERO)
+    commission: PeriodAmounts = PeriodAmounts(ZERO)
+    interest_on_drawings: PeriodAmounts = PeriodAmounts(ZERO)
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +157,7 @@ def _validate_partners(
         if not ZERO <= ratio <= HUNDRED:
             raise ValueError(f"Invalid ratio for partner {name!r}")
         ratios.append(ratio)
-        for amounts in (terms.interest_on_capital, terms.remuneration):
+        for amounts in (terms.interest_on_capital, terms.remuneration, terms.commission, terms.interest_on_drawings):
             if amounts.cy < 0 or (amounts.py is not None and (zero.py is None or amounts.py < 0)):
                 raise ValueError(f"Invalid appropriation amounts for partner {name!r}")
     if sum(ratios, ZERO) != HUNDRED:
@@ -172,8 +174,11 @@ def _allocate_profit(
         fixed[name] = []
         for label, supplied in (
             ("Interest on capital", terms.interest_on_capital), ("Remuneration", terms.remuneration),
+            ("Commission", terms.commission), ("Less: Interest on drawings", terms.interest_on_drawings),
         ):
             amounts = PeriodAmounts(supplied.cy, None if zero.py is None else supplied.py or ZERO)
+            if label == "Less: Interest on drawings":
+                amounts = _binary(zero, amounts, subtract=True)
             fixed[name].append(LedgerDetail(label, amounts))
             residual = _binary(residual, amounts, subtract=True)
     allocations = []
@@ -223,7 +228,9 @@ def compile_balance_sheet(
     for terms in (partners or {}).values():
         values.extend((_money(terms.ratio_percent, "Partner ratio"),
                        terms.interest_on_capital.cy, terms.interest_on_capital.py or ZERO,
-                       terms.remuneration.cy, terms.remuneration.py or ZERO))
+                       terms.remuneration.cy, terms.remuneration.py or ZERO,
+                       terms.commission.cy, terms.commission.py or ZERO,
+                       terms.interest_on_drawings.cy, terms.interest_on_drawings.py or ZERO))
     if isinstance(source, ValidationReport):
         for plug in source.suspense_plugs:
             values.extend((_money(plug.debit, "Suspense debit"), _money(plug.credit, "Suspense credit")))
@@ -328,11 +335,12 @@ def _compile(
     appropriation = None
     if partners is not None:
         if entity_type == "llp" and any(value for terms in partners.values()
-                                        for supplied in (terms.remuneration, terms.interest_on_capital)
+                                        for supplied in (terms.remuneration, terms.interest_on_capital, terms.commission, terms.interest_on_drawings)
                                         for value in (supplied.cy, supplied.py)):
             raise ValueError("LLP remuneration and interest must be booked in P&L ledgers, not appropriated")
         target = "Current Account" if entity_type == "llp" else "Partners' current accounts"
-        appropriation = _allocate_profit(profit, partners, zero, buckets[target])
+        allocation = _allocate_profit(profit, partners, zero, buckets[target])
+        appropriation = allocation if entity_type == "partnership" else None
     else:
         target = {"company_schedule_iii": "Reserves and surplus", "npo": "Capital fund",
                   "llp": "Current Account", "partnership": "Partners' current accounts"}.get(entity_type, "Proprietor's capital")
