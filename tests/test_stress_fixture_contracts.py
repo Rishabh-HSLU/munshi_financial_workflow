@@ -35,3 +35,19 @@ class StressFixtureContracts(unittest.TestCase):
         self.assertEqual(result['ingest'],200)
         self.assertEqual(result['compile'],200)
         self.assertTrue(result['tie_out'])
+
+    def test_complete_run_does_not_reuse_old_http_evidence(self):
+        path=stress.ROOT/'tests/fixtures/indian_trial_balance.xlsx'
+        def browser(path, strict, trace, **kwargs):
+            with (stress.ui.OUT/'http.jsonl').open('a') as stream:
+                stream.write('{"status":200}\n')
+            trace.update(status='pass',dom={'text':'CA review'})
+        with TemporaryDirectory(dir=stress.ROOT/'reports') as directory:
+            out=Path(directory);folder=out/('000-'+path.stem);folder.mkdir()
+            (folder/'http.jsonl').write_text('{"status":500,"stale":true}\n')
+            with patch.object(stress,'OUT',out),patch.object(stress,'datasets',return_value=[path]), \
+                 patch.object(stress,'backend',return_value={'tie_out':True}), \
+                 patch.object(stress,'dataset_backtest',return_value={'status':'pass'}), \
+                 patch.object(stress.ui,'run',side_effect=browser):
+                self.assertEqual(stress.main(['--strict']),0)
+            self.assertNotIn('stale',(folder/'http.jsonl').read_text())

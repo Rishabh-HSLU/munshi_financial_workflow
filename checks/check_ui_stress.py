@@ -154,7 +154,9 @@ def main(argv=None):
         row = {'dataset': str(path.relative_to(ROOT)), 'layer': 'backend', 'nature': None,
                'reason': '', 'status': 'fail'}
         folder = OUT / f'{index:03}-{path.stem}'
-        folder.mkdir(exist_ok=True)
+        if folder.exists():
+            shutil.rmtree(folder)
+        folder.mkdir()
         trace = {'console_errors': [], 'page_errors': [], 'http_errors': [], 'http_responses': [],
                  'dom_checks': [], 'screenshots': [], 'status': 'fail'}
         failures = []
