@@ -120,6 +120,6 @@ vm.runInContext(BODY,context);
  overrides={'Customer credit':{head:'Trade receivables',ca_approved:true}};
  attention(result);
  const texts=$('attention-list').children.flatMap(g=>g.children[1].children.map(li=>li.children[0].textContent));
- assert.equal(texts.filter(t=>t.includes('Customer credit') && t.includes('abnormal_sign')).length,1);
+ assert.equal(texts.filter(t=>t.includes('Customer credit') && t.includes('Unexpected balance sign')).length,1);
  assert.equal($('attention').textContent,'1 items need your attention');
  """)
