@@ -1,15 +1,21 @@
 """Track 6: every repository dataset through local ASGI and Chrome, with mock AI."""
 import argparse
+from dataclasses import asdict
+from datetime import datetime
+from hashlib import sha256
 from decimal import Decimal as D
 import json
 import os
 import re
+import shutil
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import subprocess
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from checks import check_ui_legibility as ui
+from checks.backtest import Budget, run_case
 from checks.overnight_gate import enabled
 from src.api.main import app
 
@@ -39,7 +45,62 @@ def tie_out(statement):
             raise ValueError(f'{period}: Final is not exactly balanced and clear of review')
 
 
-def backend(path, expected_rejection=None):
+def period_for(path):
+    """Reuse only the corpus's verified transcription for this exact input/source."""
+    for manifest_path in sorted((ROOT / 'tests/fixtures/backtest').glob('*/manifest.json')):
+        manifest = json.loads(manifest_path.read_text())
+        inputs = manifest['inputs']
+        exact = [p for p in inputs if (manifest_path.parent / p.get('file', p.get('pdf', ''))).resolve() == path.resolve()]
+        source = ((manifest_path.parent / manifest['source_file']) if 'source_file' in manifest
+                  else manifest_path.parent.parent / 'raw' / (manifest_path.parent.name + '.pdf'))
+        if not exact and source.resolve() == path.resolve() and len(inputs) == 1:
+            exact = inputs
+        if exact:
+            if sha256(source.read_bytes()).hexdigest() != manifest['source_sha256']:
+                raise ValueError('Verified OCR publisher source hash mismatch')
+            return dict(exact[0])
+    return {}
+
+
+def dataset_backtest(path, folder, period, contract, financial_year=None):
+    """Exercise the actual F11 validation runner for every inventoried file."""
+    case = folder / ('stress-' + sha256(str(path.relative_to(ROOT)).encode()).hexdigest()[:16])
+    if case.exists():
+        shutil.rmtree(case)
+    case.mkdir()
+    source = case / ('input' + path.suffix.lower())
+    shutil.copyfile(path, source)
+    today = datetime.now(ZoneInfo('Asia/Kolkata')).date()
+    year = today.year - (today.month < 4)
+    header = financial_year or {}
+    entry = dict(period, file=source.name,
+                 fy_start=period.get('fy_start', header.get('financial_year_start', f'{year}-04-01')),
+                 fy_end=period.get('fy_end', header.get('financial_year_end', f'{year+1}-03-31')))
+    opening = contract.get('category') == 'opening_difference'
+    manifest = dict(source_file=source.name, source_sha256=sha256(source.read_bytes()).hexdigest(),
+                    expected_outcome='reject_opening_difference' if opening else 'validate', inputs=[entry])
+    if opening:
+        manifest['expected_reason'] = 'opening'
+    (case / 'manifest.json').write_text(json.dumps(manifest) + '\n')
+    row = run_case(case, mode='mock', budget=Budget(D(0)), debug_root=folder / 'backtest_debug')
+    evidence = asdict(row)
+    expected = contract.get('pattern')
+    if expected and row.status == 'pass' and not opening:
+        raise ValueError('Backtest accepted a dataset required to reject')
+    accepted = row.status == 'fail' and expected and (re.search(expected, row.reason, re.I) or
+        (contract.get('category') == 'offline_ocr_unavailable' and row.nature == 'fixture_contract_error'
+         and 'No verified mock transcription' in row.reason))
+    if accepted:
+        evidence['observed_status'] = row.status
+        evidence['status'] = 'expected_rejection'
+    elif row.status != 'pass':
+        raise ValueError('Backtest ' + str(row.nature) + ': ' + row.reason)
+    if D(row.cost_inr) != 0:
+        raise ValueError('Mock dataset backtest incurred a non-zero cost')
+    return evidence
+
+
+def backend(path, expected_rejection=None, expected_total=None):
     with TestClient(app) as client:
         response = client.post('/ingest', files={'file': (path.name, path.read_bytes())},
                                data={'source_doc_id': path.stem, 'user_id': 'stress-offline'})
@@ -54,11 +115,20 @@ def backend(path, expected_rejection=None):
                 continue
             if sum(D(row[period + '_debit']) - D(row[period + '_credit']) for row in tb['lines']) != 0:
                 raise ValueError(f'{period}: ingestion does not balance')
-        compiled = client.post('/compile', json={'trial_balance': tb, 'mode': 'draft', 'mappings': {}})
+        total = sum(D(row['current_year_debit']) for row in tb['lines'])
+        if expected_total is not None and total != D(expected_total):
+            raise ValueError('Closing leaf total differs from verified corpus reference')
+        detected = client.post('/detect-entity', json={'trial_balance': tb})
+        if detected.status_code != 200:
+            raise ValueError(f'/detect-entity HTTP {detected.status_code}')
+        detection = detected.json()
+        entity = 'proprietorship' if detection.get('ambiguous') else detection['entity_type']
+        compiled = client.post('/compile', json={'trial_balance': tb, 'entity_type': entity, 'mode': 'draft', 'mappings': {}})
         if compiled.status_code != 200:
             raise ValueError(f'/compile HTTP {compiled.status_code}: {compiled.text[:500]}')
         tie_out(compiled.json())
-        return {'ingest': response.status_code, 'compile': compiled.status_code, 'tie_out': True}
+        return {'ingest': response.status_code, 'compile': compiled.status_code, 'tie_out': True,
+                'leaf_total': str(total), 'financial_year': tb['header']}
 
 
 def main(argv=None):
@@ -75,7 +145,12 @@ def main(argv=None):
         raise ValueError('Track 6 requires at least one dataset')
     expectations = json.loads((ROOT / 'tests/fixtures/ui_stress_expectations.json').read_text())
     for index, path in enumerate(paths):
-        expected = expectations.get(str(path.relative_to(ROOT)))
+        contract = expectations.get(str(path.relative_to(ROOT)), {})
+        if isinstance(contract, str):
+            contract = {'pattern': contract, 'category': 'opening_difference'}
+        expected = contract.get('pattern')
+        period = period_for(path)
+        mock = json.dumps({'rows': period['mock_rows'], 'grand_total': None}) if 'mock_rows' in period else 'Mock response'
         row = {'dataset': str(path.relative_to(ROOT)), 'layer': 'backend', 'nature': None,
                'reason': '', 'status': 'fail'}
         folder = OUT / f'{index:03}-{path.stem}'
@@ -84,11 +159,15 @@ def main(argv=None):
                  'dom_checks': [], 'screenshots': [], 'status': 'fail'}
         failures = []
         with patch.dict(os.environ, {'AI_PROVIDER': 'mock', 'USD_TO_INR_RATE': '85',
-                                     'AI_USAGE_LEDGER': str(folder / 'usage.jsonl')}):
+                                     'AI_USAGE_LEDGER': str(folder / 'usage.jsonl'), 'AI_MOCK_RESPONSE': mock}):
             try:
-                row['backend'] = backend(path, expected)
+                row['backend'] = backend(path, expected, period.get('expected_leaf_total'))
             except Exception as exc:
                 failures.append({'layer': 'backend', 'nature': 'deterministic_bug', 'reason': str(exc)})
+            try:
+                row['backtest'] = dataset_backtest(path, folder, period, contract, row.get('backend', {}).get('financial_year'))
+            except Exception as exc:
+                failures.append({'layer': 'backtest', 'nature': 'deterministic_bug', 'reason': str(exc)})
             # Even backend rejects must reach Chrome: no untested dataset is called passed.
             try:
                 with patch.object(ui, 'OUT', folder):
@@ -104,11 +183,14 @@ def main(argv=None):
         if failures:
             row.update(failures[0])
         else:
-            row.update(status='pass', reason='ASGI ingestion/compile tie-outs and Chrome HTTP/JS/layout/jargon passed')
+            row.update(status='pass', outcome='expected_rejection' if expected else 'accepted',
+                       reason='ASGI + F11 backtest + Chrome passed' + (' explicit rejection: ' + contract.get('reason', expected) if expected else ' exact draft tie-outs and HTTP/JS/layout/jargon checks'))
         rows.append(row)
         print(json.dumps(row), flush=True)
     (OUT / 'results.json').write_text(json.dumps({'provider': 'mock', 'cost_inr': '0',
-                                                'discovered': len(paths), 'tested': len(rows), 'cases': rows}, indent=2) + '\n')
+                                                'discovered': len(paths), 'tested': len(rows),
+                                                'accepted': sum(r.get('outcome') == 'accepted' for r in rows),
+                                                'expected_rejections': sum(r.get('outcome') == 'expected_rejection' for r in rows), 'cases': rows}, indent=2) + '\n')
     return int(any(r['status'] != 'pass' for r in rows))
 
 

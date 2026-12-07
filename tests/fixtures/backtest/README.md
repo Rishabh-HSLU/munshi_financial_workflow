@@ -68,3 +68,20 @@ fixtures, and writes per-dataset backend/CDP evidence under `reports/ui_stress/`
 rejections by reason; other failures remain failures. The sweep runs with mock
 AI against real local ASGI/Chrome, never Cohere. Preview with
 `uv run python -m checks.check_ui_stress --strict`; activation runs it in init.
+
+## Complete overnight dataset sweep
+
+Track 6 reuses verified `mock_rows` only for the matching extracted input or a
+single-period publisher source, after checking its publisher SHA-256. The local
+ASGI server and Chrome receive the same canonical mock response. Ambiguous
+legal forms use the UI's explicit provisional Proprietorship override for draft
+compilation. Every dataset also reaches `checks.backtest.run_case` in mock
+validation mode through a generated, hash-checked manifest under `reports/`.
+The original eight-case mock backtest still exercises its complete export scope.
+
+`tests/fixtures/ui_stress_expectations.json` records narrow, per-file rejection
+patterns and reasons. A missing verified OCR transcription tests safe refusal,
+not OCR accuracy or successful ingestion; the review sign-off workbook is not
+a TB input. Opening differences must remain rejected. These outcomes are
+reported separately from accepted inputs, with the original backtest failure
+attribution retained. No live OCR coverage is claimed.

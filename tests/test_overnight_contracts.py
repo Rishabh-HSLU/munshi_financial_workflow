@@ -230,10 +230,12 @@ class StressHarnessTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(stress, 'OUT', Path(directory)), \
              patch.object(stress, 'datasets', return_value=paths), \
              patch.object(stress, 'backend', side_effect=[ValueError('backend discrepancy'), {'tie_out': True}]) as backend, \
+             patch.object(stress, 'dataset_backtest', return_value={'status': 'pass'}) as backtest, \
              patch.object(stress.ui, 'run', side_effect=browser) as chrome:
             self.assertEqual(stress.main(['--strict']), 1)
             self.assertEqual(backend.call_count, 2)
             self.assertEqual(chrome.call_count, 2)
+            self.assertEqual(backtest.call_count, 2)
             result = json.loads((Path(directory) / 'results.json').read_text())
             self.assertEqual((result['discovered'], result['tested']), (2, 2))
             self.assertEqual(result['cases'][0]['reason'], 'backend discrepancy')

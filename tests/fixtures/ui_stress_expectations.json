@@ -1,4 +1,102 @@
 {
-  "tests/fixtures/opening_difference_trial_balance.xlsx": "opening.*difference|difference.*opening",
-  "tests/fixtures/backtest/raw/salafi_scanned_opening_diff.pdf": "opening.*difference|difference.*opening"
+  "tests/fixtures/opening_difference_trial_balance.xlsx": {
+    "pattern": "opening.*difference|difference.*opening",
+    "category": "opening_difference",
+    "reason": "Known nonzero opening difference must remain a hard rejection."
+  },
+  "tests/fixtures/backtest/raw/salafi_scanned_opening_diff.pdf": {
+    "pattern": "opening.*difference|difference.*opening",
+    "category": "opening_difference",
+    "reason": "Known nonzero opening difference must remain a hard rejection."
+  },
+  "tests/fixtures/backtest/CA_REVIEW_PACK.xlsx": {
+    "pattern": "could not find account and debit/credit columns|Multiple worksheets contain Trial Balances",
+    "category": "non_trial_balance",
+    "reason": "Review sign-off workbook contains evidence and reference figures, not an input Trial Balance."
+  },
+  "tests/fixtures/backtest/apeejay_audited_tb/trial_balance_2023.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/apeejay_audited_tb/trial_balance_2024.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/company_01_icai_haria/74715bos60485-inter-p1-cp11-u1.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/company_02_bsptcl_large/05-Jan-2019-19_ANNEXURES RELATED WITH REVISED PETITION.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/company_04_scanned_pdf/financials-full-set-project7.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/company_05_mfl_trading_scan/Balance-Sheet-of-Subsidiary-2024-MFL-TRADING.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/mes_institute_multipage_tb/trial_balance.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/partnership_01_icai_english/MTP_12_20_QUESTIONS_1696595034.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/proprietorship_01_icai_english/88110bos-aps2240-ch7u1.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/proprietorship_02_icai_hindi/88866bos-aps2798-ch7u1.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/raw/apeejay_audited_tb.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/raw/mes_institute_multipage_tb.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/tally_comparative_screenshot/Tally-2.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/tally_karnataka_group_report/01032016.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/trap_01_opening_diff_reject/6.2.2-Implementation-of-E-Governance-1.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/backtest/trial_balance_ndmc_2019_20/Trial balance 2019-2020.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  },
+  "tests/fixtures/blank_text_trial_balance.pdf": {
+    "pattern": "AI PDF extraction returned invalid JSON: Expected a JSON object or array",
+    "category": "offline_ocr_unavailable",
+    "reason": "No verified offline OCR transcription exists for this dataset; require safe refusal. This does not demonstrate successful extraction."
+  }
 }
