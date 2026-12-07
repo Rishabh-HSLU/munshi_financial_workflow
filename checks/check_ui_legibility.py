@@ -22,17 +22,17 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from checks.lint_gui_contract import F15A_HOOKS
+from checks.lint_gui_contract import F15A_HOOKS, F15B_HOOKS
 
 OUT = ROOT / 'reports/ui_legibility'
 DEFAULT_TB = ROOT / 'tests/fixtures/indian_trial_balance.xlsx'
 
 
-def strict_enabled(catalog):
-    return any(str(f['id']) in {'15a', 'F15a'} and f['passes'] is True for f in catalog)
+def strict_enabled(catalog, feature="15a"):
+    return any(str(f['id']) in {feature, "F" + feature} and f['passes'] is True for f in catalog)
 
 
-def assess(trace, dom, strict):
+def assess(trace, dom, strict, strict_f15b=False):
     """Pure acceptance rules shared by live execution and offline regression tests."""
     checks = []
 
@@ -74,6 +74,15 @@ def assess(trace, dom, strict):
               'Label the PDF refresh button Refresh PDF.')
         check('auto-refresh-label', 'auto-refresh' in hooks.get('auto-refresh-pdf', {}).get('label', '').lower(),
               'Give the toggle a visible or accessible Auto-refresh label.')
+    if strict_f15b:
+        for hook in F15B_HOOKS:
+            item = dom.get('hooks', {}).get(hook, {})
+            check(hook, item.get('count') == 1 and item.get('visible') and item.get('typed'),
+                  f'Expose one visible, correctly typed {hook} hook.')
+        evidence = trace.get('f15b', {})
+        for name in ('grouped-attention', 'refresh-click', 'auto-refresh-toggle', 'jump-to-line'):
+            check(name, evidence.get(name) is True,
+                  f'Complete F15b {name} behavior; inspect f15b evidence and UI_BLUEPRINT.md.')
     trace['dom_checks'] = checks
     trace['status'] = 'pass' if all(c['status'] == 'pass' for c in checks) else 'fail'
     return trace['status'] == 'pass'
@@ -201,7 +210,7 @@ DOM = r"""(() => {
    const matches=document.querySelectorAll(`[data-testid="${hook}"]`), e=matches[0];
    if(!e) continue;
    const tag=e.tagName.toLowerCase();
-   const typed=hook==='pdf-preview'?tag==='iframe':hook==='refresh-pdf'?tag==='button':
+   const typed=F15BTAGS[hook]?F15BTAGS[hook].includes(tag):hook==='pdf-preview'?tag==='iframe':hook==='refresh-pdf'?tag==='button':
      hook==='auto-refresh-pdf'?((tag==='input'&&e.type==='checkbox')||e.getAttribute('role')==='switch'):
      ['div','section','main','article','aside','form','label','input'].includes(tag);
    const label=e.getAttribute('aria-label')||[...(e.labels||[])].map(x=>x.innerText).join(' ')||e.innerText||'';
@@ -213,7 +222,69 @@ DOM = r"""(() => {
      (e.tagName==='FOOTER' || e.getAttribute('role')==='contentinfo' || s.bottom!=='auto'));
  }).map(e => ({element:e.id?'#'+e.id:e.tagName.toLowerCase(),visible:visible(e),...box(e)}));
  return {text:document.body.innerText,hooks,footers};
-})()""".replace('HOOKS', json.dumps(list(F15A_HOOKS)))
+})()""".replace('HOOKS', json.dumps(list(F15A_HOOKS) + list(F15B_HOOKS))).replace('F15BTAGS', json.dumps({k: sorted(v) for k, v in F15B_HOOKS.items()}))
+
+
+def exercise_f15b(cdp, trace):
+    """Drive real controls; accept only observed replacement, toggle and navigation."""
+    evidence = trace['f15b'] = {}
+    evidence['grouped-attention'] = cdp.js(r"""(() => {
+      const root=document.querySelector('[data-testid=attention-list]');
+      const visible=e=>!!e && e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}) && e.getBoundingClientRect().height>0;
+      if(!visible(root)) return false;
+      const groups=[...root.querySelectorAll('details,section,[role=group]')];
+      return groups.length>0 && groups.every(g=> {
+        const lists=[...g.querySelectorAll('ul,ol')];
+        return visible(g) && (g.tagName!=='DETAILS'||g.open) && lists.length>0 && lists.every(l=> {
+          const items=[...l.children].filter(e=>e.tagName==='LI');
+          return visible(l) && items.length>0 && items.every(e=>visible(e) &&
+            /what/i.test(e.innerText) && /why/i.test(e.innerText) &&
+            [...e.querySelectorAll('a,button')].some(a=>visible(a)&&/1.click fix/i.test(a.innerText)));
+        });
+      });
+    })()""")
+    preview = "document.querySelector('[data-testid=pdf-preview]')"
+    before = cdp.js(preview + '.src')
+    cdp.js("document.querySelector('[data-testid=refresh-pdf]').click()")
+    def wait_pdf(previous):
+        cdp.wait(f"""(() => {{const e={preview}; return !!e.src && e.src!=={json.dumps(previous)} &&
+          window.__legibilityFrames.get(e)===e.src;}})()""")
+        return cdp.js(f"""(async () => {{const r=await fetch({preview}.src); return r.ok &&
+          r.headers.get('content-type')?.split(';')[0]==='application/pdf' &&
+          (await r.blob()).size>5 && (await (await fetch({preview}.src)).text()).startsWith('%PDF-');}})()""")
+    evidence['refresh-click'] = wait_pdf(before)
+    toggle = "document.querySelector('[data-testid=auto-refresh-pdf]')"
+    checked = f"({toggle}.checked ?? ({toggle}.getAttribute('aria-checked')==='true'))"
+    initially_off = cdp.js(checked) is False
+    cdp.js(toggle + '.click()')
+    on = cdp.js(checked) is True
+    before = cdp.js(preview + '.src')
+    cdp.js("""(() => {const e=document.querySelector('#entity-name');
+      e.value+=' sensor'; e.dispatchEvent(new Event('change',{bubbles:true}));})()""")
+    automatic_pdf = wait_pdf(before)
+    cdp.js(toggle + '.click()')
+    evidence['auto-refresh-toggle'] = initially_off and on and automatic_pdf and cdp.js(checked) is False
+    evidence['jump-to-line'] = cdp.js(r"""(async () => {
+      const root=document.querySelector('[data-testid=attention-list]');
+      if(!root) return false;
+      const controls=[...root.querySelectorAll('a[href^="#"],button[data-target]')];
+      const onscreen=e=>{const r=e.getBoundingClientRect();return r.top>=0&&r.bottom<=innerHeight&&
+        e.checkVisibility({checkVisibilityCSS:true});};
+      const positions=()=>[window.scrollY,...[...document.querySelectorAll('*')].map(e=>e.scrollTop)];
+      for(const control of controls) {
+        const id=control.dataset.target || decodeURIComponent(control.hash.slice(1));
+        const target=document.getElementById(id);
+        if(!target || onscreen(target)) continue;
+        control.scrollIntoView({block:'center'});
+        if(onscreen(target)) continue;
+        const before=positions(); control.click();
+        await new Promise(r=>setTimeout(r,700));
+        const after=positions();
+        return onscreen(target) && (document.activeElement===target || target.contains(document.activeElement)) &&
+          before.some((v,i)=>v!==after[i]);
+      }
+      return false;
+    })()""")
 
 
 def serve(fd, log_path):
@@ -232,7 +303,7 @@ def serve(fd, log_path):
     uvicorn.run(logged, fd=fd, log_level='warning', access_log=False)
 
 
-def run(tb, strict, trace):
+def run(tb, strict, trace, strict_f15b=False):
     chrome_path = shutil.which('google-chrome')
     if not chrome_path:
         raise RuntimeError('Install google-chrome on PATH to run the live legibility sensor.')
@@ -258,7 +329,7 @@ def run(tb, strict, trace):
                             break
                     except OSError:
                         if server.poll() is not None or time.monotonic() > deadline:
-                            raise RuntimeError('App startup failed. Inspect server.log.')
+                            raise RuntimeError('App startup failed. Inspect server.log.') from None
                         time.sleep(.1)
                 chrome = subprocess.Popen([chrome_path, '--headless=new', '--remote-debugging-port=0',
                                            '--remote-debugging-address=127.0.0.1', f'--user-data-dir={profile}',
@@ -303,6 +374,8 @@ def run(tb, strict, trace):
                 else:
                     cdp.wait('''(() => { const e=document.querySelector('[data-testid=pdf-preview]');
                       return e && !!e.getAttribute('src') && window.__legibilityFrames.get(e)===e.src; })()''')
+                if strict_f15b:
+                    exercise_f15b(cdp, trace)
                 # Let response, exception and iframe load events settle while pumping CDP.
                 cdp.js('new Promise(resolve => setTimeout(resolve, 750))')
             finally:
@@ -321,7 +394,7 @@ def run(tb, strict, trace):
                             preview['loaded_pdf'] = any(r['url'] == src and r['status'] < 400 and
                                                         r.get('mimeType') == 'application/pdf' for r in trace['http_responses'])
                         trace['dom'] = dom
-                        assess(trace, dom, strict)
+                        assess(trace, dom, strict, strict_f15b)
                     except Exception as exc:
                         trace['evidence_failure'] = str(exc)
                         trace['status'] = 'fail'
@@ -341,16 +414,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tb', type=Path, default=DEFAULT_TB, help='Existing .xlsx fixture (default: tests/fixtures/indian_trial_balance.xlsx)')
     parser.add_argument('--strict-f15a', action='store_true', help='Require visible F15a hooks and loaded PDF; automatic when F15a passes')
+    parser.add_argument('--strict-f15b', action='store_true', help='Require F15b attention and interaction behavior; automatic when F15b passes')
     args = parser.parse_args(argv)
     strict = args.strict_f15a or strict_enabled(json.loads((ROOT / 'feature_list.json').read_text()))
+    strict_f15b = args.strict_f15b or strict_enabled(json.loads((ROOT / 'feature_list.json').read_text()), '15b')
     OUT.mkdir(parents=True, exist_ok=True)
     for name in ('01_initial.png', '02_after_upload.png', 'http.jsonl'):
         (OUT / name).unlink(missing_ok=True)
-    trace = {'layer': 'ui_legibility', 'status': 'fail', 'strict_f15a': strict,
+    trace = {'layer': 'ui_legibility', 'status': 'fail', 'strict_f15a': strict, 'strict_f15b': strict_f15b,
              'console_errors': [], 'page_errors': [], 'http_errors': [], 'http_responses': [],
              'dom_checks': [], 'screenshots': []}
     try:
-        run(args.tb.resolve(), strict, trace)
+        run(args.tb.resolve(), strict, trace, strict_f15b)
     except Exception as exc:
         trace['status'] = 'fail'
         trace['failure'] = str(exc)

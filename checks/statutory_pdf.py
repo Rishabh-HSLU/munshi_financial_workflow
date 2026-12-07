@@ -13,7 +13,6 @@ from checks.statutory_layout import (
     Item,
     line,
     money,
-    numbers,
     require,
     verify_balance,
     verify_movement,

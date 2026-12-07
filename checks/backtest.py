@@ -285,7 +285,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
                         period["pdf"], source_doc_id=source_id, user_id="system",
                         entity_name=manifest.get("entity_name", directory.name), financial_year_start=period["fy_start"],
                         financial_year_end=period_end, scanned_tally_layout=period.get("scanned_tally_layout"),
-                        on_text_extracted=lambda pages: trace.update(text_pages=pages),
+                        on_text_extracted=lambda pages, trace=trace: trace.update(text_pages=pages),
                     )
                 except OpeningDifferenceError as exc:
                     if outcome == "reject_opening_difference" and manifest["expected_reason"].casefold() in str(exc).casefold():

@@ -117,5 +117,12 @@
     "description": "Subset 1 of the locked Phase A UI blueprint in docs/references/UI_BLUEPRINT.md. Provide a single drop zone with no mandatory source_doc_id or FY form blocking upload; derive source_doc_id from the filename and infer FY/entity with editable smart defaults when not inferable. Show an Overleaf split-screen with an interactive statement on the left and an immediate, live unwatermarked PDF preview on the right while preserving draft export gates, hard Opening Difference rejection, deterministic Assets = Liabilities + Equity checks, and quarantine reconciliation/JSON metadata. Review status lives in the UI attention summary and JSON metadata; PDF/Excel previews and downloads carry no visual review watermark. Update left-hand numbers instantly; default to 1-click Refresh PDF, offer an Auto-refresh PDF toggle, and provide 1-click PDF/Excel downloads. Expose the stable data-testid hooks documented in the blueprint.",
     "mode": "deterministic",
     "passes": true
+  },
+  {
+    "id": "15b",
+    "name": "Attention Strip, Grouped Sub-Lists & Jump-to-Line",
+    "description": "Decisions #3 and #6 of docs/references/UI_BLUEPRINT.md: quiet attention count strip, expanded grouped What \u00b7 Why \u00b7 1-Click Fix sub-lists, and jump-to-line scroll/focus on the statement line or relevant header badge. Verify Refresh PDF click and Auto-refresh PDF toggle behavior with the gated Chrome sensor.",
+    "mode": "deterministic",
+    "passes": false
   }
 ]

@@ -27,6 +27,28 @@ F15A_HOOKS = {
     'auto-refresh-pdf': 'add a checkbox or role="switch" control with data-testid="auto-refresh-pdf"',
 }
 
+F15B_HOOKS = {
+    'attention-strip': {'div', 'section', 'aside', 'header', 'p'},
+    'attention-list': {'div', 'section', 'aside', 'ul', 'ol'},
+}
+
+
+def f15b_violations(static: Path) -> list[str]:
+    parser = ShellMarkup()
+    try:
+        for path in sorted(static.rglob('*')):
+            if path.is_file() and not path.is_symlink() and path.suffix in {'.html', '.js'}:
+                parser.feed(path.read_text(encoding='utf-8'))
+                parser.close()
+    except UnicodeDecodeError:
+        return ['F15b markup rule broken: invalid UTF-8. Fix: save static markup as UTF-8.']
+    errors = []
+    for hook, tags in F15B_HOOKS.items():
+        matches = [tag for tag, attrs in parser.elements if attrs.get('data-testid') == hook]
+        if len(matches) != 1 or matches[0] not in tags:
+            errors.append(f'F15b attention hook rule broken: {hook}. Fix: expose one data-testid="{hook}" on {", ".join(sorted(tags))}.')
+    return errors
+
 
 class ShellMarkup(HTMLParser):
     """Inspect actual tags, including declarative tags in JS templates, not comments."""
@@ -82,9 +104,12 @@ def violations(root: Path, routes) -> list[str]:
         return ['F15 catalog rule broken: F15 is missing. Fix: add the deterministic F15 target with passes=false.']
     static = root / 'src/api/static'
     shell_active = any(str(f['id']) in {'15a', 'F15a'} and f['passes'] is True for f in catalog)
-    if not static.exists() and not feature['passes'] and not shell_active:
+    attention_active = any(str(f['id']) in {'15b', 'F15b'} and f['passes'] is True for f in catalog)
+    if not static.exists() and not feature['passes'] and not shell_active and not attention_active:
         return []
     errors = f15a_violations(static) if shell_active else []
+    if attention_active:
+        errors.extend(f15b_violations(static))
     for path in sorted((root / 'src/api').rglob('*.py')):
         try:
             tree = ast.parse(path.read_text(encoding='utf-8'), filename=str(path))

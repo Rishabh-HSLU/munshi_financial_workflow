@@ -11,10 +11,12 @@ for utility in pdftotext pdftoppm; do
 done
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/munshi-uv-cache}"
+export HYPOTHESIS_STORAGE_DIRECTORY="$PWD/reports/hypothesis"
 export AI_PROVIDER=mock
 export USD_TO_INR_RATE=85.00
 
 uv sync
+uv run ruff check
 uv run python checks/lint_sensor_immutability.py
 uv run python checks/lint_agent_docs.py
 uv run python checks/lint_gui_contract.py

@@ -46,10 +46,10 @@ class CompilerTests(unittest.TestCase):
         names = ("Sales", "Other Income", "Purchases", "Salaries")
         amounts = (("0", "100"), ("0", "20"), ("70", "0"), ("50", "0"))
         lines = tuple(LedgerAccountLine(name, D(debit), D(credit), "seam", TIMESTAMP)
-                      for name, (debit, credit) in zip(names, amounts))
+                      for name, (debit, credit) in zip(names, amounts, strict=True))
         suggestions = tuple(HeadSuggestion(name, head, D("0.9"), "Evidence", sub_head)
                             for name, head, sub_head in zip(names, ("Revenue", "Revenue", "Expenses", "Expenses"),
-                                                             ("Trading", "General", "Trading", "General")))
+                                                             ("Trading", "General", "Trading", "General"), strict=True))
         result = compile_balance_sheet(TrialBalance(HEADER, lines), entity_type="proprietorship",
                                        mappings={}, suggestions=suggestions)
         self.assertTrue(result.is_final_ready)

@@ -63,7 +63,7 @@ def verify_vector_page(page, rows, draft):
     heads = [i for i, row in enumerate(rows) if table_header(line(row))]
     amounts = lambda row: [w for w in row if money(w) is not None and re.search(r"[.,]", w.text)]
     require(heads or not any(amounts(r) for r in rows), f"Identify the table columns on page {page.number+1}.")
-    for i, stop in zip(heads, heads[1:] + [len(rows)]):
+    for i, stop in zip(heads, heads[1:] + [len(rows)], strict=True):
         header = rows[i]
         body = []
         for row in rows[i+1:stop]:
@@ -92,11 +92,11 @@ def verify_vector_page(page, rows, draft):
         right = min((x for x in xs if x >= bounds[-1][1]-.5), default=None)
         require(left is not None and right is not None, f"{where}: draw continuous outer vertical borders.")
         boundaries = [[left], [right]]
-        for prev, cur in zip(bounds, bounds[1:]):
+        for prev, cur in zip(bounds, bounds[1:], strict=False):
             choices = [x for x in xs if prev[1]-.5 <= x <= cur[0]+.5]
             require(choices, f"{where}: draw each column divider.")
             boundaries.append(choices)
-        def rule(y):
+        def rule(y, left=left, right=right):
             return covers([(a,b) for yy,a,b in h if abs(yy-y)<.6], left, right)
         for start, end in [(top-18, top+.5), (bottom-.5, bottom+18)]:
             require(any(start <= y <= end and rule(y) and all(
@@ -116,7 +116,7 @@ def verify_vector_page(page, rows, draft):
             verify_centered_note_column(header, body, left, right, xs, where)
         if re.search(r"notes|working note|pending ca review", " ".join(line(r) for r in rows[:i]), re.I):
             verify_note_table([w.text for w in header] + [line(r) for r in body], where)
-        for previous, following in zip(body, body[1:]):
+        for previous, following in zip(body, body[1:], strict=False):
             verify_body_rule(line(previous), line(following), any(
                 max(w.bottom for w in previous) <= y <= min(w.y for w in following)
                 and covers([(a,b)], left, right) for y,a,b in h), where)
@@ -124,7 +124,7 @@ def verify_vector_page(page, rows, draft):
             for w in row:
                 rules = sorted({round(y,2) for y,a,b in h if w.bottom-1 <= y <= w.bottom+9
                                 and a <= w.x+.5 and b >= w.right-.5})
-                double = any(.6 <= b-a <= 4 for a,b in zip(rules,rules[1:]))
+                double = any(.6 <= b-a <= 4 for a,b in zip(rules,rules[1:], strict=False))
                 disclosure = bool(re.search(r"notes|working note|pending ca review", " ".join(line(r) for r in rows[:i]), re.I))
                 grand = not disclosure and bool(GRAND.search(line(row)) or re.search(r"\bnet\s+(?:profit|surplus|loss|deficit)\b", line(row), re.I))
                 if grand and w in amounts(row):

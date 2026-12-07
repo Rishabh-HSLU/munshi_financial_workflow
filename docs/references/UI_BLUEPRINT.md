@@ -58,3 +58,25 @@ verification. The Chrome legibility sensor also checks that `#status` and visibl
 sticky/fixed footers do not overlap either pane's bounding box, initially or after
 upload; offline regression tests cover its acceptance rules. Existing F15 boundary
 checks stay active.
+
+## F15b objective and gated contract
+
+F15b is deterministic and pending (`passes: false`). Decisions #3 and #6 require
+an attention count strip and expanded grouped sub-lists with What · Why · 1-Click
+Fix text. Each fix jumps to a statement line or relevant header badge and moves
+keyboard focus to that target (use `tabindex="-1"` for non-focusable targets).
+
+| Hook | Element contract |
+| --- | --- |
+| `attention-strip` | Unique `div`, `section`, `aside`, `header` or `p` showing the attention count |
+| `attention-list` | Unique `div`, `section`, `aside`, `ul` or `ol` containing expanded groups and their sub-lists |
+
+The fast GUI sensor requires these hooks only when F15b passes. Chrome checks
+activate with `--strict-f15b` or F15b passing: both hooks must be visible after
+upload, groups must expose expanded lists, and each item must include What, Why
+and a 1-Click Fix link or button. Fix controls use `href="#target-id"` or
+`data-target="target-id"`. The sensor selects a target outside the viewport,
+clicks its fix, and verifies scrolling, visibility and keyboard focus. It also
+clicks Refresh PDF and requires a new, loaded PDF, verifies Auto-refresh starts
+off, toggles it on, edits the entity-name badge and requires automatic PDF
+replacement, then toggles it off. The default Chrome run retains F15a checks.
