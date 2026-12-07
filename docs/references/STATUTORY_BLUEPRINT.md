@@ -22,7 +22,7 @@ Run `./init.sh --strict 14a` or `./init.sh --strict 14b` for offline previews; e
 
 PDF and Excel have zero interior horizontal gridlines between normal body rows: crisp outer box, shaded header with bottom rule, continuous vertical dividers; horizontal rules only at inner roll-ups, subtotals and totals/grand totals.
 Company (Schedule III Division I) and LLP use vertical layout. Partnership, Proprietorship and NPO/Club use horizontal T-shapes matching the Bluebell Club reference images, with short amount-column total rules and inline inner-column roll-ups without empty grid columns.
-Each Note and Working Note is a standalone cleanly titled boxed table, never combined. Notes, Working Notes and Pending CA Review have no blank Note column.
+Each Note and Working Note is a standalone cleanly titled boxed table, never combined. Notes and Working Notes have no blank Note column. Review status lives in UI attention items and JSON metadata.
 CA labels never leak internal prefixes (Equity /, Assets /, Liabilities /, Statement of P&L /). Do not duplicate wrapper rows such as Current statement result directly above Net profit or loss.
 Every derived or adjusted face figure references a numbered Note or Working Note whose total ties one-to-one to the face, through live formulas in Excel.
 

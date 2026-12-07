@@ -61,10 +61,56 @@ class LegibilityTests(unittest.TestCase):
         self.assertTrue(set(sensor.F15A_HOOKS) <= failed)
 
     def strict_dom(self):
-        return {'text': 'Ready', 'hooks': {
-            hook: {'count': 1, 'visible': True, 'typed': True, 'left': 700, 'right': 699,
+        dom = {'text': 'Ready', 'footers': [], 'hooks': {
+            hook: {'count': 1, 'visible': True, 'typed': True, 'left': 20, 'right': 680,
+                   'top': 100, 'bottom': 900,
                    'loaded_pdf': True, 'label': 'Refresh PDF' if hook == 'refresh-pdf' else 'Auto-refresh'}
             for hook in sensor.F15A_HOOKS}}
+        dom['hooks']['pdf-preview'].update(left=700, right=1400)
+        return dom
+
+    def test_footer_overlap_rejects_each_pane_in_both_snapshots(self):
+        for hook in ('statement-pane', 'pdf-preview'):
+            for phase in ('initial', 'after-upload'):
+                for element in ('#status', 'footer', '#sticky-summary'):
+                    with self.subTest(hook=hook, phase=phase, element=element):
+                        dom = self.strict_dom()
+                        initial = self.strict_dom()
+                        self.trace['initial_dom'] = initial
+                        snapshot = initial if phase == 'initial' else dom
+                        pane = snapshot['hooks'][hook]
+                        snapshot['footers'] = [dict(element=element, visible=True,
+                            left=pane['left'] + 10, right=pane['right'] - 10, top=880, bottom=930)]
+                        self.assertFalse(sensor.assess(self.trace, dom, True))
+                        failed = [c for c in self.trace['dom_checks'] if c['status'] == 'fail']
+                        self.assertEqual([c['name'] for c in failed], [f'footer-clear-{hook}'])
+                        self.assertIn(f'{phase}: {element}', failed[0]['fix'])
+
+    def test_footer_geometry_allows_clear_edges_hidden_and_absent_footers(self):
+        for geometry in (
+            dict(left=0, right=1440, top=900, bottom=950),  # Touching bottom edge.
+            dict(left=680, right=700, top=100, bottom=900),  # Between the panes.
+            dict(left=0, right=1440, top=0, bottom=100),  # Above both panes.
+            dict(left=0, right=1440, top=880, bottom=930, visible=False),
+        ):
+            with self.subTest(geometry=geometry):
+                dom = self.strict_dom()
+                dom['footers'] = [dict(element='#status', **(dict(visible=True) | geometry))]
+                self.assertTrue(sensor.assess(self.trace, dom, True))
+
+    def test_footer_overlap_checked_without_strict_mode(self):
+        dom = self.strict_dom()
+        dom['footers'] = [dict(element='#status', visible=True,
+                               left=0, right=1440, top=880, bottom=930)]
+        self.assertFalse(sensor.assess(self.trace, dom, False))
+
+    def test_hidden_panes_do_not_overlap_footer(self):
+        dom = self.strict_dom()
+        for hook in ('statement-pane', 'pdf-preview'):
+            dom['hooks'][hook]['visible'] = False
+        dom['footers'] = [dict(element='#status', visible=True,
+                               left=0, right=1440, top=880, bottom=930)]
+        self.assertTrue(sensor.assess(self.trace, dom, False))
 
     def test_visible_loaded_split_shell_passes(self):
         self.assertTrue(sensor.assess(self.trace, self.strict_dom(), True))

@@ -44,6 +44,20 @@ def assess(trace, dom, strict):
     check('http', not trace['http_errors'], 'Fix failed routes/assets; inspect HTTP status and URL in http_errors.')
     check('raw-json', not re.search(r'\{\s*"detail"\s*:', dom.get('text', '') + trace.get('initial_dom', {}).get('text', '')),
           'Render a readable user-facing error instead of a raw {"detail":...} response.')
+    for hook in ('statement-pane', 'pdf-preview'):
+        overlaps = []
+        for phase, snapshot in (('initial', trace.get('initial_dom', {})), ('after-upload', dom)):
+            pane = snapshot.get('hooks', {}).get(hook, {})
+            if not pane.get('visible'):
+                continue
+            for footer in snapshot.get('footers', []):
+                if (footer.get('visible') and
+                        max(pane['left'], footer['left']) < min(pane['right'], footer['right']) and
+                        max(pane['top'], footer['top']) < min(pane['bottom'], footer['bottom'])):
+                    overlaps.append(f'{phase}: {footer["element"]}')
+        check(f'footer-clear-{hook}', not overlaps,
+              f'Keep #status and sticky/fixed footers clear of {hook}; reserve layout space. '
+              f'Overlaps: {", ".join(overlaps) or "none"}.')
     if strict:
         hooks = dom.get('hooks', {})
         for hook, fix in F15A_HOOKS.items():
@@ -178,20 +192,27 @@ class CDP:
 
 
 DOM = r"""(() => {
+ const box = e => { const r=e.getBoundingClientRect();
+   return {left:r.left,right:r.right,top:r.top,bottom:r.bottom}; };
  const visible = e => { const r=e.getBoundingClientRect(), s=getComputedStyle(e);
    return r.width>0 && r.height>0 && s.display!=='none' && s.visibility==='visible' && Number(s.opacity)>0 && e.checkVisibility({checkOpacity:true,checkVisibilityCSS:true}); };
  const hooks={};
  for(const hook of HOOKS) {
    const matches=document.querySelectorAll(`[data-testid="${hook}"]`), e=matches[0];
    if(!e) continue;
-   const r=e.getBoundingClientRect(), tag=e.tagName.toLowerCase();
+   const tag=e.tagName.toLowerCase();
    const typed=hook==='pdf-preview'?tag==='iframe':hook==='refresh-pdf'?tag==='button':
      hook==='auto-refresh-pdf'?((tag==='input'&&e.type==='checkbox')||e.getAttribute('role')==='switch'):
      ['div','section','main','article','aside','form','label','input'].includes(tag);
    const label=e.getAttribute('aria-label')||[...(e.labels||[])].map(x=>x.innerText).join(' ')||e.innerText||'';
-   hooks[hook]={frame_loaded:window.__legibilityFrames?.get(e)===e.src,count:matches.length,visible:visible(e),typed,left:r.left,right:r.right,label:label.trim(),src:e.src||'', loaded_pdf:false};
+   hooks[hook]={frame_loaded:window.__legibilityFrames?.get(e)===e.src,count:matches.length,visible:visible(e),typed,...box(e),label:label.trim(),src:e.src||'', loaded_pdf:false};
  }
- return {text:document.body.innerText,hooks};
+ const footers=[...document.querySelectorAll('*')].filter(e => {
+   const s=getComputedStyle(e);
+   return e.id==='status' || (['sticky','fixed'].includes(s.position) &&
+     (e.tagName==='FOOTER' || e.getAttribute('role')==='contentinfo' || s.bottom!=='auto'));
+ }).map(e => ({element:e.id?'#'+e.id:e.tagName.toLowerCase(),visible:visible(e),...box(e)}));
+ return {text:document.body.innerText,hooks,footers};
 })()""".replace('HOOKS', json.dumps(list(F15A_HOOKS)))
 
 

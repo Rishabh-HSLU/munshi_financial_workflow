@@ -36,11 +36,11 @@ Final exports still require resolved quarantine.
 
 ## F15a objective and fast contract
 
-F15 stays passing. F15a stays deterministic and `passes: false` until implemented
-and verified. Its objective is one drop zone, editable smart FY/entity defaults,
+F15 stays passing. F15a is active, deterministic and `passes: true`, with its shell
+contract enforced on every offline validation. Its scope is one drop zone, editable smart FY/entity defaults,
 the two-pane shell, live PDF preview, refresh controls and PDF/Excel downloads.
 
-Once F15a passes, the fast sensor requires these exact `data-testid` attributes
+The active fast sensor requires these exact `data-testid` attributes
 on real markup elements in `src/api/static/` (HTML or JavaScript templates):
 
 | Hook | Element contract |
@@ -53,5 +53,8 @@ on real markup elements in `src/api/static/` (HTML or JavaScript templates):
 
 No manual `source_doc_id` input may have the HTML boolean `required` attribute.
 The fast sensor checks structural hooks and this upload constraint; behavioral
-acceptance (defaults, live preview, downloads and export gates) requires UI/API
-verification before marking F15a passing. Existing F15 boundary checks stay active.
+acceptance (defaults, live preview, downloads and export gates) uses UI/API
+verification. The Chrome legibility sensor also checks that `#status` and visible
+sticky/fixed footers do not overlap either pane's bounding box, initially or after
+upload; offline regression tests cover its acceptance rules. Existing F15 boundary
+checks stay active.
