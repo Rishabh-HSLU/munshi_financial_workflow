@@ -40,7 +40,7 @@ class AttentionTests(unittest.TestCase):
    overrides={};suggestions=[{ledger_name:'Bank',head:'Cash',confidence,rationale:'<img src=x onerror=alert(1)> Cash evidence'}];
    render();attention(result);
    const item=attentionItems(result)[0];
-   assert.match(item.why,/F6 rationale: <img/);assert.ok(item.why.includes(confidence));
+   assert.match(item.why,/Suggestion rationale: <img/);assert.ok(item.why.includes(confidence));
    assert.equal(item.why.includes('below 0.80'),confidence==='0.79');
    assert.equal(overrides.Bank.ca_approved,false);
    const why=$('attention-list').children[0].children[1].children[0].children[1];
@@ -57,7 +57,7 @@ class AttentionTests(unittest.TestCase):
  result.final_ready_reasons=['Bank: F4 suspense quarantine','Capital: abnormal_sign','Partner terms require CA review','Partner terms require CA review'];
  result.warnings=[{ledger_name:'Capital',code:'abnormal_sign',period:'CY'},{ledger_name:'Capital',code:'abnormal_sign',period:'PY'}];
  const items=attentionItems(result);assert.equal(items.length,3);
- assert.match(items[0].why,/F4 suspense quarantine/);
+ assert.match(items[0].why,/F4 suspense pending review/);
  assert.match(items[2].why,/opposite sign/);assert.equal(items[2].target,'ledger-1');
  attention(result);assert.equal($('attention').textContent,'3 items need your attention');
  """)
@@ -103,7 +103,7 @@ class AttentionTests(unittest.TestCase):
  assert.equal(line.id,'statement-ledger-0');
  assert.equal(line.children[0].children[0].href,'#ledger-0');
  const items=attentionItems(result);
- assert.equal(items.find(i=>i.what.includes('abnormal_sign')).target,line.id);
+ assert.equal(items.find(i=>i.what.includes('Unexpected balance sign')).target,line.id);
  overrides.Bank.ca_approved=false;
  assert.equal(attentionItems(result)[0].target,line.id);
  """)
