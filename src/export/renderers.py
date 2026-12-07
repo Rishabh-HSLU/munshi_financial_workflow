@@ -6,7 +6,7 @@ from decimal import Decimal
 import re
 from pathlib import Path
 
-from fpdf import FPDF, FontFace
+from fpdf import FPDF
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
@@ -320,7 +320,7 @@ def render_pdf(view: Presentation) -> bytes:
         ratios = [ratios[i] for i in visible]
         widths = [pdf.epw * r / sum(ratios) for r in ratios]
 
-        def row_metrics(values, heading=False):
+        def row_metrics(values, heading=False, *, table=table, visible=visible, sides=sides, line_h=line_h, widths=widths, pad=pad):
             if not heading:
                 parts = getattr(values, "parts", ((values, 0),))
                 values = tuple(v for part, _ in parts for v in getattr(part, "face_values", part))
@@ -333,10 +333,10 @@ def render_pdf(view: Presentation) -> bytes:
                 for label in side_labels
             ) or bool(re.search(r"gross profit", values[0], re.I))
             pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)
-            heights = [pdf.multi_cell(w - 3, line_h, t or " ", dry_run=True, output="HEIGHT") for w, t in zip(widths, text)]
+            heights = [pdf.multi_cell(w - 3, line_h, t or " ", dry_run=True, output="HEIGHT") for w, t in zip(widths, text, strict=True)]
             return values, text, side_labels, bold, heights, max(heights) + pad
 
-        def draw_row(values, heading=False):
+        def draw_row(values, heading=False, *, table=table, sides=sides, widths=widths, visible=visible, line_h=line_h, row_metrics=row_metrics):
             values, text, side_labels, bold, heights, height = row_metrics(values, heading)
             reserve = 14 if re.match(r"^Note \d+", values[0]) else 0
             if pdf.y + height + reserve > pdf.h - 20:
@@ -348,7 +348,7 @@ def render_pdf(view: Presentation) -> bytes:
                 pdf.set_draw_color(31, 41, 55)
                 pdf.line(pdf.l_margin, pdf.y, pdf.l_margin + pdf.epw, pdf.y)
             y, x = pdf.y, pdf.l_margin
-            for i, (w, t) in enumerate(zip(widths, text)):
+            for i, (w, t) in enumerate(zip(widths, text, strict=True)):
                 if heading:
                     pdf.set_fill_color(229, 231, 235)
                     pdf.rect(x, y, w, height, style="F")

@@ -151,7 +151,7 @@ def read_excel_trial_balance(
     rows = _workbook_rows(path)
     header_row = None
     header_index = None
-    for row_index, row in enumerate(rows):
+    for row in rows:
         normalized = [_text(cell).lower().replace("\n", " ") for cell in row]
         account_col = next((i for i, cell in enumerate(normalized)
                             if any(word in cell for word in ("particular", "account", "ledger", "name"))), None)
@@ -209,7 +209,6 @@ def read_excel_trial_balance(
                 debit += max(-credit_raw, Decimal("0"))
         elif amount_col is not None and amount_col < len(row):
             raw = _text(row[amount_col])
-            direction_match = re.search(r"\s*(Dr|Cr)\.?\s*$", raw, re.I)
             val = _amount(raw)
             is_credit = val < 0
             if is_credit:

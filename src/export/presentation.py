@@ -84,7 +84,7 @@ class Presentation:
             blank = ("",) * len(HEADERS)
             left_rows = left.rows[:-1] + (blank,) * (count - len(left.rows)) + left.rows[-1:]
             right_rows = right.rows[:-1] + (blank,) * (count - len(right.rows)) + right.rows[-1:]
-            rows = tuple(paired(left_row, right_row) for left_row, right_row in zip(left_rows, right_rows))
+            rows = tuple(paired(left_row, right_row) for left_row, right_row in zip(left_rows, right_rows, strict=True))
             headers = ("Equity and Liabilities", "Inner", "CY", "PY", "Assets", "Inner", "CY", "PY")
         else:
             headers, rows = HEADERS, left.rows + right.rows

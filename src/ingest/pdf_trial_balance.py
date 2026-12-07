@@ -54,10 +54,9 @@ def _signed_closing_rows(pages: list[str]) -> list[tuple[str, Decimal, Decimal]]
     rows = []
     for page in filter(str.strip, pages):
         lines = page.splitlines()
-        for index, line in enumerate(lines[:-1]):
-            if _columns(line) == ["Particulars", "Opening", "Transactions", "Closing"]:
-                break
-        else:
+        index = next((i for i, line in enumerate(lines[:-1])
+                      if _columns(line) == ["Particulars", "Opening", "Transactions", "Closing"]), None)
+        if index is None:
             return None
         subheader = lines[index + 1]
         if _columns(subheader) != ["Balance", "Debit", "Credit", "Balance"]:
