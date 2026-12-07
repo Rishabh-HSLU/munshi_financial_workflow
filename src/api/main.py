@@ -142,3 +142,68 @@ def export(
         "Content-Disposition": f'attachment; filename="financial-statements.{file_format}"',
         "X-Rounding-Warning-Count": str(len(result.rounding_warnings)),
     })
+
+
+class DetectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    trial_balance: TrialBalance
+    entity_type: Literal["company_schedule_iii", "llp", "partnership", "proprietorship", "npo"] | None = None
+
+
+class SuggestRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ledger_context: dict[str, str]
+    entity_type: Literal["company_schedule_iii", "llp", "partnership", "proprietorship", "npo"]
+    user_id: str
+    source_doc_id: str
+
+
+@app.post("/detect-entity")
+def detect(body: Annotated[DetectRequest, BeforeValidator(_require_decimal_strings)]):
+    from src.engine.entity import detect_entity
+    from src.schema import BALANCE_SHEET_HEADS, PROFIT_SUB_HEADS, approved_mapping_heads
+    schemas = {entity: {"heads": approved_mapping_heads(entity), "sub_heads": PROFIT_SUB_HEADS}
+               for entity in BALANCE_SHEET_HEADS}
+    try:
+        result = detect_entity(body.trial_balance.header, body.trial_balance.lines, body.entity_type)
+    except ValueError:
+        return {"ambiguous": True, "schemas": schemas}
+    return {"ambiguous": False, "entity_type": result.entity_type,
+            "confidence": str(result.confidence), "reason": result.reason, "schemas": schemas}
+
+
+@app.post("/suggest-mappings")
+def suggest(body: SuggestRequest):
+    from ..ai.balance_sheet import suggest_head_mappings
+    from ..ai.gateway import AIGatewayError
+    try:
+        rows = suggest_head_mappings(**body.model_dump())
+    except (ValueError, AIGatewayError) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return {"suggestions": [
+        {"ledger_name": row.ledger_name, "head": row.head, "sub_head": row.sub_head,
+         "confidence": str(row.confidence), "rationale": row.rationale,
+         "requires_review": row.requires_review}
+        for row in rows
+    ]}
+
+
+# Explicit asset routes keep the offline boundary inspectable.
+from fastapi.responses import FileResponse
+
+STATIC = Path(__file__).with_name("static")
+
+
+@app.get("/")
+def review_ui():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/static/style.css")
+def review_style():
+    return FileResponse(STATIC / "style.css")
+
+
+@app.get("/static/app.js")
+def review_script():
+    return FileResponse(STATIC / "app.js")

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Munshi · CA review</title><link rel="stylesheet" href="/static/style.css">
+<main>
+<h1>Munshi · CA review</h1>
+<p>Local review workspace. Upload, confirm legal form, review mappings, then compile. State lasts only in this tab.</p>
+<form id="upload">
+<h2>1 · Trial Balance</h2>
+<label>File <input name="file" type="file" accept=".xlsx,.xls,.pdf" required></label>
+<label>Source document ID <input name="source_doc_id" required></label>
+<label>Entity name <input name="entity_name"></label>
+<label>Year start <input name="financial_year_start" type="date"></label>
+<label>Year end <input name="financial_year_end" type="date"></label>
+<button>Upload and detect entity</button>
+</form>
+<section><h2>2 · Confirm entity and presentation</h2>
+<p id="detection">Upload a Trial Balance first.</p>
+<label>Entity <select id="entity"></select></label>
+<label>Layout <select id="layout"><option value="">Entity default</option><option>vertical</option><option>horizontal</option></select></label>
+<button id="confirm" disabled>Confirm entity / layout</button>
+<label>User ID for optional AI suggestions <input id="user"></label>
+<button id="suggest" disabled>Suggest mappings (uses configured AI provider)</button>
+</section>
+<section><h2>3 · CA mapping review</h2>
+<p>Unmapped and low confidence rows need review. Check CA approval after reviewing each override. Draft preview shows quarantined balances.</p>
+<div class="scroll"><table><thead><tr><th>Ledger / CY Dr / CY Cr</th><th>Head</th><th>Sub-head</th><th>Confidence / reason</th><th>CA approved</th><th>Contra</th></tr></thead><tbody id="rows"></tbody></table></div>
+<details><summary>F5 adjustments and partner terms</summary>
+<p>Amounts and ratios must be quoted decimal strings. New adjustment ledger names get mapping rows when this field changes.</p>
+<label>Adjustments JSON <textarea id="adjustments" rows="8">[]</textarea></label>
+<p>Each adjustment: adjustment_id, adjustment_type (depreciation, accrual_provision, deferred_tax), source ("human"), written purpose, lines [{account_name, debit, credit}].</p>
+<label>Partner terms JSON (if needed) <textarea id="partners" rows="3">null</textarea></label>
+<p>Key by partner name with ratio_percent and optional interest_on_capital / remuneration objects containing cy and py.</p>
+</details>
+</section>
+<section><h2>4 · Preview and export</h2>
+<label>Mode <select id="mode"><option value="draft">Draft · Pending CA Review</option><option value="final">Final</option></select></label>
+<button id="compile" disabled>Compile preview</button>
+<button id="pdf" disabled>Export PDF</button><button id="xlsx" disabled>Export Excel</button>
+<pre id="preview"></pre>
+</section>
+<p id="status" role="status" aria-live="polite">Ready.</p>
+</main><script src="/static/app.js" defer></script>
+</html>
