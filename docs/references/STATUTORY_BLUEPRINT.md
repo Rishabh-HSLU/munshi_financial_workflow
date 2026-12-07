@@ -1,6 +1,6 @@
 # Statutory statement blueprint
 
-This is the authoritative F14a/F14b presentation and verification contract. Apply the relevant Indian accounting framework and current law to each engagement; these synthetic craft gates do not substitute for professional judgment. The horizontal visual references are [balance sheet](balance_sheet_reference.png), [working note 1](balance_sheet_ref.png), and [working note 2](note_2.png), including the Bluebell Club examples.
+This is the authoritative F14a/F14b presentation and verification contract. Apply the relevant Indian accounting framework and current law to each engagement; these synthetic craft gates do not substitute for professional judgment. The currently available horizontal visual reference is [balance sheet](balance_sheet_ref.png), including the Bluebell Club examples. Reference-image changes are owned separately; do not restore or rename images during harness work.
 
 ## Entity forms
 
@@ -33,3 +33,50 @@ Every derived or adjusted face figure references a numbered Note or Working Note
 - Use crisp dark charcoal table borders. Bold major Roman-numeral part headings, center the Note column header and its values on face tables, and draw a crisp top rule above grand totals.
 - On the Statement of P&L or Income & Expenditure page, include the accompanying Notes integral-part line, double-underline the final Net Profit / (Loss) or Net Surplus / (Deficit) grand total, and provide both CA and management signature blocks.
 - Print “Page X of Y” in the footer of every page.
+
+## Pending P&L Appropriation and Cash Flow gates
+
+These are implementation contracts, parked until their catalog entries pass.
+Preview with `uv run python -m checks.overnight_gate --strict pl-appropriation`
+or `--strict cash-flow`; `statutory_gate` also enforces activated entries.
+To preview the gated Hypothesis or corpus tests before activation, set
+`OVERNIGHT_PREVIEW_FEATURE` to the target ID for that test command only (for example
+`OVERNIGHT_PREVIEW_FEATURE=cash-flow uv run python -m unittest discover -s tests -p test_overnight_contracts.py`).
+All JSON amounts are finite Decimal strings in rupees. Never use float, epsilon,
+or a suspense plug to make a statement tie. Retain unrounded exact arithmetic;
+round only presentation values with shared ROUND_HALF_UP. CY and supplied PY
+must independently satisfy every identity; an absent comparative stays absent.
+
+**P&L Appropriation.** Use the same selected layout as the Balance Sheet:
+vertical particulars/CY/PY or boxed To/By T-shape. Include profit brought from P&L,
+interest on drawings, interest on capital, partner remuneration/commission and
+residual profit/loss shares. Amounts, signs and partner names derive from approved
+terms. `profit + interest_on_drawings = interest_on_capital + remuneration +
+residual_shares`. Signed losses allocate using the approved ratios, which sum to
+exactly 100%. Sum all partner credits/debits exactly to net profit, with drawings
+and capital movements shown separately. Opening capital + contributions + profit
+allocation - drawings = closing partner funds. Do not duplicate remuneration
+already charged to LLP P&L. Non-applicable entities omit appropriation.
+Public compile JSON exposes `appropriation`; its `amounts.cy/py` equals net profit
+and its leaf allocations sum exactly to that total. PDF/XLSX must show the title,
+selected layout, comparative behavior, numeric cells and live total formulas.
+
+**Cash Flow Table.** Always render a table titled `Cash Flow Statement` in UI,
+PDF and XLSX, with Operating, Investing and Financing sections (AS-3 indirect).
+Public JSON exposes `cash_flow` with Decimal-string fields `profit_before_tax`,
+`non_cash_adjustments`, `working_capital_changes`, `tax_paid`, `operating`,
+`investing`, `financing`, `net_change`, `opening_cash`, `closing_cash`, and `note`.
+Signed adjustments add depreciation and deferred tax expense back, remove disposal
+profits/investment income and reverse non-cash items. Working-capital increases in
+operating assets reduce cash; increases in operating liabilities increase cash.
+Tax paid is non-negative and deducted once. Investing and financing exclude all
+non-cash transfers and carry the appropriate approved classifications.
+`operating = profit_before_tax + non_cash_adjustments + working_capital_changes
+- tax_paid`; `net_change = operating + investing + financing`;
+`opening_cash + net_change = closing_cash = Balance Sheet cash and cash equivalents`.
+No double counting Tally P&L brought-forward offsets or deferred tax.
+Missing opening balances are exactly `0.00` for every opening account, never a
+reason to suppress the table; show the explicit note: “Single-year statement:
+opening balances assumed to be 0.00.” This is an assumption, not a claim that
+historical cash was zero. Retain it in JSON and visible exports. With supplied
+openings, derive movements from both periods and omit that assumption note.

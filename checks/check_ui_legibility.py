@@ -22,7 +22,7 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from checks.lint_gui_contract import F15A_HOOKS, F15B_HOOKS
+from checks.lint_gui_contract import F15A_HOOKS, F15B_HOOKS, F15C_HOOKS
 
 OUT = ROOT / 'reports/ui_legibility'
 DEFAULT_TB = ROOT / 'tests/fixtures/indian_trial_balance.xlsx'
@@ -32,7 +32,7 @@ def strict_enabled(catalog, feature="15a"):
     return any(str(f['id']) in {feature, "F" + feature} and f['passes'] is True for f in catalog)
 
 
-def assess(trace, dom, strict, strict_f15b=False):
+def assess(trace, dom, strict, strict_f15b=False, strict_f15c=False, strict_audit=False):
     """Pure acceptance rules shared by live execution and offline regression tests."""
     checks = []
 
@@ -83,6 +83,16 @@ def assess(trace, dom, strict, strict_f15b=False):
         for name in ('grouped-attention', 'refresh-click', 'auto-refresh-toggle', 'jump-to-line'):
             check(name, evidence.get(name) is True,
                   f'Complete F15b {name} behavior; inspect f15b evidence and UI_BLUEPRINT.md.')
+    if strict_audit:
+        evidence = trace.get('f15b_audit', {})
+        for name in ('nested-review', 'ca-wording', 'tabindex', 'ingest-recovery'):
+            check(name, evidence.get(name) is True, f'Complete F15b audit {name}; inspect audit evidence.')
+    if strict_f15c:
+        for hook in F15C_HOOKS:
+            item = dom.get('hooks', {}).get(hook, {})
+            check(hook, (item.get('count', 0) >= 1 if hook == 'edit-ledger' else item.get('count') == 1) and item.get('typed'), f'Expose real F15c {hook} markup.')
+        for name in ('edit-controls', 'adjustment-cancel', 'adjustment-validation', 'adjustment-save'):
+            check(name, trace.get('f15c', {}).get(name) is True, f'Complete Decision #4 {name}.')
     trace['dom_checks'] = checks
     trace['status'] = 'pass' if all(c['status'] == 'pass' for c in checks) else 'fail'
     return trace['status'] == 'pass'
@@ -222,7 +232,7 @@ DOM = r"""(() => {
      (e.tagName==='FOOTER' || e.getAttribute('role')==='contentinfo' || s.bottom!=='auto'));
  }).map(e => ({element:e.id?'#'+e.id:e.tagName.toLowerCase(),visible:visible(e),...box(e)}));
  return {text:document.body.innerText,hooks,footers};
-})()""".replace('HOOKS', json.dumps(list(F15A_HOOKS) + list(F15B_HOOKS))).replace('F15BTAGS', json.dumps({k: sorted(v) for k, v in F15B_HOOKS.items()}))
+})()""".replace('HOOKS', json.dumps(list(F15A_HOOKS) + list(F15B_HOOKS) + list(F15C_HOOKS))).replace('F15BTAGS', json.dumps({k: sorted(v) for k, v in (F15B_HOOKS | F15C_HOOKS).items()}))
 
 
 def exercise_f15b(cdp, trace):
@@ -287,6 +297,75 @@ def exercise_f15b(cdp, trace):
     })()""")
 
 
+def exercise_audit(cdp, trace, tb):
+    """Inject a nested compile response, then drive failed and valid uploads."""
+    evidence = trace['f15b_audit'] = {}
+    evidence['nested-review'] = cdp.js(r"""(async () => {
+      const result=await (await fetch('/compile',json(body()))).json();
+      const name=tb.lines[0].account_name;
+      const node={name,quarantine_reason:'Review nested allocation evidence',amounts:{cy:'0',py:null}};
+      result.pending_ca_review={children:[{children:[{children:[node]}]}]};
+      overrides[name]={...overrides[name],head:'Cash and cash equivalents',ca_approved:true};
+      result.final_ready_reasons=[];result.warnings=[];suggestions=[];assumptions=[];
+      attention(result);
+      return document.querySelector('[data-testid=attention-list]').innerText.includes(node.quarantine_reason);
+    })()""")
+    evidence['ca-wording'] = cdp.js(r"""(() => {
+      const text=document.querySelector('[data-testid=attention-list]').innerText;
+      return !/\bF6\b|deterministic compiler|quarantine|abnormal_sign/i.test(text);
+    })()""")
+    cdp.js("document.querySelector('[data-testid=attention-list] a').click()")
+    evidence['tabindex'] = cdp.js("document.activeElement.getAttribute('tabindex')==='-1'")
+    # Browser fetch fault injection avoids expected failures polluting HTTP health logs.
+    evidence['ingest-recovery'] = cdp.js(r"""(async () => {
+      const original=window.fetch, prior=JSON.stringify(body()), pdf=document.querySelector('[data-testid=pdf-preview]').src;
+      window.fetch=async (url,...args)=>url==='/ingest'?new Response(JSON.stringify({detail:'Invalid upload'}),{status:422}):original(url,...args);
+      try {await action(()=>upload(new File(['invalid'],'invalid.xlsx')));} finally {window.fetch=original;}
+      return JSON.stringify(body())===prior && document.querySelector('[data-testid=pdf-preview]').src===pdf && !document.querySelector('#pdf').disabled;
+    })()""")
+    previous = cdp.js("document.querySelector('[data-testid=pdf-preview]').src")
+    cdp.js("document.querySelector('input[type=file]').value=''")
+    document = cdp.call('DOM.getDocument')['root']['nodeId']
+    node = cdp.call('DOM.querySelector', {'nodeId': document, 'selector': 'input[type=file]'})['nodeId']
+    cdp.call('DOM.setFileInputFiles', {'nodeId': node, 'files': [str(tb)]})
+    cdp.wait("document.querySelector('[data-testid=pdf-preview]').src!==" + json.dumps(previous) + " && !document.querySelector('#pdf').disabled")
+
+
+def exercise_f15c(cdp, trace):
+    trace['f15c'] = cdp.js(r"""(async () => {
+      const q=h=>document.querySelector(`[data-testid="${h}"]`);
+      const visible=e=>!!e&&e.checkVisibility({checkVisibilityCSS:true});
+      const pause=()=>new Promise(r=>setTimeout(r,500));
+      const evidence={}; let edits=true;
+      for(const hook of ['edit-fy','edit-entity','edit-layout','edit-ledger']) {
+        const button=q(hook); if(!button){edits=false;continue;}
+        button.click();await pause();
+        const editor=document.getElementById(button.getAttribute('aria-controls'));
+        edits=edits&&visible(editor)&&editor.contains(document.activeElement);
+        document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+      }
+      evidence['edit-controls']=edits&&q('add-year-end-adjustment')?.innerText.trim()==='+ Year-End Adjustment';
+      const before=JSON.stringify(body()), oldPreview=q('statement-pane').innerText;
+      q('add-year-end-adjustment')?.click();await pause();
+      if(!visible(q('adjustment-editor'))) return evidence;
+      q('cancel-adjustment').click();await pause();
+      evidence['adjustment-cancel']=JSON.stringify(body())===before&&!visible(q('adjustment-editor'));
+      q('add-year-end-adjustment').click();await pause();
+      const fill=(hook,value)=>{const e=q(hook);e.value=value;e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));};
+      fill('adjustment-purpose','');fill('adjustment-lines','[]');q('save-adjustment').click();await pause();
+      const blank=JSON.stringify(body())===before&&visible(q('adjustment-editor'));
+      fill('adjustment-purpose','Accrue year-end audit fees');
+      const lines=[{account_name:'Audit fees',debit:'1.25',credit:'0'},{account_name:'Accrued audit fees',debit:'0',credit:'1.24'}];
+      fill('adjustment-lines',JSON.stringify(lines));q('save-adjustment').click();await pause();
+      evidence['adjustment-validation']=blank&&JSON.stringify(body())===before&&visible(q('adjustment-editor'));
+      lines[1].credit='1.25';fill('adjustment-lines',JSON.stringify(lines));q('save-adjustment').click();await pause();
+      const after=body();
+      evidence['adjustment-save']=JSON.stringify(after)!==before&&q('statement-pane').innerText!==oldPreview&&
+        /stale/i.test(document.body.innerText)&&after.trial_balance.lines.every(l=>l.source_doc_id&&l.timestamp);
+      return evidence;
+    })()""")
+
+
 def serve(fd, log_path):
     """Wrap the real ASGI app without modifying source; log completed HTTP responses."""
     import uvicorn
@@ -303,12 +382,12 @@ def serve(fd, log_path):
     uvicorn.run(logged, fd=fd, log_level='warning', access_log=False)
 
 
-def run(tb, strict, trace, strict_f15b=False):
+def run(tb, strict, trace, strict_f15b=False, strict_f15c=False, strict_audit=False, expected_rejection=None):
     chrome_path = shutil.which('google-chrome')
     if not chrome_path:
         raise RuntimeError('Install google-chrome on PATH to run the live legibility sensor.')
-    if not tb.is_file() or tb.suffix.lower() != '.xlsx':
-        raise ValueError(f'Provide an existing .xlsx Trial Balance with --tb: {tb}')
+    if not tb.is_file() or tb.suffix.lower() not in {'.xlsx', '.xls', '.pdf'}:
+        raise ValueError(f'Provide an existing .pdf/.xlsx/.xls Trial Balance with --tb: {tb}')
     with tempfile.TemporaryDirectory(prefix='munshi-chrome-') as profile, socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         listener.listen()
@@ -367,7 +446,19 @@ def run(tb, strict, trace, strict_f15b=False):
                     const s=document.querySelector('[name=source_doc_id]'); if(s) s.value=f.files[0].name;
                     f.form.requestSubmit();
                   } })()''')
-                if not cdp.js('!!document.querySelector("[data-testid=drop-zone]")'):
+                if expected_rejection:
+                    cdp.wait("!!document.querySelector('#status')?.innerText.trim() && !/Reading|Loading/i.test(document.querySelector('#status').innerText)")
+                    trace['expected_rejection'] = cdp.js("document.querySelector('#status').innerText")
+                    if not re.search(expected_rejection, trace['expected_rejection'], re.I):
+                        raise ValueError('Rejection did not match the explicit fixture contract')
+                    # Only an observed /ingest 422 with the specified UI reason is expected.
+                    errors = trace['http_errors']
+                    trace['expected_http_errors'] = [e for e in errors if e.get('status') == 422 and e.get('url', '').endswith('/ingest')]
+                    trace['http_errors'] = [e for e in errors if e not in trace['expected_http_errors']]
+                    if not trace['expected_http_errors']:
+                        raise ValueError('Expected a real /ingest HTTP 422 response')
+                    strict = strict_f15b = strict_f15c = strict_audit = False
+                elif not cdp.js('!!document.querySelector("[data-testid=drop-zone]")'):
                     cdp.wait('!!document.querySelector("#confirm:not(:disabled)")')
                     cdp.js('document.querySelector("#confirm").click(); document.querySelector("#compile").click()')
                     cdp.wait('!!document.querySelector("#preview")?.innerText.trim()')
@@ -376,6 +467,10 @@ def run(tb, strict, trace, strict_f15b=False):
                       return e && !!e.getAttribute('src') && window.__legibilityFrames.get(e)===e.src; })()''')
                 if strict_f15b:
                     exercise_f15b(cdp, trace)
+                if strict_audit:
+                    exercise_audit(cdp, trace, tb)
+                if strict_f15c:
+                    exercise_f15c(cdp, trace)
                 # Let response, exception and iframe load events settle while pumping CDP.
                 cdp.js('new Promise(resolve => setTimeout(resolve, 750))')
             finally:
@@ -394,7 +489,7 @@ def run(tb, strict, trace, strict_f15b=False):
                             preview['loaded_pdf'] = any(r['url'] == src and r['status'] < 400 and
                                                         r.get('mimeType') == 'application/pdf' for r in trace['http_responses'])
                         trace['dom'] = dom
-                        assess(trace, dom, strict, strict_f15b)
+                        assess(trace, dom, strict, strict_f15b, strict_f15c, strict_audit)
                     except Exception as exc:
                         trace['evidence_failure'] = str(exc)
                         trace['status'] = 'fail'
@@ -415,9 +510,14 @@ def main(argv=None):
     parser.add_argument('--tb', type=Path, default=DEFAULT_TB, help='Existing .xlsx fixture (default: tests/fixtures/indian_trial_balance.xlsx)')
     parser.add_argument('--strict-f15a', action='store_true', help='Require visible F15a hooks and loaded PDF; automatic when F15a passes')
     parser.add_argument('--strict-f15b', action='store_true', help='Require F15b attention and interaction behavior; automatic when F15b passes')
+    parser.add_argument('--strict-f15b-audit', action='store_true')
+    parser.add_argument('--strict-f15c', action='store_true')
     args = parser.parse_args(argv)
     strict = args.strict_f15a or strict_enabled(json.loads((ROOT / 'feature_list.json').read_text()))
     strict_f15b = args.strict_f15b or strict_enabled(json.loads((ROOT / 'feature_list.json').read_text()), '15b')
+    catalog = json.loads((ROOT / 'feature_list.json').read_text())
+    strict_audit = args.strict_f15b_audit or strict_enabled(catalog, '15b-audit')
+    strict_f15c = args.strict_f15c or strict_enabled(catalog, '15c')
     OUT.mkdir(parents=True, exist_ok=True)
     for name in ('01_initial.png', '02_after_upload.png', 'http.jsonl'):
         (OUT / name).unlink(missing_ok=True)
@@ -425,7 +525,7 @@ def main(argv=None):
              'console_errors': [], 'page_errors': [], 'http_errors': [], 'http_responses': [],
              'dom_checks': [], 'screenshots': []}
     try:
-        run(args.tb.resolve(), strict, trace, strict_f15b)
+        run(args.tb.resolve(), strict, trace, strict_f15b, strict_f15c, strict_audit)
     except Exception as exc:
         trace['status'] = 'fail'
         trace['failure'] = str(exc)

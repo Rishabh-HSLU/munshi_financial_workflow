@@ -33,6 +33,28 @@ F15B_HOOKS = {
 }
 
 
+F15C_HOOKS = {
+    'edit-fy': {'button'}, 'edit-entity': {'button'}, 'edit-layout': {'button'},
+    'edit-ledger': {'button'}, 'add-year-end-adjustment': {'button'},
+    'adjustment-editor': {'dialog', 'form', 'section'},
+    'adjustment-purpose': {'input', 'textarea'}, 'adjustment-lines': {'textarea'},
+    'save-adjustment': {'button'}, 'cancel-adjustment': {'button'},
+}
+
+
+def f15c_violations(static):
+    parser = ShellMarkup()
+    for path in sorted(static.rglob('*')):
+        if path.is_file() and path.suffix in {'.html', '.js'}:
+            parser.feed(path.read_text())
+    errors = []
+    for hook, tags in F15C_HOOKS.items():
+        matches = [(tag, attrs) for tag, attrs in parser.elements if attrs.get('data-testid') == hook]
+        if not matches or (hook != 'edit-ledger' and len(matches) != 1) or any(tag not in tags for tag, _ in matches):
+            errors.append(f'F15c hook {hook}: expose real markup with the documented element type and cardinality.')
+    return errors
+
+
 def f15b_violations(static: Path) -> list[str]:
     parser = ShellMarkup()
     try:
@@ -108,6 +130,8 @@ def violations(root: Path, routes) -> list[str]:
     if not static.exists() and not feature['passes'] and not shell_active and not attention_active:
         return []
     errors = f15a_violations(static) if shell_active else []
+    if any(str(f['id']) in {'15c', 'F15c'} and f['passes'] is True for f in catalog):
+        errors.extend(f15c_violations(static))
     if attention_active:
         errors.extend(f15b_violations(static))
     for path in sorted((root / 'src/api').rglob('*.py')):

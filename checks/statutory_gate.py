@@ -179,6 +179,9 @@ def main():
         active = stages(json.loads((ROOT / "feature_list.json").read_text()), args.strict)
     except ValueError as exc:
         parser.exit(1, f"F14 catalog: {exc}\n")
+    from checks.overnight_gate import main as overnight
+    if overnight([]):
+        return 1
     if not active:
         print("F14 catalog OK. Craft gates parked. Preview with ./init.sh --strict 14a or --strict 14b.")
         return 0

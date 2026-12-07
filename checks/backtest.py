@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+import fcntl
 from dataclasses import asdict, dataclass, replace
 from datetime import date
 from decimal import Decimal, InvalidOperation
@@ -25,6 +26,7 @@ from src.engine.suspense_validator import OpeningDifferenceError, validate_trial
 from src.export.presentation import Presentation, prepare_statement
 from src.export.renderers import render_csv, render_pdf, render_xlsx
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
+from src.ingest.excel_trial_balance import read_excel_trial_balance
 from src.schema import BALANCE_SHEET_HEADS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +34,7 @@ CORPUS = ROOT / "tests/fixtures/backtest"
 REPORT = ROOT / "reports/backtest_latest.json"
 DRAFT_ROOT = REPORT.parent / "backtest_drafts"
 ZERO = Decimal(0)
+HARD_INR_CAP = Decimal("1000")
 # Bound multimodal input by the supported model's full context, independently
 # of page count, image dimensions, or provider tokenization.
 CONTEXT_LIMITS = {
@@ -55,8 +58,16 @@ class Budget:
     spent: Decimal = ZERO
     reserved: Decimal = ZERO
     stopped: str | None = None
+    reservation_path: Path | None = None
+
+    def __post_init__(self):
+        if not self.limit.is_finite() or self.limit < 0:
+            raise ValueError("Budget must be finite and non-negative")
+        self.limit = min(self.limit, HARD_INR_CAP)
 
     def reserve(self, worst_case: Decimal) -> None:
+        if not worst_case.is_finite() or worst_case < 0:
+            raise BudgetStop("Invalid reservation")
         if self.stopped:
             raise BudgetStop(self.stopped)
         if self.reserved:
@@ -64,6 +75,8 @@ class Budget:
         if self.spent + worst_case > self.limit:
             self.stopped = f"Budget stop: next request can cost INR {worst_case:f}, remaining INR {self.limit - self.spent:f}"
             raise BudgetStop(self.stopped)
+        if self.reservation_path:
+            self.reservation_path.write_text(json.dumps({'reserved_inr': str(worst_case)}) + '\n')
         self.reserved = worst_case
 
     def settle(self, cost: Decimal | None) -> None:
@@ -74,6 +87,8 @@ class Budget:
         if cost > self.reserved:
             self.stopped = "Budget stop: provider billing exceeded the configured model bounds"
         self.reserved = ZERO
+        if self.reservation_path:
+            self.reservation_path.unlink(missing_ok=True)
 
 
 class CaseCalls:
@@ -141,7 +156,10 @@ class CaseResult:
 
 def _load_case(directory: Path) -> dict:
     manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))
-    source = directory.parent / "raw" / f"{directory.name}.pdf"
+    source = ((directory / manifest["source_file"]).resolve() if "source_file" in manifest
+              else directory.parent / "raw" / f"{directory.name}.pdf")
+    if not source.resolve().is_relative_to(directory.parent.resolve()):
+        raise FixtureError("Publisher source must stay inside the corpus")
     if not source.is_file():
         raise FixtureError(f"Publisher download unavailable: {manifest['source_url']}")
     if sha256(source.read_bytes()).hexdigest() != manifest["source_sha256"]:
@@ -154,11 +172,11 @@ def _load_case(directory: Path) -> dict:
     if outcome == "reject_opening_difference" and not manifest.get("expected_reason"):
         raise FixtureError("Opening-difference case requires an expected reason")
     for period in manifest["inputs"]:
-        pdf = (directory / period["pdf"]).resolve()
+        pdf = (directory / period.get("file", period.get("pdf", ""))).resolve()
         if pdf != source.resolve() and not pdf.is_relative_to(directory.resolve()):
             raise FixtureError(f"Input PDF is outside the case: {pdf.name}")
-        if pdf.suffix != ".pdf" or not pdf.is_file():
-            raise FixtureError(f"Missing Trial Balance PDF: {pdf.name}")
+        if pdf.suffix.lower() not in {".pdf", ".xlsx", ".xls"} or not pdf.is_file():
+            raise FixtureError(f"Missing Trial Balance dataset: {pdf.name}")
         if period.get("scanned_tally_layout") not in (None, "signed_closing", "closing_pair"):
             raise FixtureError(f"Unsupported scanned Tally layout for {pdf.name}")
         period["pdf"] = pdf
@@ -237,7 +255,7 @@ def run_case(directory: Path, *, mode: str, budget: Budget, debug_root: Path | N
         with NamedTemporaryFile(mode="w", encoding="utf-8", dir=parent, prefix=f"{mode}-",
                                 suffix=".json", delete=False) as output:
             json.dump({"case_id": directory.name, "mode": mode, "status": row.status,
-                       "reason": row.reason, "periods": calls.periods}, output, ensure_ascii=False, indent=2)
+                       "layer": row.layer, "nature": row.nature, "reason": row.reason, "periods": calls.periods}, output, ensure_ascii=False, indent=2)
             output.write("\n")
         row = replace(row, debug_artifact=_path_label(Path(output.name)))
     return replace(row, draft_periods=tuple(drafts), exported_periods=tuple(exports))
@@ -281,12 +299,17 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
                 if outcome == "fixture_contract_error":
                     raise FixtureError(period.get("incomplete_reason") or "Fixture is marked incomplete")
                 try:
-                    trial = read_pdf_trial_balance(
-                        period["pdf"], source_doc_id=source_id, user_id="system",
-                        entity_name=manifest.get("entity_name", directory.name), financial_year_start=period["fy_start"],
-                        financial_year_end=period_end, scanned_tally_layout=period.get("scanned_tally_layout"),
-                        on_text_extracted=lambda pages, trace=trace: trace.update(text_pages=pages),
-                    )
+                    common = dict(source_doc_id=source_id,
+                                  entity_name=manifest.get("entity_name", directory.name),
+                                  financial_year_start=period["fy_start"], financial_year_end=period_end)
+                    if period["pdf"].suffix.lower() in {".xlsx", ".xls"}:
+                        trial = read_excel_trial_balance(period["pdf"], **common)
+                    else:
+                        trial = read_pdf_trial_balance(
+                            period["pdf"], user_id="system", **common,
+                            scanned_tally_layout=period.get("scanned_tally_layout"),
+                            on_text_extracted=lambda pages, trace=trace: trace.update(text_pages=pages),
+                        )
                 except OpeningDifferenceError as exc:
                     if outcome == "reject_opening_difference" and manifest["expected_reason"].casefold() in str(exc).casefold():
                         layer = "validate"
@@ -416,18 +439,55 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
 def _case_order(directory: Path) -> tuple[bool, int, int, str]:
     try:
         inputs = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["inputs"]
-        page_count = sum(len(period["source_pages"]) for period in inputs)
-        input_bytes = sum((directory / period["pdf"]).stat().st_size for period in inputs)
+        page_count = sum(len(period.get("source_pages", [1])) for period in inputs)
+        input_bytes = sum((directory / period.get("file", period.get("pdf", ""))).stat().st_size for period in inputs)
     except (OSError, KeyError, TypeError, ValueError):
         # run_case reports fixture errors through the normal attribution path.
         return True, 0, 0, directory.name
     return False, page_count, input_bytes, directory.name
 
 
-def run_corpus(
-    corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal, case_ids: tuple[str, ...] = (),
+def ledger_spend(path: Path) -> Decimal:
+    """Fail closed on corrupt or ambiguous live accounting; mocks never consume cap."""
+    total = ZERO
+    for line in path.read_text().splitlines() if path.exists() else ():
+        row = json.loads(line)
+        amount = _amount(row["inr_cost"])
+        if row.get("model_name") != "mock-model":
+            if row.get("status") == "failure" and not amount:
+                raise BudgetStop("Unpriced live failure in session ledger; reconcile before continuing")
+            total += amount
+    return total
+
+
+def run_corpus(corpus, report, *, mode, max_inr_budget, case_ids=()):
+    if mode not in {'mock', 'live'}:
+        raise ValueError('Expected mock or live mode')
+    if mode != 'live':
+        return _run_corpus(corpus, report, mode=mode, max_inr_budget=max_inr_budget, case_ids=case_ids)
+    ledger = Path(os.environ.get('AI_USAGE_LEDGER', str(report.with_name('backtest_usage.jsonl')))).resolve()
+    os.environ['AI_USAGE_LEDGER'] = str(ledger)
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    # Serialise runners sharing the session ledger and retain unknown reservations
+    # across crashes. A new run never silently clears an outstanding request.
+    with ledger.with_suffix('.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise BudgetStop('Another live runner owns this F12 session ledger') from exc
+        reservation = ledger.with_suffix('.reservation.json')
+        if reservation.exists():
+            raise BudgetStop('Outstanding F12 reservation; reconcile before continuing')
+        return _run_corpus(corpus, report, mode=mode, max_inr_budget=max_inr_budget,
+                           case_ids=case_ids, reservation=reservation)
+
+
+def _run_corpus(
+    corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal, case_ids: tuple[str, ...] = (), reservation: Path | None = None,
 ) -> int:
-    budget = Budget(max_inr_budget)
+    # The same F12 ledger is the session boundary. Never reset it to bypass caps.
+    prior = ledger_spend(Path(os.environ["AI_USAGE_LEDGER"])) if mode == "live" else ZERO
+    budget = Budget(min(max_inr_budget, max(ZERO, HARD_INR_CAP - prior)), reservation_path=reservation)
     directories = {path.parent for path in corpus.glob("*/manifest.json")}
     directories.update(corpus / path.stem for path in (corpus / "raw").glob("*.pdf"))
     if not directories:
@@ -443,12 +503,16 @@ def run_corpus(
     payload = {
         "mode": mode,
         "max_inr_budget": str(budget.limit),
+        "session_prior_inr": str(prior),
+        "hard_inr_cap": str(HARD_INR_CAP),
         "total_cost_inr": str(budget.spent),
         "unsettled_reservation_inr": str(budget.reserved),
         "budget_stop": budget.stopped,
         "cases": [asdict(result) for result in results],
     }
     report.parent.mkdir(parents=True, exist_ok=True)
+    failures_path = report.with_name(report.stem + "_failures.jsonl")
+    failures_path.write_text("".join(json.dumps(asdict(row)) + "\n" for row in results if row.status == "fail"))
     with NamedTemporaryFile(mode="w", encoding="utf-8", dir=report.parent, delete=False) as output:
         json.dump(payload, output, indent=2)
         output.write("\n")
@@ -479,7 +543,7 @@ def main() -> int:
     os.environ.setdefault("AI_USAGE_LEDGER", str(report.with_name(ledger_name)))
     try:
         return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit, case_ids=tuple(args.case))
-    except FixtureError as exc:
+    except (FixtureError, BudgetStop) as exc:
         parser.error(str(exc))
 
 

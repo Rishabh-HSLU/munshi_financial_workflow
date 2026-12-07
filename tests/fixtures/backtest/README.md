@@ -37,3 +37,34 @@ Each active `manifest.json` records the publisher URL, original hash, one-based 
 Earlier `expected.json` cases and the CA review workbook are archival material. F11 discovers cases from `manifest.json` and the eight publisher PDFs under `raw/`.
 
 Record fixture entities in `entity_name` and named counterparties in `party_names` as cases are added. The anti-overfitting sensor reads these fields, partner ratio names, and case IDs from the corpus metadata. Use these fields for proper names from the source documents and mock rows.
+
+## Step 0 harness additions
+
+Manifests may supply a corpus-local `source_file` and per-period `file` for
+`.xlsx`/`.xls` as well as existing `pdf` inputs. SHA-256 and containment checks
+apply to all formats. Explicit `fy_start`/`fy_end` remain the baseline contract;
+F2 date-cell inference has its own pending corpus regression. Archival
+`expected.json` files are not silently promoted to executable manifests.
+
+Each report also writes `<report-stem>_failures.jsonl`; debug traces carry
+`layer`, `nature`, `reason`. `svt_partnership/vision_422_replay.json` records the
+user-reported Dr 9978018.00 / Cr 0 versus printed 2491714.00 each, using a minimal
+aggregate payload to reproduce HTTP 422. It is not a verified transcription;
+the original failing PDF remains `svt_partnership/trial_balance.pdf`.
+
+Authorized live backtests share one F12 ledger for the whole session. The runner
+clamps the effective per-run budget to the lower of the requested amount and
+INR 1000 minus prior ledger spend. A non-blocking file lock serializes runs;
+`<ledger-stem>.reservation.json` retains a request's worst-case reservation until
+F12 settles it. Unknown billing, a crash with a reservation, corrupt accounting,
+or an unpriced live failure blocks further requests pending reconciliation.
+Do not rotate or truncate the ledger to evade the cap. These controls protect the
+backtest call policy; standalone gateway callers have no global cap and must not
+be used for the overnight loop. Step 0 makes no live calls.
+
+Track 6 discovers all Git-visible PDF/XLSX/XLS datasets, including untracked
+fixtures, and writes per-dataset backend/CDP evidence under `reports/ui_stress/`.
+`tests/fixtures/ui_stress_expectations.json` explicitly permits selected 422
+rejections by reason; other failures remain failures. The sweep runs with mock
+AI against real local ASGI/Chrome, never Cohere. Preview with
+`uv run python -m checks.check_ui_stress --strict`; activation runs it in init.

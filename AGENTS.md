@@ -12,6 +12,8 @@ uv.lock
 checks/
 ├── backtest.py
 ├── check_convergence.py
+├── check_ui_stress.py
+├── overnight_gate.py
 ├── check_ui_legibility.py
 ├── lint_sensor_immutability.py
 ├── lint_gui_contract.py
@@ -56,7 +58,7 @@ tests/
 
 ## Workflow
 
-- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions and F15a shell contract.
+- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions and the active F15a/F15b contracts; pending audit/F15c hooks activate only on their own catalog flags.
 
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.
@@ -68,6 +70,7 @@ tests/
 - Start from `reports/backtest_latest.json` and its linked traces under `reports/debug/`. Use `reports/backtest_mock.json` for the offline baseline and `tests/fixtures/backtest/README.md` for corpus details.
 - Diagnose from the evidence and implement general fixes with deterministic regression tests. Keep backtest case IDs and entity and party names in fixtures or tests.
 - Run `./init.sh`, record evidence in `progress.txt`, and commit each verified fix before any live rerun.
+- Step 0 authorizes harness/doc/sensor prep only: zero `src/` edits and INR 0 live calls. A future loop needs separate live authorization.
 - Run live iterations only with explicit authorization. Respect per-run and total budget caps, including F12 reservations.
 - Stop when the target gate is met, two consecutive live iterations show no progress toward it, or the remaining budget cannot fund another iteration.
 
@@ -86,6 +89,7 @@ tests/
 
 ## Statutory craft gates
 
+- Pending appropriation/cash-flow gates: `uv run python -m checks.overnight_gate --strict pl-appropriation` or `--strict cash-flow`. Track 6: `uv run python -m checks.check_ui_stress --strict` (mock AI, live local ASGI/Chrome).
 - F13 is parked. F14a covers entity detection, LLP and vertical exports. F14b follows F14a and makes horizontal the default for partnerships and proprietorships.
 - Use `./init.sh --strict 14a` or `./init.sh --strict 14b` for a preview, or `./init.sh --strict` for both. Passing catalog flags activate their gates on every run. Strict workbook checks require LibreOffice Calc.
 - Follow [the statutory blueprint](docs/references/STATUTORY_BLUEPRINT.md). Exercise the public compile/export flow and keep synthetic case construction in the harness.
@@ -100,4 +104,4 @@ tests/
 - Fast craft loop: `uv run python checks/check_convergence.py 14a --entity company` (or `14b --entity partnership`); optional `--layout vertical|horizontal|default` narrows exports. This runs only the selected statutory gate and retains all PDF pages as PNGs.
 - Full pre-commit gate: run default `./init.sh`; fast previews never replace it.
 
-- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the pending shell gate; F15a passing enables it automatically. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome.
+- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the shell gate; F15a/F15b passing enables their existing contracts automatically; `--strict-f15b-audit` and `--strict-f15c` preview pending subsets. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome.

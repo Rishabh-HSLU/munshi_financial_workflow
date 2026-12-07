@@ -1,0 +1,21 @@
+{
+  "provenance": "User-reported live /ingest HTTP 422 discrepancy; minimal aggregate replay, not a verified ledger transcription.",
+  "pdf": "trial_balance.pdf",
+  "expected_http_status": 422,
+  "observed_debit": "9978018.00",
+  "observed_credit": "0",
+  "printed_each": "2491714.00",
+  "payload": {
+    "rows": [
+      {
+        "account_name": "Unreconciled extracted closing leaf",
+        "debit": "9978018.00",
+        "credit": "0"
+      }
+    ],
+    "grand_total": {
+      "debit": "2491714.00",
+      "credit": "2491714.00"
+    }
+  }
+}

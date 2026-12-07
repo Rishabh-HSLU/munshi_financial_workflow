@@ -121,8 +121,57 @@
   {
     "id": "15b",
     "name": "Attention Strip, Grouped Sub-Lists & Jump-to-Line",
-    "description": "Decisions #3 and #6 of docs/references/UI_BLUEPRINT.md: quiet attention count strip, expanded grouped What \u00b7 Why \u00b7 1-Click Fix sub-lists, and jump-to-line scroll/focus on the statement line or relevant header badge. Verify Refresh PDF click and Auto-refresh PDF toggle behavior with the gated Chrome sensor.",
+    "description": "Decisions #3 and #6 of docs/references/UI_BLUEPRINT.md: quiet attention count strip, expanded grouped What · Why · 1-Click Fix sub-lists, and jump-to-line scroll/focus on the statement line or relevant header badge. Verify Refresh PDF click and Auto-refresh PDF toggle behavior with the gated Chrome sensor. Existing passing scope remains active; additional audit hardening is tracked separately as F15b-audit.",
     "mode": "deterministic",
     "passes": true
+  },
+  {
+    "id": "15b-audit",
+    "name": "F15b audit hardening",
+    "description": "Recursively retain reasons from three-level nested pending_ca_review; ban internal CA-facing jargon (F6, deterministic compiler, quarantine, abnormal_sign); every jump target receives tabindex=-1 and focus; a failed /ingest preserves the prior statement and a subsequent valid upload recovers. Preview: check_ui_legibility.py --strict-f15b-audit and gated tests.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "15c",
+    "name": "Click-to-edit and + Year-End Adjustment",
+    "description": "Decision #4: click FY/entity/layout badges and ledger statement rows to edit in place; + Year-End Adjustment opens a balanced journal with mandatory written purpose; cancel preserves state, save updates left numbers immediately and marks PDF stale; source metadata survives. Static and Chrome gates require documented hooks and real interactions.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "ruff-burndown",
+    "name": "Remove 24 existing Ruff exceptions",
+    "description": "Burn down B023=17, B905=3, B007=2, F401=1, F841=1 in src; remove all per-file ignores and pass ruff check --ignore-noqa without exemptions. Preview: python -m checks.overnight_gate --strict ruff-burndown.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "pl-appropriation",
+    "name": "P&L Appropriation layout and exact allocation",
+    "description": "Mirror selected Balance Sheet layout: vertical or boxed To/By T-shape for partnership appropriation; LLP remuneration stays in P&L. Independently tie profit, interest, remuneration, residual shares and partner movements with exact Decimal CY/PY values and public compile/PDF/XLSX checks. See statutory blueprint; preview --strict pl-appropriation.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "cash-flow",
+    "name": "Cash Flow Table (AS-3 indirect)",
+    "description": "Always render operating/investing/financing cash flow with exact Decimal bridge to BS cash. Missing opening balances are 0.00 and require the explicit single-year note. Non-cash movements excluded; no balancing plug. Gate public compile/export and Hypothesis invariants. Preview --strict cash-flow.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "corpus-accounting",
+    "name": "Corpus and accounting hardening",
+    "description": "F2 infer full April-March FY dates from workbook date cells; F3 Vision 422 regression retains rejection and diagnostics for Dr 9978018.00 / Cr 0 versus printed 2491714.00 each; leaf closing totals exclude parents; Tally opening P&L offsets must not duplicate current profit; Schedule III deferred-tax asset/liability classification and exact tax adjustment tie-outs. Deterministic offline regressions first; live reruns require separate authorization.",
+    "mode": "hybrid",
+    "passes": false
+  },
+  {
+    "id": "track6",
+    "name": "Track 6 autonomous multi-dataset UI and backend stress",
+    "description": "Discover every repository PDF/XLSX/XLS dataset (excluding generated/ignored files), upload each through live local ASGI + Chrome CDP with mock AI at INR 0; record HTTP/JS/layout/jargon/exact draft or final tie-outs and structured layer/nature/reason per file; expected rejection contracts explicit. No silent skips or aggregate success with missing coverage. Preview: python -m checks.check_ui_stress --strict.",
+    "mode": "hybrid",
+    "passes": false
   }
 ]

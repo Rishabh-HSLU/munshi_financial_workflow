@@ -61,7 +61,7 @@ checks stay active.
 
 ## F15b objective and gated contract
 
-F15b is deterministic and pending (`passes: false`). Decisions #3 and #6 require
+F15b is deterministic and active (`passes: true`). Decisions #3 and #6 require
 an attention count strip and expanded grouped sub-lists with What · Why · 1-Click
 Fix text. Each fix jumps to a statement line or relevant header badge and moves
 keyboard focus to that target (use `tabindex="-1"` for non-focusable targets).
@@ -79,4 +79,31 @@ and a 1-Click Fix link or button. Fix controls use `href="#target-id"` or
 clicks its fix, and verifies scrolling, visibility and keyboard focus. It also
 clicks Refresh PDF and requires a new, loaded PDF, verifies Auto-refresh starts
 off, toggles it on, edits the entity-name badge and requires automatic PDF
-replacement, then toggles it off. The default Chrome run retains F15a checks.
+replacement, then toggles it off. The default Chrome run enforces active F15a and F15b checks. New audit requirements remain gated by F15b-audit, independently of the passing F15b baseline.
+
+## Pending audit hardening and Decision #4
+
+F15b-audit previews with `--strict-f15b-audit`; catalog activation enables it
+in Chrome and offline regressions. Preview gated Node tests with
+`OVERNIGHT_PREVIEW_FEATURE=15b-audit uv run python -m unittest discover -s tests -p test_pending_ui_audit.py`. Traverse all nested `pending_ca_review.children`
+(at least three levels); preserve each leaf reason even for approved mappings.
+CA-visible generated explanations must not expose F6, deterministic compiler,
+quarantine or abnormal_sign. Keep ledger names verbatim. Jump targets require
+`tabindex="-1"`, visibility and actual keyboard focus. After a rejected `/ingest`,
+retain the previous statement, mappings, PDF and controls; the next valid upload
+must succeed without reload.
+
+F15c previews with `--strict-f15c`; activation enables static and Chrome gates.
+Expose real markup hooks: `edit-fy`, `edit-entity`, `edit-layout` (buttons),
+`edit-ledger` (one button per ledger), `add-year-end-adjustment` (button labelled
+`+ Year-End Adjustment`), `adjustment-editor` (dialog/form/section),
+`adjustment-purpose` (input/textarea), `adjustment-lines` (textarea of journal-line JSON), `save-adjustment` and `cancel-adjustment`
+(buttons). Hidden editor hooks may occur once before opening. Edit buttons use `aria-controls` for their editor container; Escape closes it. Badge/ledger clicks
+must open and focus the corresponding editor. A blank purpose or unbalanced entry
+cannot save; cancel changes nothing. A balanced purposeful entry saves once,
+updates numbers, retains source IDs/timestamps, and marks the PDF stale with
+Auto-refresh off. Enter/Space must work on edit controls.
+
+Track 6 uses live local ASGI and Chrome CDP, always with the mock provider. It
+covers every repository dataset, including explicit expected rejections, at INR 0.
+Passing the catalog activates the full sweep during init; `--strict` previews it.

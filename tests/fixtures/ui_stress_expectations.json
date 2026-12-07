@@ -1,0 +1,4 @@
+{
+  "tests/fixtures/opening_difference_trial_balance.xlsx": "opening.*difference|difference.*opening",
+  "tests/fixtures/backtest/raw/salafi_scanned_opening_diff.pdf": "opening.*difference|difference.*opening"
+}

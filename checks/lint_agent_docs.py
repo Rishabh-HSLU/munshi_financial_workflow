@@ -1,5 +1,6 @@
 """Check the AGENTS.md map and the placement of generated files."""
 
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -125,6 +126,19 @@ def hygiene_violations(root: Path) -> list[str]:
     return sorted(violations)
 
 
+def ui_doc_violations(root):
+    catalog = json.loads((root / 'feature_list.json').read_text())
+    blueprint = (root / 'docs/references/UI_BLUEPRINT.md').read_text()
+    errors = []
+    for key in ('15a', '15b'):
+        feature = next(f for f in catalog if str(f['id']) == key)
+        status = 'active' if feature['passes'] else 'pending'
+        section = blueprint.split('## F' + key + ' objective', 1)[-1].split('\n## ', 1)[0]
+        if not re.search(r'\b' + status + r'\b', section) or re.search(r'passes[:=]\s*(?:`?\s*)' + str(not feature['passes']).lower(), section):
+            errors.append(f'UI blueprint F{key} status must match catalog: {status}.')
+    return errors
+
+
 def main() -> int:
     guide = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     try:
@@ -132,7 +146,7 @@ def main() -> int:
     except ValueError as exc:
         print(f"Doc-drift & hygiene sensor failed: {exc}")
         return 1
-    violations = tree_violations(ROOT, entries) + hygiene_violations(ROOT) + allowlist_violations(ROOT)
+    violations = tree_violations(ROOT, entries) + hygiene_violations(ROOT) + allowlist_violations(ROOT) + ui_doc_violations(ROOT)
     if len((ROOT / "progress.txt").read_text().splitlines()) >= 45:
         violations.append("Keep progress.txt under 45 lines with only four recent milestones.")
     for requirement in ("Python 3.13+", "uv", "pdftotext", "pdftoppm",
