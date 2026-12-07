@@ -1,5 +1,5 @@
 """Workbook epochs and ISO dates must retain historical financial years."""
-from datetime import datetime
+from datetime import datetime, time
 from io import BytesIO
 import unittest
 from openpyxl import Workbook
@@ -16,6 +16,7 @@ class ExcelDateCells(unittest.TestCase):
                 if mac: workbook.epoch=CALENDAR_MAC_1904
                 sheet=workbook.active
                 sheet.append(['Trial Balance as at',datetime(2024,3,31)])
+                sheet.append(['Printed at',time(18,35)])
                 sheet.append(['Particulars','Debit','Credit'])
                 sheet.append(['Bank','100.25','0']);sheet.append(['Capital','0','100.25'])
                 data=BytesIO();workbook.save(data)
