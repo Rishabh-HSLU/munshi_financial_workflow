@@ -121,7 +121,7 @@
   {
     "id": "15b",
     "name": "Attention Strip, Grouped Sub-Lists & Jump-to-Line",
-    "description": "Decisions #3 and #6 of docs/references/UI_BLUEPRINT.md: quiet attention count strip, expanded grouped What · Why · 1-Click Fix sub-lists, and jump-to-line scroll/focus on the statement line or relevant header badge. Verify Refresh PDF click and Auto-refresh PDF toggle behavior with the gated Chrome sensor. Existing passing scope remains active; additional audit hardening is tracked separately as F15b-audit.",
+    "description": "Decisions #3 and #6 of docs/references/UI_BLUEPRINT.md: quiet attention count strip, expanded grouped What \u00b7 Why \u00b7 1-Click Fix sub-lists, and jump-to-line scroll/focus on the statement line or relevant header badge. Verify Refresh PDF click and Auto-refresh PDF toggle behavior with the gated Chrome sensor. Existing passing scope remains active; additional audit hardening is tracked separately as F15b-audit.",
     "mode": "deterministic",
     "passes": true
   },
@@ -130,7 +130,7 @@
     "name": "F15b audit hardening",
     "description": "Recursively retain reasons from three-level nested pending_ca_review; ban internal CA-facing jargon (F6, deterministic compiler, quarantine, abnormal_sign); every jump target receives tabindex=-1 and focus; a failed /ingest preserves the prior statement and a subsequent valid upload recovers. Preview: check_ui_legibility.py --strict-f15b-audit and gated tests.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "15c",
