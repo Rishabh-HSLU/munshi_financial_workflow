@@ -6,7 +6,7 @@ the Open XML workbook format (.xlsx) and legacy BIFF workbooks (.xls).
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 import re
@@ -51,6 +51,9 @@ def _workbook_rows(path: Path) -> list[list[object]]:
                 value = cell.value
                 if cell.ctype == xlrd.XL_CELL_EMPTY:
                     value = None
+                elif cell.ctype == xlrd.XL_CELL_DATE:
+                    value = (xlrd.xldate_as_datetime(value, book.datemode).time() if 0 <= value < 1
+                             else xlrd.xldate_as_datetime(value, book.datemode).date())
                 elif cell.ctype == xlrd.XL_CELL_NUMBER:
                     value = str(value)
                 row.append(value)
@@ -75,6 +78,17 @@ def _workbook_rows(path: Path) -> list[list[object]]:
             strings = ET.fromstring(archive.read("xl/sharedStrings.xml"))
             shared = ["".join(t.text or "" for t in item.findall(".//m:t", _NS))
                       for item in strings.findall("m:si", _NS)]
+        date_styles = set()
+        if "xl/styles.xml" in archive.namelist():
+            styles = ET.fromstring(archive.read("xl/styles.xml"))
+            formats = {int(n.attrib["numFmtId"]): n.attrib["formatCode"] for n in styles.findall("m:numFmts/m:numFmt", _NS)}
+            for i, style in enumerate(styles.findall("m:cellXfs/m:xf", _NS)):
+                code = int(style.attrib.get("numFmtId", "0"))
+                fmt = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', '', formats.get(code, ''))
+                if code in {14, 15, 16, 17, 22, *range(27, 37), *range(50, 59)} or re.search(r'[dy]', fmt, re.I):
+                    date_styles.add(i)
+        properties = workbook.find("m:workbookPr", _NS)
+        mac_dates = properties is not None and properties.attrib.get("date1904", "false").lower() in ("true", "1")
         rows: list[list[object]] = []
         for row in sheet.findall(".//m:sheetData/m:row", _NS):
             cells: list[object] = []
@@ -88,6 +102,14 @@ def _workbook_rows(path: Path) -> list[list[object]]:
                 else:
                     raw = cell.findtext("m:v", default="", namespaces=_NS)
                     value = shared[int(raw)] if kind == "s" and raw else raw
+                    if raw and kind == "d" and re.match(r"^\d{4}-\d{2}-\d{2}", raw):
+                        value = datetime.fromisoformat(raw).date()
+                    elif raw and kind in (None, "n") and int(cell.attrib.get("s", "0")) in date_styles:
+                        serial = Decimal(raw)
+                        days = int(serial)
+                        if not mac_dates and 0 < serial < 60:
+                            days += 1  # Excel's fictitious 1900 leap day.
+                        value = (date(1904, 1, 1) if mac_dates else date(1899, 12, 30)) + timedelta(days=days)
                 cells[index] = value
             rows.append(cells)
         return rows
@@ -123,6 +145,8 @@ def _amount(value: object) -> Decimal:
 
 
 def _date(value: object, fallback: date | None) -> date:
+    if isinstance(value, datetime):
+        return value.date()
     if isinstance(value, date):
         return value
     text = _text(value)
@@ -236,26 +260,26 @@ def read_excel_trial_balance(
                             and not re.search(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}", name)), path.stem)
     start = _date(None, financial_year_start) if financial_year_start else None
     end = _date(None, financial_year_end) if financial_year_end else None
-    # Banner date text is commonly present as a cell; explicit dates are preferred.
-    date_values = [_text(cell) for row in rows[:header_position] for cell in row if _text(cell)]
-    if start is None:
-        candidates = []
-        for value in date_values:
-            for match in re.findall(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}", value):
-                candidates.append(_date(match, None))
-        start = candidates[0] if candidates else None
-    if end is None:
-        candidates = []
-        for value in date_values:
-            for match in re.findall(r"\d{1,2}[-/.]\d{1,2}[-/.]\d{4}", value):
-                candidates.append(_date(match, None))
-        end = candidates[-1] if candidates else None
-    if not financial_year_start and not financial_year_end and start is not None and start == end:
-        # A single as-at date supplies the closing date; infer the Indian FY start.
-        year = end.year if end.month >= 4 else end.year - 1
-        start, end = date(year, 4, 1), date(year + 1, 3, 31)
-        if inference_metadata is not None:
+    # Read date-typed cells as dates, retaining numeric ledger strings exactly.
+    candidates = []
+    for row in rows[:header_position]:
+        for cell in row:
+            if isinstance(cell, date):
+                candidates.append(_date(cell, None))
+            else:
+                for token in re.findall(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b", _text(cell)):
+                    try:
+                        candidates.append(_date(token, None))
+                    except ValueError:
+                        continue
+    inferred_start = candidates[0] if candidates else None
+    inferred_end = candidates[-1] if candidates else None
+    if inferred_start is not None and inferred_start == inferred_end:
+        year = inferred_end.year if inferred_end.month >= 4 else inferred_end.year - 1
+        inferred_start, inferred_end = date(year, 4, 1), date(year + 1, 3, 31)
+        if inference_metadata is not None and not (financial_year_start and financial_year_end):
             inference_metadata["fy_assumed"] = True
+    start, end = start or inferred_start, end or inferred_end
     if start is None or end is None:
         raise ValueError("financial_year_start and financial_year_end are required when not inferable")
     audit_time = timestamp or datetime.now(timezone.utc)
