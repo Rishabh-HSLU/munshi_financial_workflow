@@ -144,7 +144,7 @@
     "name": "Remove 24 existing Ruff exceptions",
     "description": "Burn down B023=17, B905=3, B007=2, F401=1, F841=1 in src; remove all per-file ignores and pass ruff check --ignore-noqa without exemptions. Preview: python -m checks.overnight_gate --strict ruff-burndown.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "pl-appropriation",
