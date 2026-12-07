@@ -85,7 +85,13 @@ function attentionItems(result) {
       fy ? "The Trial Balance did not supply a complete FY; April–March dates were inferred." : "The legal form is provisional or detection confidence is below 0.90.",
       "Review the header, then confirm FY / entity / layout",fy ? "fy-start" : "entity");
   }
-  const pending=new Map((result.pending_ca_review?.children || []).map(n => [n.name,n.quarantine_reason]));
+  const pending=new Map();
+  function collect(node) {
+    if(!node) return;
+    if(node.name && node.quarantine_reason) pending.set(node.name,[pending.get(node.name),node.quarantine_reason].filter(Boolean).join("; "));
+    (node.children || []).forEach(collect);
+  }
+  collect(result.pending_ca_review);
   for(const name of names) {
     const mapping=overrides[name], suggestion=suggestions.find(s => s.ledger_name===name);
     const compiler=reasons.filter(r => r.startsWith(name+": ") && !(result.warnings || []).some(w => r===`${w.ledger_name}: ${w.code}`));
@@ -93,21 +99,23 @@ function attentionItems(result) {
     let why=!mapping?.head ? "No statement head is assigned to this Trial Balance ledger." : "This classification requires explicit CA approval.";
     if(pending.get(name)) why+=" " + pending.get(name)+".";
     if(compiler.length) why+=" " + compiler.join("; ");
-    if(suggestion) why+=` F6 confidence ${suggestion.confidence}${Number(suggestion.confidence)<0.80 ? " (below 0.80)" : ""}.` + (suggestion.rationale ? " F6 rationale: " + suggestion.rationale : "");
+    if(suggestion) why+=` Suggestion confidence ${suggestion.confidence}${Number(suggestion.confidence)<0.80 ? " (below 0.80)" : ""}.` + (suggestion.rationale ? " Suggestion rationale: " + suggestion.rationale : "");
     add("Ledger classification",name+" · CA review",why,"Choose the head and sub-head, review contra treatment and explicitly approve",ledgerTarget(result,name));
   }
   for(const reason of new Set(reasons)) {
     if(names.some(name => reason.startsWith(name+": ")) || (result.warnings || []).some(w => reason===`${w.ledger_name}: ${w.code}`)) continue;
     const partner=reason.startsWith("Partner terms"), suspense=/suspense/i.test(reason);
-    add("Statement checks",reason,partner ? "Partner allocation requires named ratios totaling exactly 100%." : suspense ? "Suspense must be reconciled before Final; draft quarantine remains in the review metadata." : "The deterministic compiler requires this check to be resolved before Final.",
+    add("Statement checks",reason,partner ? "Partner allocation requires named ratios totaling exactly 100%." : suspense ? "Suspense must be reconciled before Final; draft pending review remains in the review metadata." : "The statement requires this check to be resolved before Final.",
       partner ? "Review partner names and ratios" : suspense ? "Review the Trial Balance and year-end adjustments" : "Review the statement and its ledger classifications",partner ? "partners" : suspense ? "adjustments" : "preview");
   }
   const seen=new Set();
   for(const w of result.warnings || []) {
     const key=JSON.stringify([w.ledger_name,w.code]); if(seen.has(key)) continue; seen.add(key);
     const why={abnormal_sign:"The ledger balance has the opposite sign to its statement head.",abnormal_contra_sign:"The contra ledger balance has the opposite sign to its expected treatment."}[w.code] || "The deterministic accounting checks flagged this ledger for CA review.";
-    add("Statement checks",`${w.ledger_name} · ${w.code}`,why,"Review balance, classification and contra treatment",ledgerTarget(result,w.ledger_name));
+    add("Statement checks",`${w.ledger_name} · ${{abnormal_sign:"Unexpected balance sign",abnormal_contra_sign:"Unexpected contra balance sign"}[w.code] || "Balance review"}`,why,"Review balance, classification and contra treatment",ledgerTarget(result,w.ledger_name));
   }
+  const wording=text => text.replace(/\bF6\b/gi,"Suggestion").replace(/deterministic compiler/gi,"statement checks").replace(/quarantine/gi,"pending review").replace(/abnormal_sign/gi,"unexpected balance sign");
+  for(const item of items) {item.why=wording(item.why); if(!names.some(name=>item.what.startsWith(name+" · "))) item.what=wording(item.what);}
   return items;
 }
 function attention(result) {
