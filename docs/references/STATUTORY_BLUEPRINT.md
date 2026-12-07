@@ -80,3 +80,12 @@ reason to suppress the table; show the explicit note: “Single-year statement:
 opening balances assumed to be 0.00.” This is an assumption, not a claim that
 historical cash was zero. Retain it in JSON and visible exports. With supplied
 openings, derive movements from both periods and omit that assumption note.
+
+The supported non-financial statement forms follow AS-3's interest policy:
+interest paid is financing, and interest/dividends received are investing.
+Reverse the related P&L accruals out of operating cash flow; move interest
+payables, prepayments and receivables out of operating working capital and
+compute actual payments/receipts from their movements. Exclude documented
+non-cash accruals and capitalisations. Disclose interest paid and investment
+income received separately without adding them again to the section totals.
+Source: [AS-3 paragraphs 30–32](https://www.mca.gov.in/Ministry/pdf/AS3_16012018.pdf).

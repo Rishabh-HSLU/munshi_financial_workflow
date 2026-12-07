@@ -53,3 +53,32 @@ class CashFlowTests(unittest.TestCase):
         result=self.compile(body);verify_cash_flow(result,D(127),D(100),False)
         for field,value in [('profit_before_tax','30'),('tax_paid','3'),('operating','27'),('financing','0')]:
             self.assertEqual(D(result['cash_flow'][field]),D(value))
+
+    def test_interest_cash_payment_and_investment_receipt_use_accrual_movements(self):
+        body=payload([('Bank','142','100'),('Capital','-100','-100'),('Sales','-50','0'),
+                      ('Interest expense','20','0'),('Accrued interest payable','-5','0'),
+                      ('Interest income','-10','0'),('Interest receivable','3','0')],
+            {'Bank':'Cash and cash equivalents','Capital':"Proprietor's capital",'Sales':'Revenue',
+             'Interest expense':'Expenses','Accrued interest payable':'Other liabilities',
+             'Interest income':'Revenue','Interest receivable':'Other assets'})
+        result=self.compile(body);verify_cash_flow(result,D(142),D(100),False)
+        for field,value in [('operating','50'),('investing','7'),('financing','-15'),
+                            ('interest_paid','15'),('investment_income_received','7')]:
+            self.assertEqual(D(result['cash_flow'][field]),D(value),field)
+
+    def test_non_cash_interest_accrual_and_capitalisation_do_not_create_cash_flows(self):
+        for payable_head in ('Other liabilities','Long-term borrowings'):
+            body=payload([('Bank','100','100'),('Capital','-100','-100')],
+                {'Bank':'Cash and cash equivalents','Capital':"Proprietor's capital",'Interest expense':'Expenses','Accrued interest payable':payable_head},
+                [dict(adjustment_id='interest',adjustment_type='accrual_provision',source='human',purpose='Accrue financing cost without a cash payment',
+                      lines=[dict(account_name='Interest expense',debit='20',credit='0'),dict(account_name='Accrued interest payable',debit='0',credit='20')])])
+            result=self.compile(body);verify_cash_flow(result,D(100),D(100),False)
+            for field in ('operating','investing','financing','interest_paid'):
+                self.assertEqual(D(result['cash_flow'][field]),0,(payable_head,field))
+
+    def test_settling_prior_interest_payable_is_financing_cash(self):
+        body=payload([('Bank','100','105'),('Capital','-100','-100'),('Interest payable','0','-5')],
+            {'Bank':'Cash and cash equivalents','Capital':"Proprietor's capital",'Interest payable':'Other liabilities'})
+        result=self.compile(body);verify_cash_flow(result,D(100),D(105),False)
+        self.assertEqual(D(result['cash_flow']['operating']),0)
+        self.assertEqual(D(result['cash_flow']['financing']),-5)
