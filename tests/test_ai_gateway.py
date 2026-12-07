@@ -59,6 +59,21 @@ class AIGatewayTests(unittest.TestCase):
         self.assertEqual(suggestion.rationale, row["rationale"])
         self.assertFalse(suggestion.requires_review)
 
+    def test_profit_head_validation(self):
+        identity = {"entity_type": "proprietorship", "user_id": "u", "source_doc_id": "d"}
+        for head, sub_head in (("Revenue", "Trading"), ("Expenses", "Trading"),
+                               ("Revenue", "General"), ("Expenses", "General")):
+            row = {"head": head, "sub_head": sub_head, "confidence": "0.90", "rationale": "Evidence"}
+            with self.subTest(head=head, sub_head=sub_head), patch.dict(os.environ, AI_MOCK_RESPONSE=json.dumps({"Item": row})):
+                (suggestion,) = suggest_head_mappings({"Item": ""}, **identity)
+                self.assertEqual((suggestion.head, suggestion.sub_head), (head, sub_head))
+        for head, sub_head, error in (("Revenue", "Other", "invalid profit sub_head"),
+                                      ("Unknown", "General", "unapproved head")):
+            row = {"head": head, "sub_head": sub_head, "confidence": "0.9", "rationale": "Evidence"}
+            with self.subTest(head=head), patch.dict(os.environ, AI_MOCK_RESPONSE=json.dumps({"Item": row})):
+                with self.assertRaisesRegex(ValueError, error):
+                    suggest_head_mappings({"Item": ""}, **identity)
+
     def test_mapping_array_uses_strict_taxonomy_and_confidence_validation(self):
         row = {"ledger_name": "Cash", "head": "Cash and cash equivalents",
                "confidence": "0.799999999999999999", "rationale": "Check the bank statement."}

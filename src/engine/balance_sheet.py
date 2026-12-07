@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal, Inexact, localcontext
 from typing import Literal, Protocol
 
-from src.schema import MAPPING_REVIEW_THRESHOLD, approved_heads
+from src.schema import MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, approved_heads, approved_mapping_heads
 
 from .entity import EntityDetection, detect_entity
 from .adjustments import AdjustedTrialBalance
@@ -16,7 +16,6 @@ from .trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader, 
 ZERO = Decimal("0")
 HUNDRED = Decimal("100")
 RULESET_VERSION = "F7.1"
-PROFIT_HEADS = ("Revenue", "Expenses")
 EQUITY_HEADS = {
     "company_schedule_iii": (
         "Share capital", "Reserves and surplus", "Money received against share warrants",
@@ -43,6 +42,8 @@ class MappingSuggestion(Protocol):
     def head(self) -> str | None: ...
     @property
     def confidence(self) -> Decimal: ...
+    @property
+    def sub_head(self) -> str: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -245,7 +246,7 @@ def _compile(
 ) -> CompiledBalanceSheet:
     zero = PeriodAmounts(ZERO, None if report.previous_year is None else ZERO)
     _validate_partners(entity_type, partners, zero)
-    allowed_heads = (*heads, *PROFIT_HEADS)
+    allowed_heads = approved_mapping_heads(entity_type)
     equity = EQUITY_HEADS[entity_type]
     assets = heads[heads.index(ASSET_START):]
     liabilities = tuple(head for head in heads[:heads.index(ASSET_START)]
@@ -272,7 +273,7 @@ def _compile(
         suggestion = by_name.get(name)
         mapping = mappings.get(name)
         if mapping is None and suggestion is not None and suggestion.head is not None:
-            mapping = LedgerMapping(suggestion.head)
+            mapping = LedgerMapping(suggestion.head, suggestion.sub_head)
         reason = None
         if name.strip().casefold() == "suspense a/c":
             reason = "F4 suspense quarantine"

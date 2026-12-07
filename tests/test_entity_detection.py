@@ -12,6 +12,23 @@ from src.api.main import CompileRequest, _compile
 
 
 class EntityDetectionTests(unittest.TestCase):
+    def test_standalone_capital_and_drawings_and_precedence(self):
+        def detect(name, labels):
+            return detect_entity(SimpleNamespace(entity_name=name),
+                                 [SimpleNamespace(account_name=label) for label in labels])
+        for capital in ("Capital", "Capital A/c", "Capital Account", "Capital (1 April 2025)"):
+            decision = detect("Mehra Stationers", [capital, "Drawings A/c"])
+            self.assertEqual((decision.entity_type, decision.confidence, decision.reason),
+                             ("proprietorship", Decimal("0.85"), "Standalone capital and drawings ledgers"))
+        for name, extra, expected in (
+            ("Opaque", ["Alice Capital Account", "Bob Capital Account"], "partnership"),
+            ("Opaque Ltd", [], "company_schedule_iii"),
+            ("Opaque LLP", [], "llp"),
+            ("Opaque Foundation", [], "npo"),
+        ):
+            with self.subTest(expected=expected):
+                self.assertEqual(detect(name, ["Capital", "Drawings", *extra]).entity_type, expected)
+
     def test_opaque_and_renamed_entities_use_ledgers_before_mappings(self):
         for entity in ("company_schedule_iii", "llp", "partnership", "proprietorship", "npo"):
             body = make_case(entity, 113).body

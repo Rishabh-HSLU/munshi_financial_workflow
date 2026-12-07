@@ -39,4 +39,7 @@ def detect_entity(header, lines, override: str | None = None) -> EntityDetection
               if re.search(r"\bcapital\s+(?:a/c|account)\b", line)}
     if len(owners - {""}) >= 2:
         return EntityDetection("partnership", Decimal("0.85"), "Multiple distinct owner capital accounts")
+    if (re.search(r"(?m)^\s*capital(?:\s+(?:a/c|account))?(?:\s*\(\d{1,2}\s+[a-z]+\s+\d{4}\))?\s*$", labels)
+            and re.search(r"(?m)^\s*drawings(?:\s+(?:a/c|account))?\s*$", labels)):
+        return EntityDetection("proprietorship", Decimal("0.85"), "Standalone capital and drawings ledgers")
     raise ValueError("Ambiguous legal form: supply an explicit CA entity_type override")

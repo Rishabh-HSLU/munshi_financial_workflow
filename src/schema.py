@@ -5,6 +5,8 @@ from types import MappingProxyType
 
 
 MAPPING_REVIEW_THRESHOLD = Decimal("0.80")
+PROFIT_HEADS = ("Revenue", "Expenses")
+PROFIT_SUB_HEADS = ("Trading", "General")
 
 
 _BUSINESS_HEADS = (
@@ -77,3 +79,8 @@ def approved_heads(entity_type: str) -> tuple[str, ...]:
         return BALANCE_SHEET_HEADS[entity_type]
     except KeyError as exc:
         raise ValueError(f"Unsupported Balance Sheet entity type {entity_type!r}") from exc
+
+
+def approved_mapping_heads(entity_type: str) -> tuple[str, ...]:
+    """Return all accepted Balance Sheet and profit and loss heads."""
+    return approved_heads(entity_type) + PROFIT_HEADS

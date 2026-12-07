@@ -42,6 +42,23 @@ def child(node, name):
 
 
 class CompilerTests(unittest.TestCase):
+    def test_f6_profit_suggestions_preserve_subheads(self):
+        names = ("Sales", "Other Income", "Purchases", "Salaries")
+        amounts = (("0", "100"), ("0", "20"), ("70", "0"), ("50", "0"))
+        lines = tuple(LedgerAccountLine(name, D(debit), D(credit), "seam", TIMESTAMP)
+                      for name, (debit, credit) in zip(names, amounts))
+        suggestions = tuple(HeadSuggestion(name, head, D("0.9"), "Evidence", sub_head)
+                            for name, head, sub_head in zip(names, ("Revenue", "Revenue", "Expenses", "Expenses"),
+                                                             ("Trading", "General", "Trading", "General")))
+        result = compile_balance_sheet(TrialBalance(HEADER, lines), entity_type="proprietorship",
+                                       mappings={}, suggestions=suggestions)
+        self.assertTrue(result.is_final_ready)
+        self.assertIsNone(result.pending_ca_review)
+        for head, trading, general in (("Revenue", D("100"), D("20")), ("Expenses", D("70"), D("50"))):
+            node = child(result.profit_and_loss, head)
+            self.assertEqual(child(node, "Trading").amounts.cy, trading)
+            self.assertEqual(child(node, "General").amounts.cy, general)
+
     def compile(self, fixture, **kwargs):
         tb, mappings = load_fixture(fixture)
         entity_type = "company_schedule_iii" if fixture == "company" else fixture

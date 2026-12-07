@@ -60,6 +60,7 @@ class MappingSuggestion(BaseModel):
     ledger_name: str
     head: str | None
     confidence: Decimal
+    sub_head: str = "General"
 
 
 class CompileRequest(BaseModel):
