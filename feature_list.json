@@ -109,6 +109,6 @@
     "name": "Thin Local CA Review GUI",
     "description": "Stateless JSON POST /detect-entity returns detected entity plus schema heads/sub-heads, or {ambiguous: true} cleanly. Stateless JSON POST /suggest-mappings wraps F6 and returns Decimal-string confidences and sub_head. Zero-build offline GET / UI in src/api/static/ uploads .xlsx/.xls/.pdf; offers 1-click entity/layout confirmation when ambiguous or confidence < 0.90; supports review/override of confidence < 0.80 and quarantined ledgers plus F5 adjustments; and provides 1-click compile preview and PDF/Excel export. Fast ASGI contract tests cover GET /, POST /detect-entity and POST /suggest-mappings. The GUI boundary sensor enforces offline assets and live API route agreement.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   }
 ]

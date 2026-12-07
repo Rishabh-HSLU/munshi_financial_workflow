@@ -28,7 +28,8 @@ src/
 │   └── json_response.py
 ├── api/
 │   ├── __init__.py
-│   └── main.py
+│   ├── main.py
+│   └── static/
 ├── engine/
 │   ├── adjustments.py
 │   ├── balance_sheet.py
