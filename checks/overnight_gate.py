@@ -93,7 +93,7 @@ def export_text(content, fmt, title=None):
 def run_feature(feature):
     if feature == 'ruff-burndown':
         subprocess.run(['uv', 'run', 'ruff', 'check', '--isolated', '--select', 'E9,F,B',
-                        '--ignore-noqa', 'src'], cwd=ROOT, check=True)
+                        '--ignore-noqa', '--no-cache', 'src'], cwd=ROOT, check=True)
         if 'per-file-ignores' in (ROOT / 'pyproject.toml').read_text():
             raise ValueError('Remove the deferred Ruff exception configuration')
         return
