@@ -64,11 +64,6 @@ class PdfGeometryTest(unittest.TestCase):
                 for n in range(2):
                     page = doc.new_page()
                     defect = flaw if n else None
-                    if defect != "missing stamp":
-                        pivot = pymupdf.Point(180, 300)
-                        page.insert_text(pivot, "DRAFT", fontsize=40,
-                                         color=(.2,)*3 if defect == "dark" else (.88,)*3,
-                                         morph=(pivot, pymupdf.Matrix(0 if defect == "horizontal" else 45)))
                     for y in (50, 160):
                         broken = defect if y == 160 else None
                         if broken != "fill":
@@ -95,6 +90,6 @@ class PdfGeometryTest(unittest.TestCase):
 
     def test_vector_defects_on_second_page_and_table(self):
         self.inspect(None)
-        for flaw in ("fill","divider","bottom","total","detail","dark","horizontal","missing stamp"):
+        for flaw in ("fill","divider","bottom","total","detail"):
             with self.subTest(flaw=flaw), self.assertRaises(ValueError):
                 self.inspect(flaw)

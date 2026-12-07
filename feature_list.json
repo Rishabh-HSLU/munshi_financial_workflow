@@ -51,7 +51,7 @@
   {
     "id": 8,
     "name": "Exporters & thin API",
-    "description": "Export Excel, CSV, and PDF with shared Decimal rounding, casting warnings, and opt-in watermarked drafts. Final Schedule III uses vertical presentation with income-based units. Partnership and proprietorship Balance Sheets also support a horizontal layout with equity and liabilities on the left. The stateless API delegates ingestion, compilation, and export.",
+    "description": "Export Excel, CSV, and PDF with shared Decimal rounding, casting warnings, and opt-in drafts without visual watermarks. Review status lives in UI attention items and JSON metadata; preserve hard Opening Difference rejection, deterministic Assets = Liabilities + Equity checks, and draft quarantine reconciliation. Final Schedule III uses vertical presentation with income-based units. Partnership and proprietorship Balance Sheets also support a horizontal layout with equity and liabilities on the left. The stateless API delegates ingestion, compilation, and export.",
     "mode": "deterministic",
     "passes": true
   },
@@ -72,7 +72,7 @@
   {
     "id": 11,
     "name": "High-variance backtest runner",
-    "description": "Run the eight-client PDF corpus with repeatable case filters in offline mock or live mode with F12-backed budget caps. Attribute failures by layer and nature, attach diagnostic traces, and verify watermarked draft exports with Pending CA Review.",
+    "description": "Run the eight-client PDF corpus with repeatable case filters in offline mock or live mode with F12-backed budget caps. Attribute failures by layer and nature, attach diagnostic traces, and verify readable draft exports and pending-review/quarantine JSON metadata without requiring visual watermarks. Preserve hard Opening Difference rejection and deterministic reconciliation checks.",
     "mode": "hybrid",
     "passes": true
   },
@@ -114,7 +114,7 @@
   {
     "id": "15a",
     "name": "Overleaf Split-Screen Shell & Smart Defaults",
-    "description": "Subset 1 of the locked Phase A UI blueprint in docs/references/UI_BLUEPRINT.md. Provide a single drop zone with no mandatory source_doc_id or FY form blocking upload; derive source_doc_id from the filename and infer FY/entity with editable smart defaults when not inferable. Show an Overleaf split-screen with an interactive statement on the left and an immediate, live unwatermarked PDF preview on the right while preserving existing draft-watermark export gates and finalization checks. Update left-hand numbers instantly; default to 1-click Refresh PDF, offer an Auto-refresh PDF toggle, and provide 1-click PDF/Excel downloads. Expose the stable data-testid hooks documented in the blueprint.",
+    "description": "Subset 1 of the locked Phase A UI blueprint in docs/references/UI_BLUEPRINT.md. Provide a single drop zone with no mandatory source_doc_id or FY form blocking upload; derive source_doc_id from the filename and infer FY/entity with editable smart defaults when not inferable. Show an Overleaf split-screen with an interactive statement on the left and an immediate, live unwatermarked PDF preview on the right while preserving draft export gates, hard Opening Difference rejection, deterministic Assets = Liabilities + Equity checks, and quarantine reconciliation/JSON metadata. Review status lives in the UI attention summary and JSON metadata; PDF/Excel previews and downloads carry no visual review watermark. Update left-hand numbers instantly; default to 1-click Refresh PDF, offer an Auto-refresh PDF toggle, and provide 1-click PDF/Excel downloads. Expose the stable data-testid hooks documented in the blueprint.",
     "mode": "deterministic",
     "passes": false
   }

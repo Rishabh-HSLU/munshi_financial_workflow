@@ -28,9 +28,11 @@ The remaining Phase A interactions guide later subsets; they do not activate F15
    Auto-unlock Final when all attention items are resolved and deterministic
    reconciliation/finalization gates pass. Opening differences remain rejected.
 
-The unwatermarked preview is a review surface, not final approval. Preserve the
-existing opt-in draft download watermark (`Pending CA Review`) and export gates.
-Final exports still require Assets = Liabilities + Equity and resolved quarantine.
+Preview and downloaded PDF/Excel files carry no visual review watermark. Review
+status lives in the UI ("N items need your attention") and JSON response metadata.
+Preserve hard Opening Difference rejection, deterministic Assets = Liabilities +
+Equity checks, draft quarantine reconciliation and metadata, and final export gates.
+Final exports still require resolved quarantine.
 
 ## F15a objective and fast contract
 

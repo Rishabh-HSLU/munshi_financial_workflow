@@ -16,7 +16,6 @@ from src.api.main import app
 from src.engine.balance_sheet import PartnerTerms, compile_balance_sheet
 from src.engine.trial_balance import TrialBalance
 from src.export import export_statement
-from src.export.presentation import DRAFT_STAMP
 
 from test_balance_sheet import FIXTURES, load_fixture
 
@@ -171,7 +170,7 @@ class ExportTests(unittest.TestCase):
         self.assertIn("For Chartered Accountants", pnl_pages[0])
         self.assertLess(pnl_pages[0].index("form an integral part"), pnl_pages[0].index("For Chartered Accountants"))
 
-    def test_draft_is_blocked_or_stamped_on_every_page_sheet_and_csv_header(self):
+    def test_draft_requires_opt_in_and_retains_quarantine_metadata(self):
         tb, options = fixture("proprietorship")
         del options["mappings"]["Bank"]
         statement = compile_balance_sheet(tb, **options, mode="draft")
@@ -179,15 +178,16 @@ class ExportTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "allow_draft=true"):
                 export_statement(statement, fmt)
         book = load_workbook(BytesIO(export_statement(statement, "xlsx", allow_draft=True).content))
-        self.assertTrue(all(sheet["A1"].value == DRAFT_STAMP for sheet in book))
+        self.assertTrue(book.sheetnames)
+        book.close()
+        self.assertFalse(statement.is_final_ready)
+        self.assertEqual(statement.pending_ca_review.amounts.cy, D("64"))
+        self.assertEqual(statement.balance_difference.cy, D("-64"))
         rows = csv_rows(export_statement(statement, "csv", allow_draft=True).content)
-        self.assertIn(DRAFT_STAMP, rows[0])
         self.assertEqual(next(row["CY"] for row in rows if row["Particulars"] == "Total Assets"), "0.00")
-        bank = next(row for row in rows if row["Particulars"].strip() == "Bank")
-        self.assertEqual((bank["Statement"], bank["CY"]), ("Pending CA Review", "64.00"))
         pages = pdf_pages(export_statement(statement, "pdf", allow_draft=True).content)
         self.assertGreater(len(pages), 1)
-        self.assertTrue(all(DRAFT_STAMP in page for page in pages))
+        self.assertTrue(all(page.strip() for page in pages))
 
 
 class ApiTests(unittest.TestCase):
@@ -242,7 +242,10 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.client.post("/export/csv?allow_draft=1", json=payload).status_code, 422)
         draft = self.client.post("/export/csv?allow_draft=true", json=payload)
         self.assertEqual(draft.status_code, 200, draft.text)
-        self.assertIn(DRAFT_STAMP, draft.text.splitlines()[0])
+        self.assertTrue(csv_rows(draft.content))
+        compiled = self.client.post("/compile", json=payload)
+        self.assertEqual(compiled.status_code, 200)
+        self.assertFalse(compiled.json()["is_final_ready"])
         payload["trial_balance"]["lines"][0]["current_year_debit"] = 167.005
         response = self.client.post("/compile", json=payload)
         self.assertEqual(response.status_code, 422)

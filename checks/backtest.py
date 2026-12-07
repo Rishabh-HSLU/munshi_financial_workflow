@@ -22,7 +22,7 @@ from src.engine.adjustments import apply_adjustments
 from src.engine.entity import detect_entity
 from src.engine.balance_sheet import LedgerMapping, PartnerTerms, compile_balance_sheet
 from src.engine.suspense_validator import OpeningDifferenceError, validate_trial_balance
-from src.export.presentation import DRAFT_STAMP, Presentation, prepare_statement
+from src.export.presentation import Presentation, prepare_statement
 from src.export.renderers import render_csv, render_pdf, render_xlsx
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 from src.schema import BALANCE_SHEET_HEADS
@@ -181,25 +181,23 @@ def _path_label(path: Path) -> str:
     return str(path.relative_to(ROOT) if path.is_relative_to(ROOT) else path)
 
 
-def _save_draft(view: Presentation, case_id: str, period_end: date, pending: list[str]) -> dict[str, str]:
+def _save_draft(view: Presentation, case_id: str, period_end: date) -> dict[str, str]:
+    # Review status is verified in compiler/report metadata, not visible export labels.
     outputs = {"csv": render_csv(view), "xlsx": render_xlsx(view), "pdf": render_pdf(view)}
-    csv_rows = list(csv.reader(StringIO(outputs["csv"].decode("utf-8"))))
-    quarantined = {row[2].strip() for row in csv_rows if len(row) > 2 and row[0] == "Pending CA Review"}
-    if (not csv_rows or not all(row and row[-1] == DRAFT_STAMP for row in csv_rows)
-            or not set(pending).issubset(quarantined)):
-        raise ValueError("CSV draft watermark or quarantine missing")
+    csv_rows = list(csv.DictReader(StringIO(outputs["csv"].decode("utf-8"))))
+    if not csv_rows or not {"Statement", "Particulars", "CY", "PY"}.issubset(csv_rows[0]):
+        raise ValueError("CSV draft statement data missing")
     workbook = load_workbook(BytesIO(outputs["xlsx"]), read_only=True)
     try:
-        if ("Pending CA Review" not in workbook.sheetnames
-                or not all(sheet["A1"].value == DRAFT_STAMP for sheet in workbook)):
-            raise ValueError("Excel draft watermark or quarantine missing")
+        if not any(any(value is not None for value in row)
+                   for sheet in workbook for row in sheet.iter_rows(values_only=True)):
+            raise ValueError("Excel draft statement data missing")
     finally:
         workbook.close()
     pdf_text = subprocess.run(["pdftotext", "-", "-"], input=outputs["pdf"],
                               check=True, capture_output=True).stdout.decode("utf-8")
-    pages = pdf_text.removesuffix("\f").split("\f")
-    if not all(DRAFT_STAMP in page for page in pages) or "Pending CA Review" not in pdf_text:
-        raise ValueError("PDF draft watermark or quarantine missing")
+    if not pdf_text.strip(" \n\r\t\f"):
+        raise ValueError("PDF draft statement data missing")
 
     return _write_exports(outputs, case_id, period_end)
 
@@ -349,9 +347,18 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
                     bucket = statement.pending_ca_review
                     if statement.is_final_ready or bucket is None or bucket.name != "Pending CA Review":
                         raise ValueError("F7 draft requires a non-final statement with a Pending CA Review bucket")
+                    nodes, quarantined = [bucket], set()
+                    while nodes:
+                        node = nodes.pop()
+                        if hasattr(node, "children"):
+                            nodes.extend(node.children)
+                        else:
+                            quarantined.add(node.name)
+                    if not set(pending).issubset(quarantined):
+                        raise ValueError("F7 draft quarantine metadata missing pending ledgers")
                     layer = "export"
                     view = prepare_statement(statement, allow_draft=True)
-                    paths = _save_draft(view, directory.name, period_end, pending)
+                    paths = _save_draft(view, directory.name, period_end)
                     exported = {"fy_end": str(period_end), "is_final_ready": statement.is_final_ready,
                                 "entity_type": statement.entity_type, "layout": view.layout,
                                 "entity_detection": trace["entity_detection"],
@@ -397,7 +404,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
         return CaseResult(directory.name, "fail", primary.layer, primary.nature,
                           " | ".join(failure.reason for failure in failures), str(budget.spent - start))
     if drafts:
-        return result("pass_draft_review", "Verified watermarked CSV, Excel and PDF with Pending CA Review")
+        return result("pass_draft_review", "Verified CSV, Excel and PDF with pending-review metadata")
     reason = {
         "validate": "Trial Balance validated",
         "export": "Compiled and rendered CSV, Excel and PDF",

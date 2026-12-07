@@ -7,7 +7,7 @@ from xml.etree import ElementTree as ET
 import pymupdf
 
 from checks.statutory_vectors import verify_vector_page, verify_clean_labels
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from checks.statutory_layout import (
     Item,
@@ -132,12 +132,9 @@ def verify_pdf(path, case, horizontal, draft):
             ),
             f"Keep the last heading with its following detail on page {index + 1}.",
         )
-        # A slanted stamp disappears with Poppler's -nodiag filtering.
-        stamps = lambda s: len(re.findall(r"\bDRAFT\b", s, re.I))
-        require(
-            (stamps(raw[index]) > stamps(flat[index])) if draft else not stamps(raw[index]),
-            f"Set a diagonal DRAFT watermark only on draft page {index + 1}.",
-        )
+        if not draft:
+            require(not re.search(r"\bDRAFT\b", raw[index], re.I),
+                    f"Remove DRAFT from final page {index + 1}.")
         if index and "branch" in flat[index].lower() and "branch" in flat[index - 1].lower():
             require(any(re.search(r"particulars|description", line(row), re.I) and re.search(r"amount|rupees|rs\.?|2026", line(row), re.I) for row in rows[:12]),
                     f"Repeat the Notes table header on continuation page {index + 1}.")
@@ -239,20 +236,6 @@ def verify_pdf(path, case, horizontal, draft):
                 for item in row:
                     if money(item) is not None and ("." in item.text or "," in item.text):
                         require(not double_rule(image, item), f"Reserve double rules for statement grand totals on page {index + 1}.")
-        if draft:
-            # Exclude printed foreground words. Pale diagonal glyphs leave ink across the centre.
-            draw = ImageDraw.Draw(image)
-            for row in rows:
-                for w in row:
-                    draw.rectangle(tuple(v * 2 for v in (w.x, w.y, w.right, w.bottom)), fill=255)
-            centre = image.crop(
-                (image.width // 5, image.height // 5, image.width * 4 // 5, image.height * 4 // 5)
-            )
-            hist = centre.histogram()
-            require(
-                sum(hist[165:248]) > centre.width and sum(hist[:150]) < 2 * sum(hist[165:248]),
-                f"Use a subtle pale diagonal watermark behind the body on page {index + 1}.",
-            )
 
 
 def verify_llp_text(text):

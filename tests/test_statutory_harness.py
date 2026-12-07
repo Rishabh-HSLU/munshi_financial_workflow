@@ -51,15 +51,16 @@ class NpoRollupTest(unittest.TestCase):
 
 
 class PrintedStressTest(unittest.TestCase):
-    def test_continuation_headers_and_draft_on_each_page(self):
+    def test_continuation_headers_without_requiring_draft_stamps(self):
         pages = ["DRAFT\nParticulars Amount\nbranch 001",
                  "DRAFT\nParticulars Amount\nbranch 002"]
         verify_printed_stress("\f".join(pages), True)
         for broken in ([pages[0], "DRAFT\nbranch 002"],
-                       [pages[0], "Particulars Amount\nbranch 002"],
                        [pages[0]]):
             with self.subTest(broken=broken), self.assertRaises(ValueError):
                 verify_printed_stress("\f".join(broken), True)
-        verify_printed_stress("\f".join(p.replace("DRAFT\n", "") for p in pages), False)
+        unmarked = "\f".join(p.replace("DRAFT\n", "") for p in pages)
+        verify_printed_stress(unmarked, True)
+        verify_printed_stress(unmarked, False)
         with self.assertRaises(ValueError):
             verify_printed_stress("\f".join(pages), False)

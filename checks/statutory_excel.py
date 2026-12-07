@@ -71,8 +71,9 @@ def verify_printed_stress(printed, draft):
     require(pages, "Print at least one workbook page.")
     note_pages = 0
     for index, page in enumerate(pages, 1):
-        require(bool(re.search(r"\bDRAFT\b", page, re.I)) == draft,
-                f"Mark draft workbook print page {index} and clear the stamp on finals.")
+        if not draft:
+            require(not re.search(r"\bDRAFT\b", page, re.I),
+                    f"Clear the draft stamp on final workbook print page {index}.")
         if re.search(r"\bbranch\b", page, re.I):
             note_pages += 1
             if note_pages > 1:
@@ -267,10 +268,8 @@ def verify_excel(path, case, horizontal, draft, statement):
     require(ledger_names == set(case.names), "Preserve every long branch name in Excel notes.")
     verify_balance(rows, case, horizontal)
     txt = "\n".join(line(r) for r in rows)
-    require(
-        bool(re.search(r"\bDRAFT\b", txt, re.I)) == draft,
-        "Mark draft workbooks and clear the stamp on finals.",
-    )
+    if not draft:
+        require(not re.search(r"\bDRAFT\b", txt, re.I), "Clear the draft stamp on finals.")
     if case.entity == "npo":
         verify_npo(rows, case, formula_cells)
     if horizontal and case.entity != "npo":

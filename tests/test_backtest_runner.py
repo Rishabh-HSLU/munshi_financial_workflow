@@ -1,7 +1,8 @@
 from contextlib import redirect_stdout
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -9,8 +10,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from checks.backtest import Budget, BudgetStop, CaseCalls, CaseResult, CORPUS, _write_exports, main, run_case, run_corpus
+import pymupdf
+from openpyxl import Workbook
+
+from checks.backtest import Budget, BudgetStop, CaseCalls, CaseResult, CORPUS, _save_draft, _write_exports, main, run_case, run_corpus
 from src.ai.gateway import call_ai, use_call_policy
+from src.engine.balance_sheet import compile_balance_sheet
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 
@@ -146,22 +151,53 @@ class BacktestRunnerTests(unittest.TestCase):
                 self.assertFalse(draft["is_final_ready"])
                 self.assertEqual(set(draft["exports"]), {"csv", "xlsx", "pdf"})
                 self.assertTrue(all(Path(path).stat().st_size for path in draft["exports"].values()))
-                csv_text = Path(draft["exports"]["csv"]).read_text()
-                for name in draft["pending_ca_review"]:
-                    self.assertTrue(any(line.startswith("Pending CA Review,") and name in line
-                                        for line in csv_text.splitlines()))
+                self.assertEqual(set(draft["pending_ca_review"]), {
+                    "NAPC Limited", "Radiance Realty Developers India Limited", "Axis Bank A/c 917020060044023",
+                })
                 debug = Path(row["debug_artifact"])
                 self.assertEqual(debug.parent, report.parent / "debug" / case)
                 trace, = json.loads(debug.read_text())["periods"].values()
                 self.assertEqual(trace["F3"][0]["rows"], trace["extracted_ledgers"])
                 self.assertEqual(trace["F6"][0]["NAPC Limited"]["confidence"], "0.79")
                 self.assertEqual(trace["pending_review"], draft["pending_ca_review"])
-                with patch("checks.backtest.render_csv", return_value=b"unmarked draft"):
+                with patch("checks.backtest.render_csv", return_value=b""):
                     self.assertEqual(run_corpus(CORPUS, report, mode="mock", max_inr_budget=Decimal(0),
                                                 case_ids=(case,)), 1)
                 failed, = json.loads(report.read_text())["cases"]
                 self.assertEqual((failed["layer"], failed["nature"]), ("export", "deterministic_bug"))
-                self.assertIn("watermark", failed["reason"])
+                self.assertIn("CSV draft statement data missing", failed["reason"])
+
+                def missing_quarantine(*args, **kwargs):
+                    statement = compile_balance_sheet(*args, **kwargs)
+                    return replace(statement, pending_ca_review=replace(statement.pending_ca_review, children=()))
+
+                with patch("checks.backtest.compile_balance_sheet", side_effect=missing_quarantine):
+                    self.assertEqual(run_corpus(CORPUS, report, mode="mock", max_inr_budget=Decimal(0),
+                                                case_ids=(case,)), 1)
+                failed, = json.loads(report.read_text())["cases"]
+                self.assertEqual((failed["layer"], failed["nature"]), ("compile", "deterministic_bug"))
+                self.assertIn("quarantine metadata missing pending ledgers", failed["reason"])
+
+    def test_draft_exports_accept_no_visual_review_labels(self):
+        book = Workbook()
+        book.active.append(("Particulars", "CY"))
+        book.active.append(("Bank", 64))
+        workbook = BytesIO()
+        book.save(workbook)
+        book.close()
+        with pymupdf.open() as document:
+            document.new_page().insert_text((50, 50), "Balance Sheet: Bank 64.00")
+            pdf = document.tobytes()
+        csv = b"Statement,Side,Particulars,CY,PY\nBalance Sheet,Assets,Bank,64.00,\n"
+        with TemporaryDirectory() as tmp, \
+             patch("checks.backtest.DRAFT_ROOT", Path(tmp)), \
+             patch("checks.backtest.render_csv", return_value=csv), \
+             patch("checks.backtest.render_xlsx", return_value=workbook.getvalue()), \
+             patch("checks.backtest.render_pdf", return_value=pdf):
+            paths = _save_draft(None, "unmarked", date(2026, 3, 31))
+            self.assertEqual(set(paths), {"csv", "xlsx", "pdf"})
+            for extension, content in (("csv", csv), ("xlsx", workbook.getvalue()), ("pdf", pdf)):
+                self.assertEqual(Path(paths[extension]).read_bytes(), content)
 
     def test_failed_scan_saves_both_raw_attempts_before_validation(self):
         case = "picard_angst_pvt_ltd"
