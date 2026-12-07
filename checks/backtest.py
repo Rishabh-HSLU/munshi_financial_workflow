@@ -59,11 +59,17 @@ class Budget:
     reserved: Decimal = ZERO
     stopped: str | None = None
     reservation_path: Path | None = None
+    unpriced_override: str | None = None
+    usage_ledger: Path | None = None
+    estimated_spent: Decimal = ZERO
+    usage_lines_before: int = 0
 
     def __post_init__(self):
         if not self.limit.is_finite() or self.limit < 0:
             raise ValueError("Budget must be finite and non-negative")
         self.limit = min(self.limit, HARD_INR_CAP)
+        if self.unpriced_override is not None and (not self.unpriced_override.strip() or self.usage_ledger is None):
+            raise ValueError("An unpriced override requires a written reason and the existing usage ledger")
 
     def reserve(self, worst_case: Decimal) -> None:
         if not worst_case.is_finite() or worst_case < 0:
@@ -75,11 +81,29 @@ class Budget:
         if self.spent + worst_case > self.limit:
             self.stopped = f"Budget stop: next request can cost INR {worst_case:f}, remaining INR {self.limit - self.spent:f}"
             raise BudgetStop(self.stopped)
+        if self.unpriced_override:
+            self.usage_lines_before = len(self.usage_ledger.read_text().splitlines()) if self.usage_ledger.exists() else 0
         if self.reservation_path:
             self.reservation_path.write_text(json.dumps({'reserved_inr': str(worst_case)}) + '\n')
         self.reserved = worst_case
 
     def settle(self, cost: Decimal | None) -> None:
+        if cost is None and self.unpriced_override:
+            rows = self.usage_ledger.read_text().splitlines()
+            if len(rows) != self.usage_lines_before + 1:
+                raise BudgetStop("Concurrent usage prevents attributing an unknown charge; reservation retained")
+            record = json.loads(rows[-1])
+            if record.get('status') != 'failure' or _amount(record['inr_cost']):
+                raise BudgetStop("Unknown charge does not match its usage record; reservation retained")
+            audit = dict(usage_line=len(rows), usage_sha256=sha256(rows[-1].encode()).hexdigest(),
+                         budget_upper_bound_inr=str(self.reserved), reason=self.unpriced_override,
+                         source_doc_id=record.get('source_doc_id'), model_name=record.get('model_name'))
+            with self.usage_ledger.with_suffix('.upper_bounds.jsonl').open('a') as stream:
+                stream.write(json.dumps(audit, sort_keys=True) + '\n')
+                stream.flush()
+                os.fsync(stream.fileno())
+            cost = self.reserved
+            self.estimated_spent += cost
         if cost is None:
             self.stopped = "Budget stop: provider returned no reliable usage; worst-case reservation retained"
             return
@@ -263,7 +287,7 @@ def run_case(directory: Path, *, mode: str, budget: Budget, debug_root: Path | N
 
 def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: list[dict]) -> CaseResult:
     budget = calls.budget
-    start = budget.spent
+    start = budget.spent - budget.estimated_spent
     layer = "ingest"
     stage_calls = 0
     period_end = None
@@ -271,7 +295,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
     def result(status: str, reason: str, nature: str | None = None) -> CaseResult:
         if period_end and status == "fail":
             reason = f"FY ending {period_end}: {reason}"
-        return CaseResult(directory.name, status, layer, nature, reason, str(budget.spent - start))
+        return CaseResult(directory.name, status, layer, nature, reason, str(budget.spent - budget.estimated_spent - start))
 
     try:
         manifest = _load_case(directory)
@@ -425,7 +449,7 @@ def _grade_case(directory: Path, calls: CaseCalls, drafts: list[dict], exports: 
     if failures:
         primary = next((failure for failure in failures if failure.nature == "deterministic_bug"), failures[0])
         return CaseResult(directory.name, "fail", primary.layer, primary.nature,
-                          " | ".join(failure.reason for failure in failures), str(budget.spent - start))
+                          " | ".join(failure.reason for failure in failures), str(budget.spent - budget.estimated_spent - start))
     if drafts:
         return result("pass_draft_review", "Verified CSV, Excel and PDF with pending-review metadata")
     reason = {
@@ -447,24 +471,39 @@ def _case_order(directory: Path) -> tuple[bool, int, int, str]:
     return False, page_count, input_bytes, directory.name
 
 
-def ledger_spend(path: Path) -> Decimal:
-    """Fail closed on corrupt or ambiguous live accounting; mocks never consume cap."""
+def ledger_spend(path: Path, *, unpriced_override: str | None = None) -> Decimal:
+    """Known billing plus authorized conservative bounds; strict by default."""
+    if unpriced_override is not None and not unpriced_override.strip():
+        raise ValueError('An override requires a written authorization reason')
+    bounds = {}
+    audit = path.with_suffix('.upper_bounds.jsonl')
+    if unpriced_override and audit.exists():
+        for line in audit.read_text().splitlines():
+            row = json.loads(line)
+            key = (int(row['usage_line']), row['usage_sha256'])
+            bounds[key] = max(bounds.get(key, ZERO), _amount(row['budget_upper_bound_inr']))
     total = ZERO
-    for line in path.read_text().splitlines() if path.exists() else ():
+    for index, line in enumerate(path.read_text().splitlines() if path.exists() else (), 1):
         row = json.loads(line)
         amount = _amount(row["inr_cost"])
         if row.get("model_name") != "mock-model":
             if row.get("status") == "failure" and not amount:
-                raise BudgetStop("Unpriced live failure in session ledger; reconcile before continuing")
+                if not unpriced_override:
+                    raise BudgetStop("Unpriced live failure in session ledger; reconcile before continuing")
+                # Historical unknown billing is explicitly waived, never rewritten.
+                # New unknown calls have durable full-reservation bounds.
+                amount = bounds.get((index, sha256(line.encode()).hexdigest()), ZERO)
             total += amount
     return total
 
 
-def run_corpus(corpus, report, *, mode, max_inr_budget, case_ids=()):
+def run_corpus(corpus, report, *, mode, max_inr_budget, case_ids=(), unpriced_override=None):
     if mode not in {'mock', 'live'}:
         raise ValueError('Expected mock or live mode')
+    if unpriced_override is not None and (mode != 'live' or not unpriced_override.strip()):
+        raise FixtureError('An unpriced-billing override requires live mode and a written authorization reason')
     if mode != 'live':
-        return _run_corpus(corpus, report, mode=mode, max_inr_budget=max_inr_budget, case_ids=case_ids)
+        return _run_corpus(corpus, report, mode=mode, max_inr_budget=max_inr_budget, case_ids=case_ids, unpriced_override=unpriced_override)
     ledger = Path(os.environ.get('AI_USAGE_LEDGER', str(report.with_name('backtest_usage.jsonl')))).resolve()
     os.environ['AI_USAGE_LEDGER'] = str(ledger)
     ledger.parent.mkdir(parents=True, exist_ok=True)
@@ -479,15 +518,18 @@ def run_corpus(corpus, report, *, mode, max_inr_budget, case_ids=()):
         if reservation.exists():
             raise BudgetStop('Outstanding F12 reservation; reconcile before continuing')
         return _run_corpus(corpus, report, mode=mode, max_inr_budget=max_inr_budget,
-                           case_ids=case_ids, reservation=reservation)
+                           case_ids=case_ids, reservation=reservation, unpriced_override=unpriced_override)
 
 
 def _run_corpus(
-    corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal, case_ids: tuple[str, ...] = (), reservation: Path | None = None,
+    corpus: Path, report: Path, *, mode: str, max_inr_budget: Decimal, case_ids: tuple[str, ...] = (), reservation: Path | None = None, unpriced_override: str | None = None,
 ) -> int:
     # The same F12 ledger is the session boundary. Never reset it to bypass caps.
-    prior = ledger_spend(Path(os.environ["AI_USAGE_LEDGER"])) if mode == "live" else ZERO
-    budget = Budget(min(max_inr_budget, max(ZERO, HARD_INR_CAP - prior)), reservation_path=reservation)
+    usage = Path(os.environ['AI_USAGE_LEDGER']) if mode == 'live' else None
+    prior = ledger_spend(usage, unpriced_override=unpriced_override) if mode == "live" else ZERO
+    history = usage.read_bytes() if unpriced_override and usage.exists() else b''
+    budget = Budget(min(max_inr_budget, max(ZERO, HARD_INR_CAP - prior)), reservation_path=reservation,
+                    unpriced_override=unpriced_override if mode == 'live' else None, usage_ledger=usage)
     directories = {path.parent for path in corpus.glob("*/manifest.json")}
     directories.update(corpus / path.stem for path in (corpus / "raw").glob("*.pdf"))
     if not directories:
@@ -505,7 +547,12 @@ def _run_corpus(
         "max_inr_budget": str(budget.limit),
         "session_prior_inr": str(prior),
         "hard_inr_cap": str(HARD_INR_CAP),
-        "total_cost_inr": str(budget.spent),
+        "total_cost_inr": str(budget.spent - budget.estimated_spent),
+        "budget_accounted_inr": str(budget.spent),
+        "unpriced_usage_upper_bound_inr": str(budget.estimated_spent),
+        "unpriced_history_override": unpriced_override,
+        "history_sha256_before_run": sha256(history).hexdigest() if unpriced_override else None,
+        "history_lines_before_run": len(history.splitlines()) if unpriced_override else None,
         "unsettled_reservation_inr": str(budget.reserved),
         "budget_stop": budget.stopped,
         "cases": [asdict(result) for result in results],
@@ -521,7 +568,9 @@ def _run_corpus(
     print(f"{'CASE':31} {'STATUS':6} {'LAYER':11} {'INR':>10}  ATTRIBUTION")
     for result in results:
         print(f"{result.case_id:31} {result.status:6} {result.layer:11} {result.cost_inr:>10}  {result.nature or '-'}")
-    print(f"{sum(row.status in ('pass', 'pass_draft_review') for row in results)}/{len(results)} passed. Total INR {budget.spent:f}.")
+    print(f"{sum(row.status in ('pass', 'pass_draft_review') for row in results)}/{len(results)} passed. Total known INR {budget.spent - budget.estimated_spent:f}.")
+    if budget.estimated_spent:
+        print(f"Unpriced usage upper bound INR {budget.estimated_spent:f}; budget accounted INR {budget.spent:f}.")
     if budget.stopped:
         print(budget.stopped)
     return int(any(row.nature == "deterministic_bug" for row in results))
@@ -531,6 +580,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=("mock", "live"), required=True)
     parser.add_argument("--max-inr-budget", default="50")
+    parser.add_argument("--allow-unpriced-billing", metavar="AUTHORIZATION_REASON",
+                        help="Explicitly waive unknown historical billing; charge new unknown calls at their reserved upper bound.")
     parser.add_argument("--case", action="append", default=[], metavar="CASE_ID",
                         help="Run only this case ID. Repeat to select multiple cases.")
     args = parser.parse_args()
@@ -542,7 +593,7 @@ def main() -> int:
     ledger_name = "backtest_usage.jsonl" if args.mode == "live" else "backtest_mock_usage.jsonl"
     os.environ.setdefault("AI_USAGE_LEDGER", str(report.with_name(ledger_name)))
     try:
-        return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit, case_ids=tuple(args.case))
+        return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit, case_ids=tuple(args.case), unpriced_override=args.allow_unpriced_billing)
     except (FixtureError, BudgetStop) as exc:
         parser.error(str(exc))
 

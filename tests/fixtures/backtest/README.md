@@ -85,3 +85,19 @@ not OCR accuracy or successful ingestion; the review sign-off workbook is not
 a TB input. Opening differences must remain rejected. These outcomes are
 reported separately from accepted inputs, with the original backtest failure
 attribution retained. No live OCR coverage is claimed.
+
+## Explicit unpriced-billing override
+
+A user-authorized run may pass `--allow-unpriced-billing AUTHORIZATION_REASON`.
+Strict refusal remains the default. The override leaves all original usage rows
+unchanged and includes known historical charges in the INR 1000 ceiling. It
+records the authorization and pre-run ledger hash/count in the report; unknown
+historical charges are explicitly waived, not described as reconciled.
+
+New calls without reliable usage consume their entire pre-request reservation.
+`<ledger-stem>.upper_bounds.jsonl` durably attributes each bound to its usage
+line/hash before the reservation is released. Those bounds count against later
+runs, alongside known charges. Reports distinguish known `total_cost_inr` from
+`unpriced_usage_upper_bound_inr` and `budget_accounted_inr`. Concurrency locks,
+crash reservations and the hard spend ceiling remain active. Do not rotate or
+truncate the original ledger.
