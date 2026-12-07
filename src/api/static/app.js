@@ -173,6 +173,19 @@ function statement(result) {
     }
     row(node,0); $("preview").append(table);
   }
+  if(result.cash_flow) {
+    const flow=result.cash_flow, section=document.createElement("section"), title=document.createElement("h3"), table=document.createElement("table");
+    title.textContent="Cash Flow Statement";section.append(title,table);
+    for(const [key,label] of [["profit_before_tax","Profit before tax"],["non_cash_adjustments","Non-cash adjustments"],
+      ["working_capital_changes","Working capital changes and tax refunds"],["tax_paid","Income tax paid"],["operating","Operating cash flow"],
+      ["investing","Investing cash flow"],["financing","Financing cash flow"],["net_change","Net change in cash"],
+      ["opening_cash","Opening cash and cash equivalents"],["closing_cash","Closing cash and cash equivalents"]]) {
+      const tr=table.insertRow(),labelCell=document.createElement("td"),value=document.createElement("td");
+      labelCell.textContent=label;value.textContent=money(flow[key]);value.className="amount";tr.append(labelCell,value);
+    }
+    for(const text of [flow.note,flow.review_reason].filter(Boolean)) {const p=document.createElement("p");p.textContent=text;section.append(p);}
+    $("preview").append(section);
+  }
   attention(result);
   $("mode").options[1].disabled = result.final_ready_reasons.length > 0 || assumptions.length > 0 || (result.warnings || []).length > 0 || ledgerNames().some(name => !overrides[name]?.head || !overrides[name]?.ca_approved);
 }

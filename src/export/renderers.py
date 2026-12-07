@@ -106,7 +106,7 @@ def render_xlsx(view: Presentation) -> bytes:
             sheet.append((text,))
             sheet.cell(sheet.max_row, 1).data_type = "s"
         disclosure = table.title in ("Notes to Accounts", "Working Notes")
-        columns = [i for i, h in enumerate(table.headers) if not (disclosure and h == "Note")]
+        columns = [i for i, h in enumerate(table.headers) if not (disclosure and h == "Note") and not (table.title == "Cash Flow Statement" and h == "PY")]
         if table.title in ("Notes to Accounts", "Working Notes") and table.rows:
             sheet.append((table.rows[0][0],))
         sheet.append(tuple("Amount" if table.headers[i] == "CY" else None if table.headers[i] == "PY" and not view.comparative else table.headers[i] for i in columns))
@@ -316,7 +316,7 @@ def render_pdf(view: Presentation) -> bytes:
         else:
             ratios = (100, 14, 38, 38) if sides == 1 else (52, 29, 29, 28) * 2
         disclosure = table.title in ("Notes to Accounts", "Working Notes")
-        visible = [i for i, h in enumerate(table.headers) if (h != "PY" or view.comparative) and not (disclosure and h == "Note")]
+        visible = [i for i, h in enumerate(table.headers) if (h != "PY" or view.comparative) and not (table.title == "Cash Flow Statement" and h == "PY") and not (disclosure and h == "Note")]
         ratios = [ratios[i] for i in visible]
         widths = [pdf.epw * r / sum(ratios) for r in ratios]
 

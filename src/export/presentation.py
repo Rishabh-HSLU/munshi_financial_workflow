@@ -328,6 +328,21 @@ def _prepare_statement(
                                                 closing, *left.rows[index + 1:]))
         equity_rows[0].links = tuple((closing if child is fund_row else child, sign)
                                      for child, sign in equity_rows[0].links)
+    if flow := statement.cash_flow:
+        cash_rows = {}
+        for key, label in (("profit_before_tax", "Profit before tax"), ("non_cash_adjustments", "Non-cash adjustments"),
+                           ("working_capital_changes", "Working capital changes and tax refunds"), ("tax_paid", "Income tax paid"),
+                           ("operating", "Operating cash flow"), ("investing", "Investing cash flow"),
+                           ("financing", "Financing cash flow"), ("net_change", "Net change in cash"),
+                           ("opening_cash", "Opening cash and cash equivalents"), ("closing_cash", "Closing cash and cash equivalents")):
+            cash_rows[key] = row(label, PeriodAmounts(getattr(flow, key)))
+        cash_rows["operating"].links = tuple((cash_rows[key], sign) for key, sign in
+            (("profit_before_tax", 1), ("non_cash_adjustments", 1), ("working_capital_changes", 1), ("tax_paid", -1)))
+        cash_rows["net_change"].links = tuple((cash_rows[key], 1) for key in ("operating", "investing", "financing"))
+        if flow.is_reconciled:
+            cash_rows["closing_cash"].links = ((cash_rows["opening_cash"], 1), (cash_rows["net_change"], 1))
+        cash_note = tuple(DisplayRow((text, "", "", "")) for text in (flow.note, flow.review_reason) if text)
+        tables.append(Table("Cash Flow Statement", HEADERS, (*cash_rows.values(), *cash_note)))
     tables.append(Table("Notes to Accounts", HEADERS, tuple(notes)))
     if nonprofit:
         tables.append(Table("Working Notes", HEADERS, tuple(working)))

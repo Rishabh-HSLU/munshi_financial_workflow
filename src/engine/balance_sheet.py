@@ -1,7 +1,7 @@
 """F7 canonical statements and reconciliation."""
 
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from decimal import Decimal, Inexact, localcontext
 from typing import Literal, Protocol
@@ -9,6 +9,7 @@ from typing import Literal, Protocol
 from src.schema import MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, approved_heads, approved_mapping_heads
 
 from .entity import EntityDetection, detect_entity
+from .cash_flow import CashFlow, build_cash_flow
 from .adjustments import AdjustedTrialBalance
 from .suspense_validator import SuspensePlug, ValidationReport, validate_trial_balance
 from .trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader, _money
@@ -120,6 +121,7 @@ class CompiledBalanceSheet:
     balance_difference: PeriodAmounts
     entity_detection: EntityDetection | None = None
     partner_ratios: tuple[tuple[str, Decimal], ...] = ()
+    cash_flow: CashFlow | None = None
 
 
 def _binary(left: PeriodAmounts, right: PeriodAmounts, *, subtract: bool = False) -> PeriodAmounts:
@@ -231,6 +233,9 @@ def compile_balance_sheet(
                        terms.remuneration.cy, terms.remuneration.py or ZERO,
                        terms.commission.cy, terms.commission.py or ZERO,
                        terms.interest_on_drawings.cy, terms.interest_on_drawings.py or ZERO))
+    if isinstance(trial_balance, AdjustedTrialBalance):
+        values.extend(amount for entry in trial_balance.adjustments for line in entry.lines
+                      for amount in (line.debit, line.credit))
     if isinstance(source, ValidationReport):
         for plug in source.suspense_plugs:
             values.extend((_money(plug.debit, "Suspense debit"), _money(plug.credit, "Suspense credit")))
@@ -242,7 +247,12 @@ def compile_balance_sheet(
         context.prec = magnitude - 2 * scale + 2 * len(str(len(values))) + 8
         context.traps[Inexact] = True
         report = validate_trial_balance(source, draft_mode=mode == "draft") if isinstance(source, TrialBalance) else source
-        return _compile(header, report, entity_type, heads, mappings, suggestions, partners, mode, detection)
+        statement = _compile(header, report, entity_type, heads, mappings, suggestions, partners, mode, detection)
+        entries = trial_balance.adjustments if isinstance(trial_balance, AdjustedTrialBalance) else ()
+        flow = build_cash_flow(statement, entries)
+        if statement.is_final_ready and not flow.is_reconciled:
+            raise ValueError("Cash flow does not reconcile exactly to Balance Sheet cash")
+        return replace(statement, cash_flow=flow)
 
 
 def _compile(
