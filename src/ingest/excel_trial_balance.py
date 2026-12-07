@@ -7,7 +7,7 @@ the Open XML workbook format (.xlsx) and legacy BIFF workbooks (.xls).
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 import re
 from zipfile import ZipFile
@@ -33,7 +33,7 @@ def _column_index(reference: str) -> int:
     return value - 1
 
 
-def _workbook_rows(path: Path) -> list[list[object]]:
+def _workbook_rows(path: Path, sheet_index: int = 0) -> list[list[object]]:
     if path.suffix.lower() == ".xls":
         try:
             import xlrd
@@ -42,7 +42,10 @@ def _workbook_rows(path: Path) -> list[list[object]]:
         book = xlrd.open_workbook(str(path), on_demand=True)
         if book.nsheets == 0:
             raise ValueError("workbook has no worksheets")
-        sheet = book.sheet_by_index(0)
+        if sheet_index >= book.nsheets:
+            book.release_resources()
+            raise IndexError(sheet_index)
+        sheet = book.sheet_by_index(sheet_index)
         rows = []
         for row_index in range(sheet.nrows):
             row = []
@@ -63,9 +66,10 @@ def _workbook_rows(path: Path) -> list[list[object]]:
     with ZipFile(path) as archive:
         workbook = ET.fromstring(archive.read("xl/workbook.xml"))
         rels = ET.fromstring(archive.read("xl/_rels/workbook.xml.rels"))
-        relation = workbook.find("m:sheets/m:sheet", _NS)
-        if relation is None:
+        sheets = workbook.findall("m:sheets/m:sheet", _NS)
+        if not sheets:
             raise ValueError("workbook has no worksheets")
+        relation = sheets[sheet_index]
         rel_id = relation.attrib[f"{{{_NS['r']}}}id"]
         target = next((node.attrib["Target"] for node in rels.findall("p:Relationship", _NS)
                        if node.attrib.get("Id") == rel_id), None)
@@ -160,6 +164,62 @@ def _date(value: object, fallback: date | None) -> date:
     raise ValueError(f"unable to determine financial year date from {value!r}")
 
 
+def _find_header(rows):
+    header_row = None
+    header_index = None
+    for row in rows:
+        normalized = [_text(cell).lower().replace("\n", " ") for cell in row]
+        account_col = next((i for i, cell in enumerate(normalized)
+                            if any(word in cell for word in ("particular", "account", "ledger", "name"))), None)
+        closing_col = next((i for i, cell in enumerate(normalized)
+                            if "closing balance" in cell or "closing bal" in cell), None)
+        def side_column(word, short, normalized=normalized):
+            columns = [i for i, cell in enumerate(normalized) if word in cell or re.search(r"\b" + short + r"\b", cell)]
+            return next(iter(sorted(columns, key=lambda i: "closing" in normalized[i] or normalized[i].startswith("adjusted"), reverse=True)), None)
+        debit_col, credit_col = side_column("debit", "dr"), side_column("credit", "cr")
+        if closing_col is not None and re.search(r"debit|credit|\bdr\b|\bcr\b", normalized[closing_col]):
+            closing_col = None
+        if account_col is not None and (debit_col is not None or credit_col is not None or closing_col is not None):
+            header_row, header_index = row, (account_col, debit_col, credit_col, closing_col)
+            return header_row, header_index
+    return None, None
+
+
+def _select_workbook_rows(path):
+    candidates, populated, first = [], [], None
+    index = 0
+    while True:
+        try:
+            rows = _workbook_rows(path, index)
+        except IndexError:
+            break
+        index += 1
+        if first is None:
+            first = rows
+        header, columns = _find_header(rows)
+        if header is None:
+            continue
+        candidates.append(rows)
+        account = columns[0]
+        money_columns = [i for i, cell in enumerate(header) if re.search(r"debit|credit|closing|\bdr\b|\bcr\b", _text(cell), re.I)]
+        start = next(i for i, row in enumerate(rows) if row is header)
+        found = False
+        for row in rows[start + 1:]:
+            if account >= len(row) or not _text(row[account]) or _FOOTER.search(_text(row[account])):
+                continue
+            for i in money_columns:
+                try:
+                    found = found or (i < len(row) and bool(_amount(row[i])))
+                except ValueError:
+                    continue
+        if found:
+            populated.append(rows)
+    choices = populated or candidates
+    if len(choices) > 1:
+        raise ValueError("Multiple worksheets contain Trial Balances; upload a workbook with one populated input worksheet")
+    return choices[0] if choices else first
+
+
 def read_excel_trial_balance(
     path: str | Path,
     *,
@@ -172,31 +232,26 @@ def read_excel_trial_balance(
 ) -> TrialBalance:
     """Read an .xls or .xlsx trial balance with stable source/audit context."""
     path = Path(path)
-    rows = _workbook_rows(path)
-    header_row = None
-    header_index = None
-    for row in rows:
-        normalized = [_text(cell).lower().replace("\n", " ") for cell in row]
-        account_col = next((i for i, cell in enumerate(normalized)
-                            if any(word in cell for word in ("particular", "account", "ledger", "name"))), None)
-        closing_col = next((i for i, cell in enumerate(normalized)
-                            if "closing balance" in cell or "closing bal" in cell), None)
-        debit_col = next((i for i, cell in enumerate(normalized) if "debit" in cell or cell == "dr"), None)
-        credit_col = next((i for i, cell in enumerate(normalized) if "credit" in cell or cell == "cr"), None)
-        if account_col is not None and (debit_col is not None or credit_col is not None or closing_col is not None):
-            header_row, header_index = row, (account_col, debit_col, credit_col, closing_col)
-            break
+    rows = _select_workbook_rows(path)
+    header_row, header_index = _find_header(rows)
     if header_row is None or header_index is None:
         raise ValueError("could not find account and debit/credit columns")
     account_col, debit_col, credit_col, closing_col = header_index
     # Optional single amount column uses inline Dr/Cr tags; standard separate columns take priority.
     amount_col = closing_col if closing_col is not None else next((i for i, cell in enumerate(header_row)
                        if any(token in _text(cell).lower() for token in ("balance", "amount"))), None)
+    labels = [_text(cell).lower() for cell in header_row]
+    raw_columns = [next((i for i, label in enumerate(labels) if label == name), None) for name in
+                   ("unadjusted dr", "adjustment dr", "unadjusted cr", "adjustment cr")]
+    derive_adjusted = all(i is not None for i in raw_columns) and debit_col is not None and labels[debit_col].startswith("adjusted")
+    financial_columns = [i for i in (debit_col, credit_col, closing_col, *(raw_columns if derive_adjusted else ())) if i is not None]
     parsed: list[tuple[int, str, Decimal, Decimal]] = []
     header_position = next(i for i, row in enumerate(rows) if row is header_row)
     for row_index, row in enumerate(rows[header_position + 1:]):
         raw_name = str(row[account_col]) if account_col < len(row) and row[account_col] is not None else ""
         name = raw_name.strip()
+        if parsed and re.fullmatch(r"(?:grand\s+)?total(?:\s+(?:debit|credit))?", name, re.I):
+            break
         if not name or _FOOTER.search(name):
             continue
         reject_opening_difference(name)
@@ -216,6 +271,17 @@ def read_excel_trial_balance(
         elif debit_col is not None or credit_col is not None:
             debit_value = row[debit_col] if debit_col is not None and debit_col < len(row) else None
             credit_value = row[credit_col] if credit_col is not None and credit_col < len(row) else None
+            if derive_adjusted and not _text(debit_value) and not _text(credit_value):
+                parts = []
+                for column, sign in zip(raw_columns, (1, 1, -1, -1), strict=True):
+                    raw = row[column] if column < len(row) else None
+                    amount = _amount(raw)
+                    tag = re.search(r"(Dr|Cr)\.?\s*$", _text(raw), re.I)
+                    parts.append((amount.copy_abs() if tag[1].lower() == "dr" else amount.copy_abs().copy_negate()) if tag else (amount if sign == 1 else amount.copy_negate()))
+                with localcontext() as context:
+                    context.prec = max(28, max(v.adjusted() for v in parts) - min(v.as_tuple().exponent for v in parts) + 4)
+                    net = sum(parts, Decimal(0))
+                debit_value, credit_value = max(net, Decimal(0)), max(net.copy_negate(), Decimal(0))
             debit_raw, credit_raw = _amount(debit_value), _amount(credit_value)
             debit_tag = re.search(r"\s*(Dr|Cr)\.?\s*$", _text(debit_value), re.I)
             credit_tag = re.search(r"\s*(Dr|Cr)\.?\s*$", _text(credit_value), re.I)
@@ -240,6 +306,8 @@ def read_excel_trial_balance(
             else:
                 debit = val
         else:
+            continue
+        if not debit and not credit and not any(i < len(row) and _text(row[i]) for i in financial_columns):
             continue
         parsed.append((row_index, raw_name, debit, credit))
     # A row with greater leading-space indentation is a child; discard its parent subtotal.
@@ -267,6 +335,12 @@ def read_excel_trial_balance(
             if isinstance(cell, date):
                 candidates.append(_date(cell, None))
             else:
+                fy = re.search(r"\b(?:FY|financial year)\s*(\d{4})\s*[-–/]\s*(\d{4}|\d{2})\b", _text(cell), re.I)
+                if fy:
+                    year, finish = int(fy[1]), int(fy[2])
+                    finish = (year // 100 * 100 + finish) if finish < 100 else finish
+                    if finish == year + 1:
+                        candidates.extend((date(year, 4, 1), date(finish, 3, 31)))
                 for token in re.findall(r"\b(?:\d{4}-\d{2}-\d{2}|\d{1,2}[-/.]\d{1,2}[-/.]\d{4})\b", _text(cell)):
                     try:
                         candidates.append(_date(token, None))
