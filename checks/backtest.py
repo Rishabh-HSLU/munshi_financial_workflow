@@ -593,7 +593,8 @@ def main() -> int:
     ledger_name = "backtest_usage.jsonl" if args.mode == "live" else "backtest_mock_usage.jsonl"
     os.environ.setdefault("AI_USAGE_LEDGER", str(report.with_name(ledger_name)))
     try:
-        return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit, case_ids=tuple(args.case), unpriced_override=args.allow_unpriced_billing)
+        override = {'unpriced_override': args.allow_unpriced_billing} if args.allow_unpriced_billing is not None else {}
+        return run_corpus(CORPUS, report, mode=args.mode, max_inr_budget=limit, case_ids=tuple(args.case), **override)
     except (FixtureError, BudgetStop) as exc:
         parser.error(str(exc))
 
