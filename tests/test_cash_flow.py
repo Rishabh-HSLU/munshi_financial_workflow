@@ -41,3 +41,15 @@ class CashFlowTests(unittest.TestCase):
         self.assertEqual(D(result['cash_flow']['operating']),10)
         self.assertEqual(D(result['cash_flow']['investing']),-20)
         self.assertEqual(D(result['cash_flow']['financing']),0)
+
+    def test_current_and_deferred_tax_are_deducted_once(self):
+        body=payload([('Bank','127','100'),('Capital','-100','-100'),('Sales','-30','0'),
+                      ('Current tax expense','5','0'),('Deferred tax expense','3','0'),
+                      ('Income tax payable','-2','0'),('Deferred tax payable','-3','0')],
+            {'Bank':'Cash and cash equivalents','Capital':'Share capital','Sales':'Revenue',
+             'Current tax expense':'Expenses','Deferred tax expense':'Expenses',
+             'Income tax payable':'Short-term provisions','Deferred tax payable':'Deferred tax liabilities (net)'})
+        body['entity_type']='company_schedule_iii'
+        result=self.compile(body);verify_cash_flow(result,D(127),D(100),False)
+        for field,value in [('profit_before_tax','30'),('tax_paid','3'),('operating','27'),('financing','0')]:
+            self.assertEqual(D(result['cash_flow'][field]),D(value))
