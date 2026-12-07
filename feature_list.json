@@ -137,7 +137,7 @@
     "name": "Click-to-edit and + Year-End Adjustment",
     "description": "Decision #4: click FY/entity/layout badges and ledger statement rows to edit in place; + Year-End Adjustment opens a balanced journal with mandatory written purpose; cancel preserves state, save updates left numbers immediately and marks PDF stale; source metadata survives. Static and Chrome gates require documented hooks and real interactions.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "ruff-burndown",
