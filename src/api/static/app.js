@@ -65,19 +65,67 @@ function body() {
     suggestions:suggestions.map(({ledger_name,head,confidence,sub_head}) => ({ledger_name,head,confidence,sub_head})),
     adjustments:JSON.parse($("adjustments").value), partners:JSON.parse($("partners").value), mode:$("mode").value, require_ca_approval:true};
 }
-function attention(result) {
-  const items = assumptions.map(text => [text, "confirm"]);
-  for (const [i, name] of ledgerNames().entries()) if (!overrides[name]?.head || !overrides[name]?.ca_approved)
-    items.push([`${name} · Review classification · Choose a head and approve`, `ledger-${i}`]);
-  for (const reason of result.final_ready_reasons || []) {
-    const listed=ledgerNames().some(name => (!overrides[name]?.head || !overrides[name]?.ca_approved) && reason.startsWith(name+": "));
-    const warning=(result.warnings || []).some(w => reason === `${w.ledger_name}: ${w.code}`);
-    if(!listed && !warning) items.push([reason, reason.startsWith("Partner terms") ? "partners" : "preview"]);
+function jumpTo(target) {
+  const node=$(target);
+  if(!node) return;
+  for(let parent=node.parentElement; parent; parent=parent.parentElement) if(parent.tagName === "DETAILS") parent.open=true;
+  node.setAttribute("tabindex","-1"); node.focus({preventScroll:true}); node.scrollIntoView({block:"center",behavior:"instant"});
+}
+function ledgerTarget(result,name) {
+  const contains=n => n && ((!n.children && n.name===name) || (n.children || []).some(contains));
+  const i=ledgerNames().indexOf(name);
+  return i<0 ? "preview" : [...(result.sections || []),result.profit_and_loss].some(contains) ? `statement-ledger-${i}` : `ledger-${i}`;
+}
+function attentionItems(result) {
+  const items=[], names=ledgerNames(), reasons=result.final_ready_reasons || [];
+  const add=(group,what,why,fix,target) => items.push({group,what,why,fix,target});
+  for(const text of assumptions) {
+    const fy=text.startsWith("FY");
+    add("FY and entity",fy ? "FY needs confirmation" : "Entity needs confirmation",
+      fy ? "The Trial Balance did not supply a complete FY; April–March dates were inferred." : "The legal form is provisional or detection confidence is below 0.90.",
+      "Review the header, then confirm FY / entity / layout",fy ? "fy-start" : "entity");
   }
-  for (const text of new Set((result.warnings || []).map(w => `${w.ledger_name} · ${w.code} · Review statement`))) items.push([text, "preview"]);
+  const pending=new Map((result.pending_ca_review?.children || []).map(n => [n.name,n.quarantine_reason]));
+  for(const name of names) {
+    const mapping=overrides[name], suggestion=suggestions.find(s => s.ledger_name===name);
+    const compiler=reasons.filter(r => r.startsWith(name+": ") && !(result.warnings || []).some(w => r===`${w.ledger_name}: ${w.code}`));
+    if(mapping?.head && mapping.ca_approved && !pending.has(name) && !compiler.length) continue;
+    let why=!mapping?.head ? "No statement head is assigned to this Trial Balance ledger." : "This classification requires explicit CA approval.";
+    if(pending.get(name)) why+=" " + pending.get(name)+".";
+    if(compiler.length) why+=" " + compiler.join("; ");
+    if(suggestion) why+=` F6 confidence ${suggestion.confidence}${Number(suggestion.confidence)<0.80 ? " (below 0.80)" : ""}.` + (suggestion.rationale ? " F6 rationale: " + suggestion.rationale : "");
+    add("Ledger classification",name+" · CA review",why,"Choose the head and sub-head, review contra treatment and explicitly approve",ledgerTarget(result,name));
+  }
+  for(const reason of new Set(reasons)) {
+    if(names.some(name => reason.startsWith(name+": ")) || (result.warnings || []).some(w => reason===`${w.ledger_name}: ${w.code}`)) continue;
+    const partner=reason.startsWith("Partner terms"), suspense=/suspense/i.test(reason);
+    add("Statement checks",reason,partner ? "Partner allocation requires named ratios totaling exactly 100%." : suspense ? "Suspense must be reconciled before Final; draft quarantine remains in the review metadata." : "The deterministic compiler requires this check to be resolved before Final.",
+      partner ? "Review partner names and ratios" : suspense ? "Review the Trial Balance and year-end adjustments" : "Review the statement and its ledger classifications",partner ? "partners" : suspense ? "adjustments" : "preview");
+  }
+  const seen=new Set();
+  for(const w of result.warnings || []) {
+    const key=JSON.stringify([w.ledger_name,w.code]); if(seen.has(key)) continue; seen.add(key);
+    const why={abnormal_sign:"The ledger balance has the opposite sign to its statement head.",abnormal_contra_sign:"The contra ledger balance has the opposite sign to its expected treatment."}[w.code] || "The deterministic accounting checks flagged this ledger for CA review.";
+    add("Statement checks",`${w.ledger_name} · ${w.code}`,why,"Review balance, classification and contra treatment",ledgerTarget(result,w.ledger_name));
+  }
+  return items;
+}
+function attention(result) {
+  const items=attentionItems(result);
   $("attention").textContent = `${items.length} items need your attention`;
   $("attention-list").replaceChildren();
-  for (const [text,target] of items) { const p=document.createElement("p"), a=document.createElement("a"); a.href="#"+target; a.textContent=text; p.append(a); $("attention-list").append(p); }
+  for(const group of new Set(items.map(item => item.group))) {
+    const section=document.createElement("section"), h=document.createElement("h3"), list=document.createElement("ul");
+    h.textContent=group; section.append(h,list);
+    for(const item of items.filter(item => item.group===group)) {
+      const li=document.createElement("li"), what=document.createElement("p"), why=document.createElement("p"), a=document.createElement("a");
+      what.textContent="What · " + item.what; why.textContent="Why · " + item.why;
+      a.href="#"+item.target; a.textContent="1-Click Fix · " + item.fix;
+      a.onclick=e => {e.preventDefault(); jumpTo(item.target);};
+      li.append(what,why,a); list.append(li);
+    }
+    $("attention-list").append(section);
+  }
 }
 function statement(result) {
   $("preview").replaceChildren();
@@ -96,8 +144,15 @@ function statement(result) {
     for (const title of ["Particulars", "CY", "PY"]) { const th=document.createElement("th"); th.textContent=title; th.scope="col"; if(title!=="Particulars") th.className="amount"; headers.append(th); }
     function row(n, depth) {
       const tr=document.createElement("tr"); if(depth) tr.className="node-child";
+      const index=ledgerNames().indexOf(n.name), leaf=!n.children && index>=0;
+      if(leaf) tr.id=`statement-ledger-${index}`;
       for (const [i, text] of [n.name,money(n.amounts.cy),money(n.amounts.py)].entries()) {
-        const td=document.createElement("td"); td.textContent=text; if(i) td.className="amount"; else td.style.paddingLeft=`${6 + depth*16}px`; tr.append(td);
+        const td=document.createElement("td"); td.textContent=text; if(i) td.className="amount"; else td.style.paddingLeft=`${6 + depth*16}px`;
+        if(!i && leaf) {
+          const a=document.createElement("a"); a.href=`#ledger-${index}`; a.textContent=text; a.title="Review ledger classification";
+          a.onclick=e => {e.preventDefault();jumpTo(`ledger-${index}`);}; td.textContent=""; td.append(a);
+        }
+        tr.append(td);
       }
       table.append(tr); for(const child of n.children || []) row(child, depth+1);
     }

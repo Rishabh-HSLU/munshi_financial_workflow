@@ -179,7 +179,7 @@ vm.runInContext(`
  overrides={Capital:{head:'Cash',ca_approved:false},Bank:{head:'Cash',ca_approved:true}};
  const result={sections:[],profit_and_loss:null,final_ready_reasons:[],warnings:[]};
  statement(result);assert.equal($('mode').options[1].disabled,true);
- assert.equal($('attention-list').children[0].children[0].href,'#ledger-1');
+ assert.equal($('attention-list').children[0].children[1].children[0].children[2].href,'#ledger-1');
  overrides.Capital.ca_approved=true;statement(result);assert.equal($('mode').options[1].disabled,false);
  assumptions=['Confirm FY'];statement(result);assert.equal($('mode').options[1].disabled,true);
  await $('confirm').onclick();assert.equal(assumptions.length,1);

@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Munshi · CA review</title><link rel="stylesheet" href="/static/style.css">
-<header><div><strong>Munshi</strong> <span>CA review workspace</span></div><p id="attention" aria-live="polite">Drop a Trial Balance to begin.</p></header>
+<header><div><strong>Munshi</strong> <span>CA review workspace</span></div><p id="attention" data-testid="attention-strip" aria-live="polite">Drop a Trial Balance to begin.</p></header>
 <main>
 <section data-testid="statement-pane" class="statement">
 <h1>Financial statements</h1>
@@ -18,7 +18,7 @@
 </div>
 <p id="detection">Provisional Proprietorship · current Indian FY (Asia/Kolkata). Editable after upload.</p>
 <button id="confirm" disabled>Confirm FY / entity / layout</button>
-<div id="attention-list"></div>
+<div id="attention-list" data-testid="attention-list"></div>
 <div id="preview"><p>Your statement will appear here immediately after upload.</p></div>
 <details open><summary>Ledger classification · CA review</summary>
 <p>Choose a head and approve each classification. Unresolved ledgers stay in quarantine.</p>
