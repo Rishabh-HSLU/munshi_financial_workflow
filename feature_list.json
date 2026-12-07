@@ -151,7 +151,7 @@
     "name": "P&L Appropriation layout and exact allocation",
     "description": "Mirror selected Balance Sheet layout: vertical or boxed To/By T-shape for partnership appropriation; LLP remuneration stays in P&L. Independently tie profit, interest, remuneration, residual shares and partner movements with exact Decimal CY/PY values and public compile/PDF/XLSX checks. See statutory blueprint; preview --strict pl-appropriation.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "cash-flow",
