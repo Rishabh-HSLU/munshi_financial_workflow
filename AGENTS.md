@@ -13,6 +13,7 @@ checks/
 ├── backtest.py
 ├── check_convergence.py
 ├── lint_sensor_immutability.py
+├── lint_gui_contract.py
 ├── lint_agent_docs.py
 └── lint_output_hygiene.py
 docs/
