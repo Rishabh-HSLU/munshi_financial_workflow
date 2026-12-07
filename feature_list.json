@@ -172,6 +172,6 @@
     "name": "Track 6 autonomous multi-dataset UI and backend stress",
     "description": "Discover every repository PDF/XLSX/XLS dataset (excluding generated/ignored files), upload each through live local ASGI + Chrome CDP with mock AI at INR 0; record HTTP/JS/layout/jargon/exact draft or final tie-outs and structured layer/nature/reason per file; expected rejection contracts explicit. No silent skips or aggregate success with missing coverage. Preview: python -m checks.check_ui_stress --strict.",
     "mode": "hybrid",
-    "passes": false
+    "passes": true
   }
 ]

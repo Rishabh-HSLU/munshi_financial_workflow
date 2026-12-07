@@ -59,7 +59,7 @@ tests/
 
 ## Workflow
 
-- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions and the active F15a/F15b contracts; pending audit/F15c hooks activate only on their own catalog flags.
+- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions and active F15a/F15b/F15b-audit/F15c contracts; each activates only on its own catalog flag.
 
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.

@@ -81,9 +81,9 @@ clicks Refresh PDF and requires a new, loaded PDF, verifies Auto-refresh starts
 off, toggles it on, edits the entity-name badge and requires automatic PDF
 replacement, then toggles it off. The default Chrome run enforces active F15a and F15b checks. New audit requirements remain gated by F15b-audit, independently of the passing F15b baseline.
 
-## Pending audit hardening and Decision #4
+## Active audit hardening and Decision #4
 
-F15b-audit previews with `--strict-f15b-audit`; catalog activation enables it
+F15b-audit is active (`passes: true`); `--strict-f15b-audit` also previews it
 in Chrome and offline regressions. Preview gated Node tests with
 `OVERNIGHT_PREVIEW_FEATURE=15b-audit uv run python -m unittest discover -s tests -p test_pending_ui_audit.py`. Traverse all nested `pending_ca_review.children`
 (at least three levels); preserve each leaf reason even for approved mappings.
@@ -93,7 +93,8 @@ quarantine or abnormal_sign. Keep ledger names verbatim. Jump targets require
 retain the previous statement, mappings, PDF and controls; the next valid upload
 must succeed without reload.
 
-F15c previews with `--strict-f15c`; activation enables static and Chrome gates.
+F15c is active (`passes: true`); static and Chrome gates run by default.
+`--strict-f15c` remains available for explicit previews.
 Expose real markup hooks: `edit-fy`, `edit-entity`, `edit-layout` (buttons),
 `edit-ledger` (one button per ledger), `add-year-end-adjustment` (button labelled
 `+ Year-End Adjustment`), `adjustment-editor` (dialog/form/section),
@@ -106,4 +107,6 @@ Auto-refresh off. Enter/Space must work on edit controls.
 
 Track 6 uses live local ASGI and Chrome CDP, always with the mock provider. It
 covers every repository dataset, including explicit expected rejections, at INR 0.
-Passing the catalog activates the full sweep during init; `--strict` previews it.
+Track 6 is active and runs the full sweep during init; `--strict` also runs it.
+Results distinguish accepted inputs from explicit expected refusals. Missing mock
+OCR transcriptions prove safe refusal only; no successful OCR coverage is claimed.
