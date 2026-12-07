@@ -257,7 +257,7 @@ def run(tb, strict, trace):
                     cdp.call(domain + '.enable')
                 cdp.call('Page.addScriptToEvaluateOnNewDocument', {'source': '''
                   window.__legibilityFrames = new WeakMap();
-                  addEventListener('load', event => {
+                  document.addEventListener('load', event => {
                     if(event.target.tagName === 'IFRAME') window.__legibilityFrames.set(event.target, event.target.src);
                   }, true);
                 '''})
