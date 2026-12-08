@@ -87,6 +87,7 @@ class ClosureIngest(unittest.TestCase):
                 {'type':'image_url','image_url':{'url':'page-two'}}]
         with patch('src.ingest.pdf_trial_balance._extract_pages',return_value=['','']), \
              patch('src.ingest.pdf_trial_balance._render_page_images',return_value=images), \
+             patch.dict('os.environ',{'AI_PROVIDER':'live'}), \
              patch('src.ingest.pdf_trial_balance._ocr_table_reference',return_value=''), \
              patch('src.ingest.pdf_trial_balance.call_ai',side_effect=gateway):
             trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
