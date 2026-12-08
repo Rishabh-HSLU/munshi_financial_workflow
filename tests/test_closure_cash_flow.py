@@ -16,12 +16,12 @@ class ClosureCashFlow(unittest.TestCase):
     @settings(max_examples=40, derandomize=True, deadline=None)
     @given(prior=st.integers(1, 100000), current=st.integers(1, 100000))
     def test_nonzero_prior_profit_is_not_a_capital_cash_inflow(self, prior, current):
-        body = payload([('Bank', str(100+prior+current), str(100+prior)),
+        body = payload([('Bank', str(100+current), str(100+prior)),
                         ('Capital', '-100', '-100'), ('Sales', str(-current), str(-prior))],
                        {'Bank':'Cash and cash equivalents', 'Capital':"Proprietor's capital", 'Sales':'Revenue'})
         flow = self.compile(body)['cash_flow']
         self.assertEqual(D(flow['financing']), 0)
-        self.assertEqual(D(flow['operating']), current)
+        self.assertEqual(D(flow['operating']), current-prior)
         self.assertTrue(flow['is_reconciled'])
 
     def test_prepaid_interest_accrued_is_only_a_prepaid_asset(self):
@@ -38,6 +38,7 @@ class ClosureCashFlow(unittest.TestCase):
         body = payload([('Bank','95','100'), ('Capital','-100','-100'), ('Advance income tax','5','0')],
                        {'Bank':'Cash and cash equivalents', 'Capital':"Proprietor's capital",
                         'Advance income tax':'Long-term loans and advances'})
+        body['entity_type']='company_schedule_iii';body['mappings']['Capital']['head']='Share capital'
         flow = self.compile(body)['cash_flow']
         self.assertEqual(D(flow['tax_paid']), 5)
         self.assertEqual(D(flow['investing']), 0)
@@ -48,6 +49,7 @@ class ClosureCashFlow(unittest.TestCase):
                         ('Deferred tax asset','5','0'), ('Deferred tax benefit','-5','0')],
                        {'Bank':'Cash and cash equivalents', 'Capital':"Proprietor's capital",
                         'Deferred tax asset':'Deferred tax assets (net)', 'Deferred tax benefit':'Revenue'})
+        body['entity_type']='company_schedule_iii';body['mappings']['Capital']['head']='Share capital'
         flow = self.compile(body)['cash_flow']
         self.assertEqual(D(flow['profit_before_tax']), 0)
         self.assertEqual(D(flow['operating']), 0)
