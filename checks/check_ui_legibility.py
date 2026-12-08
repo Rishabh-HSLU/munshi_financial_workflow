@@ -543,7 +543,13 @@ def main(argv=None):
         trace['failure'] = str(exc)
     if (OUT / 'http.jsonl').exists():
         trace['server_http'] = [json.loads(line) for line in (OUT / 'http.jsonl').read_text().splitlines()]
+        expected_ingest = sum(e.get('status') == 422 and e.get('url', '').endswith('/ingest')
+                              for e in trace.get('expected_http_errors', []))
         for response in trace['server_http']:
+            if response['status'] == 422 and response['path'] == '/ingest' and expected_ingest:
+                expected_ingest -= 1
+                trace.setdefault('expected_server_http', []).append(response)
+                continue
             if response['status'] >= 400:
                 trace['http_errors'].append(response)
                 trace['status'] = 'fail'

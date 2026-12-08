@@ -60,3 +60,16 @@ class ClosureIngest(unittest.TestCase):
             trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
                 financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
         self.assertEqual([r.account_name for r in trial.lines],['Bank','Capital'])
+
+    def test_generic_scan_removes_only_proven_known_group_subtotals(self):
+        rows=[dict(account_name=n,debit=dr,credit=cr) for n,dr,cr in
+              [('Current Assets','30','0'),('Bank','10','0'),('Debtors','20','0'),
+               ('Capital Account','0','30'),('Owner capital','0','30')]]
+        def gateway(messages,**kwargs):
+            kwargs['validate_response'](json.dumps({'rows':rows,'grand_total':{'debit':'30','credit':'30'}}))
+        with patch('src.ingest.pdf_trial_balance._extract_pages',return_value=['','']), \
+             patch('src.ingest.pdf_trial_balance._render_page_images',return_value=[]), \
+             patch('src.ingest.pdf_trial_balance.call_ai',side_effect=gateway):
+            trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
+                financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
+        self.assertEqual([r.account_name for r in trial.lines],['Bank','Debtors','Owner capital'])

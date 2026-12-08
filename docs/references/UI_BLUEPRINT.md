@@ -99,7 +99,7 @@ Expose real markup hooks: `edit-fy`, `edit-entity`, `edit-layout` (buttons),
 `edit-ledger` (one button per ledger), `add-year-end-adjustment` (button labelled
 `+ Year-End Adjustment`), `adjustment-editor` (dialog/form/section),
 `adjustment-purpose` (input/textarea), `adjustment-lines` (textarea of journal-line JSON), `save-adjustment` and `cancel-adjustment`
-(buttons). Hidden editor hooks may occur once before opening. Edit buttons use `aria-controls` for their editor container; Escape closes it. Badge/ledger clicks
+(buttons). Hidden editor hooks may occur once before opening. Edit buttons use `aria-controls` for their editor container; Escape closes temporary editors and restores opener focus; ledger rows remain visible. Badge/ledger clicks
 must open and focus the corresponding editor. A blank purpose or unbalanced entry
 cannot save; cancel changes nothing. A balanced purposeful entry saves once,
 updates numbers, retains source IDs/timestamps, and marks the PDF stale with

@@ -6,5 +6,6 @@
 
 # Recent Milestones
 
+- Offline audit implementation: 14 focused regressions green; Chrome interactions green, expected ASGI 422 merge defect isolated in sensor; full baseline underway. INR 0 new live spend.
 - Closure harness preparation (2026-12-08): new audit regressions and strengthened Chrome evidence prepared before any source edit; execution evidence follows. INR 0 new live spend.
 - Prior live closeout: `abbfe90`, INR 30.728562500 new known, cumulative INR 106.336487500 known; no new unknown usage or outstanding reservations.
