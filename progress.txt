@@ -6,6 +6,7 @@
 - All offline `./init.sh` gates verified green at INR 0: 261 unit tests (3 pending `corpus-accounting` skips), 35/35 Track 6 datasets (`check_ui_stress`: 15 accepted, 20 expected rejections), 14a/14b statutory gates, Ruff + `--ignore-noqa`, all boundary/hygiene sensors, and 6/8 mock backtest. Pre-existing reference-image changes untouched.
 
 # Recent Milestones
+- `ingest-v2-stage4` surgical Vision crop repair: implemented `src/ingest/stage4_repair.py` with ≤5 crop/file cap through `src/ai/gateway.py`, deterministic re-verification, fail-closed diagnostics, offline cache, and 4-stage pipeline wiring. Added 6 offline tests covering crop cap enforcement, mocked Vision repair, real scanned PDF repair, and fail-closed validation. All tests pass at ₹0 with zero live API spend.
 
 - `ingest-v2-stage3` deterministic reconciler: implemented `src/ingest/stage3_reconcile.py` (column projection, `Grand Total` `table_end` anchor, bottom-up subtotal dedup, `OpeningDifferenceError` hard rejection, exact `Decimal` tie-out, and `Stage3FlagReport` `FlaggedBox` emission) plus 5 offline tests in `tests/test_stage3_reconcile.py` (INR 0).
 - `ingest-v2-stage2` offline-safe schema mapper: implemented `src/ingest/stage2_schema.py` (deterministic 2/4/6-col/Tally/T-account fast-path + metadata rejection + cached `Command A` top-20 fallback), gateway routing, and 7 offline tests in `tests/test_stage2_schema.py` (INR 0).
