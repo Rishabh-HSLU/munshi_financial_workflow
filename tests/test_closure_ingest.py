@@ -102,3 +102,17 @@ class ClosureIngest(unittest.TestCase):
             trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
                 financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
         self.assertEqual([r.account_name for r in trial.lines],['Bank','Capital'])
+
+    def test_wrapped_adjusted_headers_derive_closing_balances_from_movements(self):
+        book=Workbook();sheet=book.active
+        sheet.append(['Trial Balance as at',date(2024,3,31)])
+        sheet.append(['Account\nName','Unadjusted\nDr','Adjustment\nDr','Unadjusted\nCr',
+                      'Adjustment\nCr','Adjusted\nDr','Adjusted\nCr'])
+        sheet.append(['Bank','100','25','0','0',None,None])
+        sheet.append(['Capital','0','0','100','25',None,None])
+        data=BytesIO();book.save(data)
+        result=TestClient(app).post('/ingest',files={'file':('adjusted.xlsx',data.getvalue())})
+        self.assertEqual(result.status_code,200,result.text)
+        rows={r['account_name']:r for r in result.json()['lines']}
+        self.assertEqual(D(rows['Bank']['current_year_debit']),125)
+        self.assertEqual(D(rows['Capital']['current_year_credit']),125)
