@@ -268,7 +268,9 @@ def _prepare_statement(
         details, links = detail_rows(appropriation, appropriation.name)
         total = row("Total Appropriated", appropriation.amounts)
         total.links = tuple(links)
-        tables.append(Table(appropriation.name, HEADERS, (row("Profit for the year transferred", statement.net_profit), *details, total)))
+        transferred = row("Profit for the year transferred", statement.net_profit)
+        transferred.links = ((result, 1),)
+        tables.append(Table(appropriation.name, HEADERS, (transferred, *details, total)))
     if statement.partner_ratios:
         ratios = dict(statement.partner_ratios)
         fixed_rows = [displayed for displayed in detail_sources.values()
@@ -342,6 +344,13 @@ def _prepare_statement(
         cash_rows["net_change"].links = tuple((cash_rows[key], 1) for key in ("operating", "investing", "financing"))
         if flow.is_reconciled:
             cash_rows["closing_cash"].links = ((cash_rows["opening_cash"], 1), (cash_rows["net_change"], 1))
+        for key, label in (("operating", "Operating cash flow"), ("net_change", "Net change in cash"), ("closing_cash", "Closing cash and cash equivalents")):
+            linked = cash_rows[key].links
+            if linked:
+                rounded = Decimal(cash_rows[key][2])
+                children = sum((Decimal(child[2]) * sign for child, sign in linked), Decimal(0))
+                if abs(children - rounded) >= CENT:
+                    warnings.append(RoundingWarning("Cash Flow / " + label, "CY", rounded, children, children - rounded))
         cash_note = tuple(DisplayRow((text, "", "", "")) for text in (flow.note, flow.review_reason) if text)
         tables.append(Table("Cash Flow Statement", HEADERS, (*cash_rows.values(), *cash_note)))
     tables.append(Table("Notes to Accounts", HEADERS, tuple(notes)))

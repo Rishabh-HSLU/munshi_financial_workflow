@@ -236,10 +236,11 @@ def render_xlsx(view: Presentation) -> bytes:
         for cells in sheet:
             label = " ".join(str(cell.value) for cell in cells if cell.data_type == "s" and cell.value)
             total = bool(re.search(r"total|subtotal|gross profit|net profit|closing balance", label, re.I))
+            cash_total = bool(re.fullmatch(r"(?:Operating|Investing|Financing) cash flow|Net change in cash|Closing cash and cash equivalents", label, re.I))
             for cell in cells:
                 heading = cell.row in header_rows[sheet.title]
                 note = bool(re.match(r"^Note \d+", str(cells[0].value or "")))
-                cell.font = Font(name="Calibri", size=11, bold=total or heading or note or cell.row <= 2, color="203449")
+                cell.font = Font(name="Calibri", size=11, bold=total or cash_total or heading or note or cell.row <= 2, color="203449")
                 rule = Side(style="thin", color="1F2937")
                 grand = bool(re.search(r"\btotal (?:equity and liabilities|assets)\b", label, re.I))
                 bounds, width = table_bounds.get(sheet.title, ([(2, sheet.max_row)], sheet.max_column))
@@ -329,7 +330,7 @@ def render_pdf(view: Presentation) -> bytes:
             text = [("Amount" if heading and text[i] == "CY" else text[i]) for i in visible]
             side_labels = (values[0], values[4]) if len(values) == 8 and sides == 2 else (values[0],)
             bold = heading or any(
-                re.search(r"total|net profit|net surplus|net loss|net deficit|closing balance|^(?:I|II)\. |^(?:Equity|Liabilities|Assets)$", label, re.I)
+                re.search(r"total|net profit|net surplus|net loss|net deficit|closing balance|^(?:Operating|Investing|Financing) cash flow$|^Net change in cash$|^Closing cash and cash equivalents$|^(?:I|II)\. |^(?:Equity|Liabilities|Assets)$", label, re.I)
                 for label in side_labels
             ) or bool(re.search(r"gross profit", values[0], re.I))
             pdf.set_font(pdf.family, "B" if bold else "", 8 if sides > 1 else 9)

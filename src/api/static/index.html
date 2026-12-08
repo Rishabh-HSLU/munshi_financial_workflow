@@ -29,6 +29,7 @@
 </details>
 <button id="add-adjustment" data-testid="add-year-end-adjustment" aria-controls="journal-editor">+ Year-End Adjustment</button>
 <section id="journal-editor" data-testid="adjustment-editor" hidden aria-label="Year-end adjustment">
+<label>Adjustment type <select id="journal-type"><option value="accrual_provision">Accrual or provision</option><option value="depreciation">Depreciation</option><option value="deferred_tax">Deferred tax</option></select></label>
 <label>Written purpose <textarea id="journal-purpose" data-testid="adjustment-purpose" rows="2"></textarea></label>
 <label>Journal lines (account_name, debit, credit as decimal strings) <textarea id="journal-lines" data-testid="adjustment-lines" rows="5">[]</textarea></label>
 <p id="journal-error" role="alert"></p>

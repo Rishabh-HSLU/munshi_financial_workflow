@@ -163,7 +163,7 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
                 for sign, destination, prefix in ((1, debits, "To "), (-1, credits, "By ")):
                     value = detail.amounts if sign == 1 else _binary(zero, detail.amounts, subtract=True)
                     if has_positive(value):
-                        destination.append(split(prefix + partner.name + " / " + detail.name,
+                        destination.append(split(prefix + partner.name + " / " + detail.name.removeprefix("Less: "),
                                                  value, ((details[id(detail)], sign),)))
         if has_positive(statement.net_profit) or not has_negative(statement.net_profit):
             credits.insert(0, split("By Profit for the year transferred", statement.net_profit, ((result, 1),)))

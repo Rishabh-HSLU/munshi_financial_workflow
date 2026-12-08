@@ -6,7 +6,7 @@ the Open XML workbook format (.xlsx) and legacy BIFF workbooks (.xls).
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
 import re
@@ -113,7 +113,8 @@ def _workbook_rows(path: Path, sheet_index: int = 0) -> list[list[object]]:
                         days = int(serial)
                         if not mac_dates and 0 < serial < 60:
                             days += 1  # Excel's fictitious 1900 leap day.
-                        value = (date(1904, 1, 1) if mac_dates else date(1899, 12, 30)) + timedelta(days=days)
+                        value = (time() if 0 <= serial < 1 else
+                                 (date(1904, 1, 1) if mac_dates else date(1899, 12, 30)) + timedelta(days=days))
                 cells[index] = value
             rows.append(cells)
         return rows
@@ -168,7 +169,7 @@ def _find_header(rows):
     header_row = None
     header_index = None
     for row in rows:
-        normalized = [_text(cell).lower().replace("\n", " ") for cell in row]
+        normalized = [" ".join(_text(cell).lower().split()) for cell in row]
         account_col = next((i for i, cell in enumerate(normalized)
                             if any(word in cell for word in ("particular", "account", "ledger", "name"))), None)
         closing_col = next((i for i, cell in enumerate(normalized)
@@ -240,7 +241,7 @@ def read_excel_trial_balance(
     # Optional single amount column uses inline Dr/Cr tags; standard separate columns take priority.
     amount_col = closing_col if closing_col is not None else next((i for i, cell in enumerate(header_row)
                        if any(token in _text(cell).lower() for token in ("balance", "amount"))), None)
-    labels = [_text(cell).lower() for cell in header_row]
+    labels = [" ".join(_text(cell).lower().split()) for cell in header_row]
     raw_columns = [next((i for i, label in enumerate(labels) if label == name), None) for name in
                    ("unadjusted dr", "adjustment dr", "unadjusted cr", "adjustment cr")]
     derive_adjusted = all(i is not None for i in raw_columns) and debit_col is not None and labels[debit_col].startswith("adjusted")

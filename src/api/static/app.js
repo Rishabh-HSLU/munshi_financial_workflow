@@ -8,7 +8,17 @@ const part = type => Number(india.find(p => p.type === type).value);
 const year = part("year") - (part("month") < 4 ? 1 : 0);
 $("fy-start").value = `${year}-04-01`; $("fy-end").value = `${year+1}-03-31`;
 let tb, schemas, suggestions = [], overrides = {}, assumptions = [], revision = 0, pdfURL, pdfRevision = -1, refreshTimer;
-function status(message) { $("status").textContent = message; }
+function caWording(text,names=[]) {
+  const wording=text => text.replace(/\bF6\b/gi,"Suggestion").replace(/deterministic compiler/gi,"statement checks").replace(/quarantine/gi,"pending review").replace(/abnormal_contra_sign/gi,"unexpected contra balance sign").replace(/abnormal_sign/gi,"unexpected balance sign");
+  const sorted=names.filter(Boolean).sort((a,b)=>b.length-a.length);let rest=String(text),out="",buffer="";
+  while(rest) {
+    const name=sorted.find(n=>rest.startsWith(n));
+    if(name) {out+=wording(buffer)+name;buffer="";rest=rest.slice(name.length);}
+    else {buffer+=rest[0];rest=rest.slice(1);}
+  }
+  return out+wording(buffer);
+}
+function status(message) { $("status").textContent = caWording(message,tb?.lines.map(l=>l.account_name) || []); }
 async function action(fn) { try { await fn(); } catch (e) { $("mode").value="draft"; $("mode").options[1].disabled=true; status(e.message); } }
 async function response(r) {
   if (!r.ok) { const data = await r.json(); throw new Error(typeof data.detail === "string" ? data.detail : "Check the entered dates, journal and ledger mappings."); }
@@ -48,7 +58,7 @@ function render() {
     add(document.createTextNode(name + (l ? " · " + l.current_year_debit + " / " + l.current_year_credit : " · adjustment")));
     add(select(schemas[$("entity").value].heads, m.head, v => {m.head=v; m.ca_approved=false;}, "Select head"));
     add(select(subs, m.sub_head, v => {m.sub_head=v; m.ca_approved=false;}, "Select sub-head"));
-    add(document.createTextNode(suggestion ? suggestion.confidence + " · " + suggestion.rationale : "CA classification required"));
+    add(document.createTextNode(suggestion ? suggestion.confidence + " · " + caWording(suggestion.rationale,names) : "CA classification required"));
     for (const flag of ["ca_approved", "is_contra"]) {
       const c = document.createElement("input"); c.type="checkbox"; c.checked=m[flag]; c.setAttribute("aria-label", name + " " + flag);
       c.onchange=() => action(async () => {m[flag]=c.checked; render(); await edited();}); add(c);
@@ -118,8 +128,7 @@ function attentionItems(result) {
     const why={abnormal_sign:"The ledger balance has the opposite sign to its statement head.",abnormal_contra_sign:"The contra ledger balance has the opposite sign to its expected treatment."}[w.code] || "The deterministic accounting checks flagged this ledger for CA review.";
     add("Statement checks",`${w.ledger_name} · ${{abnormal_sign:"Unexpected balance sign",abnormal_contra_sign:"Unexpected contra balance sign"}[w.code] || "Balance review"}`,why,"Review balance, classification and contra treatment",ledgerTarget(result,w.ledger_name));
   }
-  const wording=text => text.replace(/\bF6\b/gi,"Suggestion").replace(/deterministic compiler/gi,"statement checks").replace(/quarantine/gi,"pending review").replace(/abnormal_sign/gi,"unexpected balance sign");
-  for(const item of items) {item.why=wording(item.why); if(!names.some(name=>item.what.startsWith(name+" · "))) item.what=wording(item.what);}
+  for(const item of items) {item.why=caWording(item.why,names);item.what=caWording(item.what,names);}
   return items;
 }
 function attention(result) {
@@ -152,7 +161,7 @@ function statement(result) {
     const grouped=whole.slice(0,-3).replace(/\B(?=(\d{2})+(?!\d))/g, ",");
     return (negative ? "−" : "") + (grouped ? grouped + "," : "") + whole.slice(-3) + "." + fraction;
   };
-  for (const node of [...result.sections, result.profit_and_loss]) {
+  for (const node of [...result.sections, result.profit_and_loss, result.appropriation]) {
     if (!node) continue;
     const h=document.createElement("h3"); h.textContent=node.name; $("preview").append(h);
     const table=document.createElement("table"), thead=table.createTHead(), headers=thead.insertRow();
@@ -271,10 +280,12 @@ for(const format of ["pdf","xlsx"]) $(format).onclick=() => action(async () => {
 function openEditor(id, opener) {
   const editor=$(id); editor.hidden=false; jumpTo(id);
   const field=editor.querySelector("input,select,textarea,button"); if(field) field.focus();
-  editor.onkeydown=e=>{if(e.key==="Escape") {e.preventDefault();editor.hidden=true;opener.focus();}};
+  editor.onkeydown=e=>{if(e.key==="Escape") {e.preventDefault();if(!id.startsWith("ledger-")) editor.hidden=true;opener.focus();}};
 }
 for(const name of ["fy","entity","layout"]) $("badge-"+name).onclick=()=>openEditor("editor-"+name,$("badge-"+name));
-function journalEntry(purpose, text) {
+let journalSequence=0;
+function journalEntry(purpose, text, type="accrual_provision") {
+  if(!["depreciation","accrual_provision","deferred_tax"].includes(type)) throw new Error("Choose an adjustment type.");
   if(!purpose.trim()) throw new Error("A written purpose is required.");
   const lines=JSON.parse(text);
   if(!Array.isArray(lines) || !lines.length) throw new Error("Enter non-zero balanced journal lines.");
@@ -296,7 +307,7 @@ function journalEntry(purpose, text) {
   }
   if(!nonzero) throw new Error("Enter a non-zero journal.");
   if(total!==0n) throw new Error("The journal must be balanced exactly.");
-  return {adjustment_id:"year-end-"+Date.now(),adjustment_type:"accrual_provision",source:"human",purpose:purpose.trim(),lines};
+  return {adjustment_id:"year-end-"+Date.now()+"-"+(++journalSequence),adjustment_type:type,source:"human",purpose:purpose.trim(),lines};
 }
 $("add-adjustment").onclick=()=>{
   if(!tb) {status("Upload a Trial Balance first.");return;}
@@ -308,7 +319,7 @@ let savingJournal=false;
 $("save-journal").onclick=async ()=>{
   if(savingJournal) return;
   try {
-    const entry=journalEntry($("journal-purpose").value,$("journal-lines").value);
+    const entry=journalEntry($("journal-purpose").value,$("journal-lines").value,$("journal-type").value);
     const adjustments=[...JSON.parse($("adjustments").value),entry];
     savingJournal=true;$("save-journal").disabled=true;
     const version=revision, candidate={...body(),mode:"draft",adjustments};

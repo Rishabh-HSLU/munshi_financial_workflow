@@ -60,7 +60,7 @@ def interest_cost(label):
 
 
 def interest_payable(label):
-    return bool(re.search(r'\binterest\b', label, re.I) and re.search(r'payable|accrued|outstanding|due', label, re.I))
+    return bool(not income_advance(label) and re.search(r'\binterest\b', label, re.I) and re.search(r'payable|accrued|outstanding|due', label, re.I))
 
 
 def interest_prepaid(label):
@@ -68,7 +68,7 @@ def interest_prepaid(label):
 
 
 def income_receivable(label):
-    return bool(re.search(r'\binterest\b|\bdividends?\b', label, re.I) and re.search(r'receivable|accrued|outstanding|due', label, re.I))
+    return bool(not interest_prepaid(label) and re.search(r'\binterest\b|\bdividends?\b', label, re.I) and re.search(r'receivable|accrued|outstanding|due', label, re.I))
 
 
 def income_advance(label):
@@ -86,14 +86,19 @@ def build_cash_flow(statement, adjustments=()):
         return sum(values, ZERO)
     cash = next(h for h in assets.children if h.name == 'Cash and cash equivalents')
     investing = -total(delta(h) for h in assets.children if h.name in INVESTING)
-    financing = delta(equity) - statement.net_profit.cy + total(delta(h) for h in liabilities.children if h.name in BORROWINGS)
+    financing = delta(equity) - movement(statement.net_profit) + total(delta(h) for h in liabilities.children if h.name in BORROWINGS)
     wc = total(delta(h) for h in liabilities.children if h.name not in BORROWINGS | DEFERRED)
     wc -= total(delta(h) for h in assets.children if h.name not in INVESTING | DEFERRED | {'Cash and cash equivalents'})
-    tax_assets = total(movement(v.amounts) for h in assets.children if h.name not in INVESTING | DEFERRED | {'Cash and cash equivalents'}
+    tax_assets = total(movement(v.amounts) for h in assets.children if h.name not in DEFERRED | {'Cash and cash equivalents'}
                        for v in leaves(h) if tax(v.name))
-    tax_liabilities = total(movement(v.amounts) for h in liabilities.children if h.name not in BORROWINGS | DEFERRED
+    tax_liabilities = total(movement(v.amounts) for h in liabilities.children if h.name not in DEFERRED
                             for v in leaves(h) if tax(v.name))
-    wc += tax_assets - tax_liabilities
+    wc += total(movement(v.amounts) for h in assets.children if h.name not in INVESTING | DEFERRED | {'Cash and cash equivalents'}
+                for v in leaves(h) if tax(v.name))
+    wc -= total(movement(v.amounts) for h in liabilities.children if h.name not in BORROWINGS | DEFERRED
+                for v in leaves(h) if tax(v.name))
+    investing += total(movement(v.amounts) for h in assets.children if h.name in INVESTING for v in leaves(h) if tax(v.name))
+    financing -= total(movement(v.amounts) for h in liabilities.children if h.name in BORROWINGS for v in leaves(h) if tax(v.name))
     # Financing costs and investing returns use cash payments/receipts, not
     # their P&L accruals. Exclude the related balances from operating capital.
     payable = total(movement(v.amounts) for h in liabilities.children if h.name not in DEFERRED
@@ -118,6 +123,7 @@ def build_cash_flow(statement, adjustments=()):
     expense_rows = tuple(leaves(expenses))
     current_tax = total(v.amounts.cy for v in expense_rows if tax(v.name) and 'deferred' not in v.name.lower())
     deferred_tax = total(v.amounts.cy for v in expense_rows if re.search(r'deferred.*tax|tax.*deferred', v.name, re.I))
+    deferred_tax -= total(v.amounts.cy for v in leaves(revenue) if re.search(r'deferred.*tax|tax.*deferred', v.name, re.I))
     dep = total(v.amounts.cy for v in expense_rows if depreciation(v.name))
     interest = total(v.amounts.cy for v in expense_rows if interest_cost(v.name))
     interest_paid = interest - payable + prepaid
@@ -127,7 +133,10 @@ def build_cash_flow(statement, adjustments=()):
     deferred_movement = total(delta(h) for h in liabilities.children if h.name in DEFERRED)
     deferred_movement -= total(delta(h) for h in assets.children if h.name in DEFERRED)
     pbt = statement.net_profit.cy + current_tax + deferred_tax
-    noncash = dep + deferred_movement - deferred_tax - nonoperating + interest
+    # Comparative TBs include their opening P&L closing balance in equity.
+    # Reverse that opening result explicitly; it is not a capital cash receipt.
+    opening_result = statement.net_profit.py if comparable else ZERO
+    noncash = dep + deferred_movement - deferred_tax - nonoperating + interest - opening_result
     investing += nonoperating - dep - receivable + advance
     financing -= interest_paid
     paid = current_tax + tax_assets - tax_liabilities
@@ -146,7 +155,7 @@ def build_cash_flow(statement, adjustments=()):
     for entry in adjustments:
         if any(line.account_name not in classified or classified[line.account_name] == 'Cash and cash equivalents' for line in entry.lines):
             continue
-        invest_effect = finance_effect = ZERO
+        invest_effect = finance_effect = noncash_interest = noncash_income = ZERO
         for line in entry.lines:
             head = classified[line.account_name]
             net = line.debit - line.credit
@@ -156,19 +165,26 @@ def build_cash_flow(statement, adjustments=()):
                 finance_effect -= net
             if (head in asset_heads and interest_prepaid(line.account_name)) or (head in liability_heads and interest_payable(line.account_name)):
                 finance_effect -= net
+                noncash_interest -= net
             if (head in asset_heads and income_receivable(line.account_name)) or (head in liability_heads and income_advance(line.account_name)):
                 invest_effect -= net
+                noncash_income -= net
             if head == 'Expenses' and interest_cost(line.account_name):
                 finance_effect -= net
+                noncash_interest -= net
             if head == 'Expenses' and depreciation(line.account_name):
                 invest_effect -= net
             if head == 'Revenue' and investment_income(line.account_name):
                 invest_effect -= net
+                if re.search(r'\binterest\b|\bdividends?\b', line.account_name, re.I):
+                    noncash_income -= net
             if head == 'Expenses' and disposal_loss(line.account_name):
                 invest_effect -= net
         investing -= invest_effect
         financing -= finance_effect
         noncash += invest_effect + finance_effect
+        interest_paid += noncash_interest
+        income_received -= noncash_income
     operating = pbt + noncash + wc - paid
     change = operating + investing + financing
     opening = cash.amounts.py if comparable else ZERO

@@ -9,6 +9,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -33,7 +34,7 @@ _TALLY_GROUPS = frozenset({
     "investments", "loans (liability)", "misc. expenses (asset)", "purchase accounts", "sales accounts",
     "suspense a/c", "bank accounts", "bank od a/c", "bank occ a/c", "cash-in-hand", "deposits (asset)",
     "duties & taxes", "loans & advances (asset)", "provisions", "reserves & surplus", "secured loans",
-    "stock-in-hand", "sundry creditors", "sundry debtors", "unsecured loans",
+    "stock-in-hand", "sundry creditors", "sundry debtors", "unsecured loans", "sales",
 })
 
 
@@ -115,6 +116,12 @@ def read_pdf_trial_balance(
     pending_name = ""
     pending_indent = 0
     for page in pages:
+        # Repeated headers delimit page furniture; a headerless continuation
+        # retains the established columns rather than discarding its ledgers.
+        if any(re.search(r"particular|account|ledger", line, re.I) and "closing" in line.lower()
+               for line in page.splitlines()):
+            account_col = None
+        pending_name = ""
         for raw_line in page.splitlines():
             indent = len(raw_line) - len(raw_line.lstrip())
             cells = _columns(raw_line)
@@ -122,6 +129,7 @@ def read_pdf_trial_balance(
                 continue
             lowered = [c.lower() for c in cells]
             if any("particular" in c or "account" in c or "ledger" in c for c in lowered) and any("closing" in c for c in lowered):
+                pending_name = ""
                 account_col = next(i for i, c in enumerate(lowered) if any(x in c for x in ("particular", "account", "ledger")))
                 opening_columns = any("opening" in c or "transaction" in c for c in lowered)
                 closing = next(i for i, c in enumerate(lowered) if "closing" in c)
@@ -374,7 +382,7 @@ def _tally_closing_rows(rows: list, layout: str) -> list[dict]:
     return closing_rows
 
 
-def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine], depths: list[int | None]) -> list[LedgerAccountLine]:
+def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine], depths: list[int | None], *, known_only: bool = False) -> list[LedgerAccountLine]:
     balances = [(line.current_year_debit, line.current_year_credit) for line in lines]
     subtree_end = list(range(1, len(lines) + 1))
     # Work bottom-up so a proven child subtotal counts once, even when it has its own children.
@@ -388,6 +396,8 @@ def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine], depths: list[in
             continue
 
         group = " ".join(lines[index].account_name.casefold().split()) in _TALLY_GROUPS
+        if known_only and not group:
+            continue
         # Mixed-side children prove a net subtotal only inside a printed indentation boundary.
         depth = depths[index]
         if group and type(depth) is int and depth >= 0:
@@ -444,8 +454,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             debit = _vision_amount(item["debit"], "dr")
             credit = _vision_amount(item["credit"], "cr")
             lines.append(LedgerAccountLine(item["account_name"], debit, credit, source_doc_id, audit_time))
-        if tally_layout:
-            lines = _deduplicate_tally_subtotals(lines, depths)
+        lines = _deduplicate_tally_subtotals(lines, depths if tally_layout else [None] * len(lines), known_only=not tally_layout)
         # A single signed closing column cannot contain a debit/credit footer pair.
         printed = None if tally_layout == "signed_closing" else _vision_grand_total(payload.get("grand_total"))
         if printed is None and feedback is not None:
@@ -524,19 +533,69 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             '"grand_total":null}. Copy full names, indentation depth and signed amounts from the scan.'
         )
     images = _render_page_images(path, page_count, signed_guide=tally_layout == "signed_closing")
-    for attempt in range(2):
-        try:
+    references = [_ocr_table_reference([image]) if os.getenv("AI_PROVIDER", "live") != "mock" else "" for image in images]
+    guide = (
+        "\nUse the fixed-width OCR only as a row-position index. Verify all values and "
+        "sides visually; OCR is fallible. Closing debit is the LEFT amount column and "
+        "closing credit is the RIGHT column. A blank closing cell stays blank: never "
+        "shift a subsequent row's amount up to a blank row. Omit carry totals and "
+        "repeated headers. Preserve labels on wrapped rows.\n"
+    )
+    if len(images) == 1 and references[0]:
+        prompt += guide + references[0]
+
+    def read_pages():
+        payloads = []
+        def collect_page(content):
+            try:
+                payload = decode_json_response(content)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"AI PDF extraction returned invalid JSON: {exc}") from exc
+            if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+                raise ValueError("AI PDF extraction must contain a rows array")
+            for item in payload["rows"]:
+                if not isinstance(item, dict) or not isinstance(item.get("account_name"), str) or not item["account_name"].strip():
+                    raise ValueError("account_name must be non-empty on every scanned page")
+                reject_opening_difference(item["account_name"])
+            payloads.append(payload)
+        for index, image in enumerate(images):
+            page_prompt = prompt + (
+                f"\nRead ONLY page {index + 1} of {len(images)} shown here. Return every visible "
+                "leaf on this page; other pages are read separately. Do not repeat any "
+                "brought-forward or carried-over rows. Only a printed final Grand Total "
+                "qualifies as grand_total; otherwise return null. This page need not balance."
+            )
+            if references[index]:
+                page_prompt += guide + references[index]
             call_ai(
-                [{"role": "user", "content": [{"type": "text", "text": prompt}, *images]}],
-                user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
+                [{"role": "user", "content": [{"type": "text", "text": page_prompt}, image]}],
+                user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=collect_page,
                 response_format={"type": "json_object"},
             )
+        validate(json.dumps({"rows": [row for payload in payloads for row in payload["rows"]],
+                             "grand_total": payloads[-1].get("grand_total")}))
+
+    for attempt in range(2):
+        try:
+            # Offline corpus replay is a verified whole-document transcription.
+            if len(images) > 1 and os.getenv("AI_PROVIDER", "live") != "mock":
+                read_pages()
+            else:
+                call_ai(
+                    [{"role": "user", "content": [{"type": "text", "text": prompt}, *images]}],
+                    user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
+                    response_format={"type": "json_object"},
+                )
             return result[0]
-        except _VisionDiscrepancy as exc:
-            if attempt == 1:
+        except (ValueError, TypeError) as exc:
+            from src.engine.suspense_validator import OpeningDifferenceError
+            if (isinstance(exc, OpeningDifferenceError) or attempt == 1
+                    or not (isinstance(exc, _VisionDiscrepancy) or "account_name" in str(exc) or "ledger name" in str(exc))):
                 raise
-            feedback = exc.feedback
-            reference = _ocr_table_reference(images) if tally_layout else ""
+            feedback = exc.feedback if isinstance(exc, _VisionDiscrepancy) else {
+                "validation_error": str(exc), "grand_total": None,
+            }
+            reference = _ocr_table_reference(images) if tally_layout and os.getenv("AI_PROVIDER", "live") != "mock" else ""
             if reference:
                 # An independent reading is more helpful here than repeating misaligned rows.
                 totals = {key: value for key, value in feedback.items() if key != "rows"}
