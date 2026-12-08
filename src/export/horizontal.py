@@ -112,8 +112,7 @@ def horizontal_tables(statement, left, right, tables, row, details, result):
     gross_loss = split("By Gross loss c/d", _binary(zero, gross_value, subtract=True),
                        tuple((r, -coefficient) for r, coefficient in gross_links))
     has_trading = bool(trading_income or trading_cost)
-    carried_profit = amount("By Gross profit b/d", positive(gross_value), ((gross_profit, 1),) if has_trading else (())) ((gross_profit, 1),) if has_trading else (())) ((gross_profit, 1),) if has_trading else ())
-                            ((gross_profit, 1),) if has_trading else ())
+    carried_profit = amount("By Gross profit b/d", positive(gross_value),
                             ((gross_profit, 1),) if has_trading else ())
     carried_loss = amount("To Gross loss b/d", positive(_binary(zero, gross_value, subtract=True)),
                           ((gross_loss, 1),) if has_trading else ())

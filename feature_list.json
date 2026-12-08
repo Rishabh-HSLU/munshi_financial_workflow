@@ -88,7 +88,7 @@
     "name": "Parked hybrid feature",
     "description": "Parked pending scope and explicit activation.",
     "mode": "hybrid",
-    "passes": true
+    "passes": false
   },
   {
     "id": "14a",
@@ -199,6 +199,6 @@
     "name": "Corpus and accounting hardening",
     "description": "F2 infer full April-March FY dates from workbook date cells; F3 Vision 422 regression retains rejection and diagnostics for Dr 9978018.00 / Cr 0 versus printed 2491714.00 each; leaf closing totals exclude parents; Tally opening P&L offsets must not duplicate current profit; Schedule III deferred-tax asset/liability classification and exact tax adjustment tie-outs; activate to zero skipped offline tests. Deterministic offline regressions first; live reruns require separate authorization.",
     "mode": "hybrid",
-    "passes": true
+    "passes": false
   }
 ]
