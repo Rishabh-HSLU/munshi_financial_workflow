@@ -93,3 +93,11 @@ class ClosureIngest(unittest.TestCase):
                 financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
         self.assertEqual(len(calls),2)
         self.assertEqual([r.account_name for r in trial.lines],['Bank','Capital'])
+
+    def test_text_continuation_without_repeated_header_retains_column_contract(self):
+        pages=['Particulars  Closing Balance\nBank  10 Dr\nCarried Over  10 Dr',
+               'Capital  10 Cr\nGrand Total  10']
+        with patch('src.ingest.pdf_trial_balance._extract_pages',return_value=pages):
+            trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
+                financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
+        self.assertEqual([r.account_name for r in trial.lines],['Bank','Capital'])

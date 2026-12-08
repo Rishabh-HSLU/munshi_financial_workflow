@@ -3,7 +3,7 @@ from dataclasses import replace
 from decimal import Decimal as D
 from io import BytesIO
 import unittest
-import fitz
+import pymupdf as fitz
 from openpyxl import load_workbook
 from src.engine.balance_sheet import compile_balance_sheet
 from src.export.presentation import prepare_statement
