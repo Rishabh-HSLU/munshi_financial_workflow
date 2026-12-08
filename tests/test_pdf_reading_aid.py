@@ -69,3 +69,45 @@ class ReadingAidTests(unittest.TestCase):
             with Image.open(BytesIO(b64decode(part['image_url']['url'].split(',',1)[1]))) as image:
                 self.assertEqual(image.size,(width-20,height-20))
                 self.assertEqual(image.getpixel((0,0)),0)
+
+    def test_retry_never_embeds_other_pages_rows_in_a_single_page_prompt(self):
+        replies=[{'rows':[{'account_name':'Bank first page','debit':'10','credit':'0'}]},
+                 {'rows':[{'account_name':'Capital second page','debit':'0','credit':'11'}]},
+                 {'rows':[{'account_name':'Bank first page','debit':'10','credit':'0'}]},
+                 {'rows':[{'account_name':'Capital second page','debit':'0','credit':'10'}]}]
+        calls=[]
+        def gateway(messages,**kw):
+            prompt=messages[0]['content'][0]['text']
+            if len(calls)==2:self.assertNotIn('Capital second page',prompt)
+            if len(calls)==3:self.assertNotIn('Bank first page',prompt)
+            reply=replies[len(calls)];calls.append(prompt)
+            kw['validate_response'](json.dumps(reply))
+        images=[{'type':'image_url','image_url':{'url':str(i)}} for i in range(2)]
+        with patch.dict('os.environ',{'AI_PROVIDER':'live'}),patch.object(pdf,'call_ai',side_effect=gateway), \
+             patch.object(pdf,'_extract_pages',return_value=['','']),patch.object(pdf,'_render_page_images',return_value=images), \
+             patch.object(pdf,'_ocr_table_reference',return_value=''):
+            trial=existing.PdfTrialBalanceTests().read()
+        self.assertEqual(len(calls),4)
+        self.assertEqual(len(trial.lines),2)
+
+    def test_malformed_multipage_json_gets_one_clean_document_retry(self):
+        valid=[json.dumps({'rows':[{'account_name':'Bank','debit':'10','credit':'0'}]}),
+               json.dumps({'rows':[{'account_name':'Capital','debit':'0','credit':'10'}]})]
+        replies=iter([valid[0],'{"rows":[{"account_name":"bad\nname"}]}',*valid])
+        images=[{'type':'image_url','image_url':{'url':str(i)}} for i in range(2)]
+        def gateway(messages,**kw):kw['validate_response'](next(replies))
+        with patch.dict('os.environ',{'AI_PROVIDER':'live'}),patch.object(pdf,'call_ai',side_effect=gateway) as calls, \
+             patch.object(pdf,'_extract_pages',return_value=['','']),patch.object(pdf,'_render_page_images',return_value=images), \
+             patch.object(pdf,'_ocr_table_reference',return_value=''):
+            trial=existing.PdfTrialBalanceTests().read()
+        self.assertEqual(calls.call_count,4)
+        self.assertEqual(len(trial.lines),2)
+
+    def test_audited_multipage_wrong_sides_and_duplicate_document_replay_stays_rejected(self):
+        replies=iter(json.loads(Path('tests/fixtures/backtest/apeejay_audited_tb/vision_miss_closure.json').read_text())['2023-03-31'])
+        images=[{'type':'image_url','image_url':{'url':str(i)}} for i in range(3)]
+        def gateway(messages,**kw):kw['validate_response'](json.dumps(next(replies)))
+        with patch.dict('os.environ',{'AI_PROVIDER':'live'}),patch.object(pdf,'call_ai',side_effect=gateway), \
+             patch.object(pdf,'_extract_pages',return_value=['','','']),patch.object(pdf,'_render_page_images',return_value=images), \
+             patch.object(pdf,'_ocr_table_reference',return_value=''),self.assertRaises(pdf._VisionDiscrepancy):
+            existing.PdfTrialBalanceTests().read()

@@ -1,0 +1,2724 @@
+{
+  "2023-03-31": [
+    {
+      "rows": [
+        {
+          "account_name": "Capital Account",
+          "debit": "205307184.15",
+          "credit": ""
+        },
+        {
+          "account_name": "Contingency Reserve",
+          "debit": "",
+          "credit": "7672075.00"
+        },
+        {
+          "account_name": "Development Fund",
+          "debit": "",
+          "credit": "141083419.00"
+        },
+        {
+          "account_name": "General Reserve",
+          "debit": "",
+          "credit": "45714149.15"
+        },
+        {
+          "account_name": "GRATUITY RESERVE",
+          "debit": "",
+          "credit": "10837541.00"
+        },
+        {
+          "account_name": "Current Liabilities",
+          "debit": "33428103.84",
+          "credit": ""
+        },
+        {
+          "account_name": "Duties & Taxes",
+          "debit": "12057003.64",
+          "credit": ""
+        },
+        {
+          "account_name": "Sundry Creditors",
+          "debit": "7520302.09",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable A/c",
+          "debit": "5315816.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received in Advance",
+          "debit": "2970000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Liability",
+          "debit": "1789982.11",
+          "credit": ""
+        },
+        {
+          "account_name": "Student's Caution Money",
+          "debit": "3775000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fixed Assets",
+          "debit": "51310194.76",
+          "credit": ""
+        },
+        {
+          "account_name": "Building",
+          "debit": "6153854.03",
+          "credit": ""
+        },
+        {
+          "account_name": "Computer & Software A/c",
+          "debit": "3982884.94",
+          "credit": ""
+        },
+        {
+          "account_name": "Electrical Equipment A/c",
+          "debit": "23566670.38",
+          "credit": ""
+        },
+        {
+          "account_name": "Furniture & Fixture",
+          "debit": "2406904.25",
+          "credit": ""
+        },
+        {
+          "account_name": "Land",
+          "debit": "9825700.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Library Books",
+          "debit": "10263.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Miscellaneous Assets A/c",
+          "debit": "22031.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Office Equipment",
+          "debit": "1457606.16",
+          "credit": ""
+        },
+        {
+          "account_name": "Vehicle",
+          "debit": "3884281.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Current Assets",
+          "debit": "5686451.04",
+          "credit": ""
+        },
+        {
+          "account_name": "Cash-in-hand",
+          "debit": "3590269.04",
+          "credit": ""
+        },
+        {
+          "account_name": "Bank Accounts",
+          "debit": "1849003.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Receivables",
+          "debit": "247179.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposits-Assets",
+          "debit": "",
+          "credit": ""
+        },
+        {
+          "account_name": "Branch / Divisions",
+          "debit": "503249893.32",
+          "credit": "503249893.32"
+        },
+        {
+          "account_name": "Apeejay Education Society",
+          "debit": "",
+          "credit": ""
+        },
+        {
+          "account_name": "Misc. Expenses (ASSET)",
+          "debit": "684988535.51",
+          "credit": ""
+        },
+        {
+          "account_name": "DEFICIT",
+          "debit": "684988535.51",
+          "credit": ""
+        },
+        {
+          "account_name": "Indirect Incomes",
+          "debit": "42360301.86",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received",
+          "debit": "41016417.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee A/c-PGDM",
+          "debit": "41016417.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received A/c",
+          "debit": "180269.56",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest on Saving A/c-IDFC Bank",
+          "debit": "132.22",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Recd From Security of BSES",
+          "debit": "23100.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received on Saving A/c-AIM",
+          "debit": "1187.34",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received on Saving A/c-ASIM",
+          "debit": "155750.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Other Receipts",
+          "debit": "1163615.30",
+          "credit": ""
+        },
+        {
+          "account_name": "Conference Marketing-CMSP",
+          "debit": "44462.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Conference-AICTE",
+          "debit": "3000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Duplicate Diploma",
+          "debit": "2500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Duplicate Marksheet",
+          "debit": "15500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Examination Fee - Re-Sit",
+          "debit": "135400.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "741985181.31",
+          "credit": "784345483.17"
+        }
+      ],
+      "grand_total": {
+        "debit": "",
+        "credit": ""
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "Brought Forward",
+          "debit": "74,19,85,181.31",
+          "credit": "78,43,45,483.17"
+        },
+        {
+          "account_name": "International Conference",
+          "debit": "1,07,868.00",
+          "credit": null
+        },
+        {
+          "account_name": "International Conference ( Patent Conclave)",
+          "debit": "1,95,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "LATE FEE FINE",
+          "debit": "1,85,600.00",
+          "credit": null
+        },
+        {
+          "account_name": "MDP",
+          "debit": "25,193.00",
+          "credit": null
+        },
+        {
+          "account_name": "Mini Marathon A/c",
+          "debit": "9,550.00",
+          "credit": null
+        },
+        {
+          "account_name": "Mis. Receipts",
+          "debit": "1,39,814.00",
+          "credit": null
+        },
+        {
+          "account_name": "National Conference",
+          "debit": "1,39,814.00",
+          "credit": null
+        },
+        {
+          "account_name": "Processing Fee A/c",
+          "debit": "51,039.00",
+          "credit": null
+        },
+        {
+          "account_name": "PROSPECTUS",
+          "debit": "16,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Transcript Fee",
+          "debit": "81,189.30",
+          "credit": null
+        },
+        {
+          "account_name": "Verification Fee",
+          "debit": "62,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "Indirect Expenses",
+          "debit": "16,63,12,541.31",
+          "credit": "89,000.00"
+        },
+        {
+          "account_name": "Activity Expenses",
+          "debit": "1,34,72,515.00",
+          "credit": null
+        },
+        {
+          "account_name": "Educational Aids",
+          "debit": "36,31,261.00",
+          "credit": null
+        },
+        {
+          "account_name": "Educational Workshop & Seminars",
+          "debit": "63,81,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "Institute Function A/c",
+          "debit": "25,73,439.00",
+          "credit": null
+        },
+        {
+          "account_name": "Newspaper & Books & Periodicals A/c",
+          "debit": "12,631.00",
+          "credit": null
+        },
+        {
+          "account_name": "Student Admission Exp. A/c",
+          "debit": "3,11,658.00",
+          "credit": null
+        },
+        {
+          "account_name": "Activity Charges A/c",
+          "debit": "2,94,032.00",
+          "credit": null
+        },
+        {
+          "account_name": "Garden & Ground Exp.",
+          "debit": "26,770.00",
+          "credit": null
+        },
+        {
+          "account_name": "Health & Medicines",
+          "debit": "1,724.00",
+          "credit": null
+        },
+        {
+          "account_name": "Scholarship",
+          "debit": "2,39,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "CONTINGENCY EXPENSES",
+          "debit": "2,51,85,345.31",
+          "credit": null
+        },
+        {
+          "account_name": "Affiliation Fee A/c",
+          "debit": "4,89,900.00",
+          "credit": null
+        },
+        {
+          "account_name": "Bank Charges",
+          "debit": "6,340.96",
+          "credit": null
+        },
+        {
+          "account_name": "Insurance A/c",
+          "debit": "75,910.00",
+          "credit": null
+        },
+        {
+          "account_name": "Miscellaneous Expenses ( Contingencies)",
+          "debit": "12,052.00",
+          "credit": null
+        },
+        {
+          "account_name": "Postage & Telephone A/c",
+          "debit": "1,52,908.02",
+          "credit": null
+        },
+        {
+          "account_name": "Printing & Stationery",
+          "debit": "9,74,496.00",
+          "credit": null
+        },
+        {
+          "account_name": "Travelling & Conveyance A/c",
+          "debit": "15,83,207.00",
+          "credit": null
+        },
+        {
+          "account_name": "Vehicle Running & Maint. Exp.",
+          "debit": "3,82,812.00",
+          "credit": null
+        },
+        {
+          "account_name": "Water & Electricity Exp. A/c",
+          "debit": "28,20,242.34",
+          "credit": null
+        },
+        {
+          "account_name": "Advertisement & Publicity Exp.",
+          "debit": "1,29,14,551.00",
+          "credit": null
+        },
+        {
+          "account_name": "Conservancy Charges",
+          "debit": "11,33,117.00",
+          "credit": null
+        },
+        {
+          "account_name": "ENTERTAINMENT EXP.",
+          "debit": "4,281.00",
+          "credit": null
+        },
+        {
+          "account_name": "Fee & Taxes",
+          "debit": "5,270.00",
+          "credit": null
+        },
+        {
+          "account_name": "Generator Diesel",
+          "debit": "17,932.00",
+          "credit": null
+        },
+        {
+          "account_name": "Ground Rent-DDA A/c",
+          "debit": "3,25,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Inspection Charges",
+          "debit": "51,929.00",
+          "credit": null
+        },
+        {
+          "account_name": "Legal Exp.",
+          "debit": "12,02,475.00",
+          "credit": null
+        },
+        {
+          "account_name": "Meeting & Conference Exp.",
+          "debit": "1,49,487.00",
+          "credit": null
+        },
+        {
+          "account_name": "Membership & Subscription",
+          "debit": "11,91,484.99",
+          "credit": null
+        },
+        {
+          "account_name": "Property Tax A/c- M.C.D.",
+          "debit": "2,75,950.00",
+          "credit": null
+        },
+        {
+          "account_name": "Sanitization Expenses",
+          "debit": "14,16,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Establishment Exp.",
+          "debit": "8,79,19,264.00",
+          "credit": null
+        },
+        {
+          "account_name": "Computer & Internet Expenses",
+          "debit": "27,27,573.00",
+          "credit": null
+        },
+        {
+          "account_name": "Honorarium-Visiting Faculty",
+          "debit": "30,64,057.00",
+          "credit": null
+        },
+        {
+          "account_name": "Medical Aid",
+          "debit": "52,570.00",
+          "credit": null
+        },
+        {
+          "account_name": "Professional & Consultancy",
+          "debit": "41,27,400.00",
+          "credit": null
+        },
+        {
+          "account_name": "Provident Fund A/c",
+          "debit": "5,00,688.00",
+          "credit": null
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "90,82,97,722.62",
+          "credit": "78,43,45,483.17"
+        }
+      ],
+      "grand_total": {
+        "debit": "90,82,97,722.62",
+        "credit": "78,43,45,483.17"
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "Salaries A/c",
+          "debit": "57876064.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security / Housekeeping Exp",
+          "debit": "16776525.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Administrative Charges on EPF",
+          "debit": "19953.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Exgratia A/c",
+          "debit": "1004081.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gratuity Paid",
+          "debit": "1634821.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "House Rent Allowance",
+          "debit": "25200.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Incentive Exp. A/c",
+          "debit": "3600.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Recruitment & Selection A/c",
+          "debit": "27730.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Staff Welfare Exp",
+          "debit": "79002.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repairs & Renewals",
+          "debit": "16472902.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "A.M.C A/c",
+          "debit": "809310.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance-Building",
+          "debit": "15396790.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Computers",
+          "debit": "3776.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Electricals",
+          "debit": "208517.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Furniture",
+          "debit": "24500.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance- Others",
+          "debit": "30009.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Statutory Provisions A/c",
+          "debit": "1520252.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gratuity Reserve (I&E) A/c",
+          "debit": "1520252.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Administrative Charges",
+          "debit": "5127100.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Depreciation A/c",
+          "debit": "8412163.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Development Fund (I&E) A/c",
+          "debit": "8203000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Profit & Loss A/c",
+          "debit": "0",
+          "credit": "123952239.45"
+        }
+      ],
+      "grand_total": {
+        "debit": "908297722.62",
+        "credit": "908297722.62"
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "Capital Account",
+          "debit": "205307184.15",
+          "credit": ""
+        },
+        {
+          "account_name": "Contingency Reserve",
+          "debit": "",
+          "credit": "7672075.00"
+        },
+        {
+          "account_name": "Development Fund",
+          "debit": "",
+          "credit": "141083419.00"
+        },
+        {
+          "account_name": "General Reserve",
+          "debit": "",
+          "credit": "45714149.15"
+        },
+        {
+          "account_name": "GRATUITY RESERVE",
+          "debit": "",
+          "credit": "10837541.00"
+        },
+        {
+          "account_name": "Current Liabilities",
+          "debit": "33428103.84",
+          "credit": ""
+        },
+        {
+          "account_name": "Duties & Taxes",
+          "debit": "12057003.64",
+          "credit": ""
+        },
+        {
+          "account_name": "Sundry Creditors",
+          "debit": "7520302.09",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable A/c",
+          "debit": "5315816.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received in Advance",
+          "debit": "2970000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Liability",
+          "debit": "1789982.11",
+          "credit": ""
+        },
+        {
+          "account_name": "Student's Caution Money",
+          "debit": "3775000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fixed Assets",
+          "debit": "51310194.76",
+          "credit": ""
+        },
+        {
+          "account_name": "Building",
+          "debit": "6153854.03",
+          "credit": ""
+        },
+        {
+          "account_name": "Computer & Software A/c",
+          "debit": "3982884.94",
+          "credit": ""
+        },
+        {
+          "account_name": "Electrical Equipment A/c",
+          "debit": "23566670.38",
+          "credit": ""
+        },
+        {
+          "account_name": "Furniture & Fixture",
+          "debit": "2406904.25",
+          "credit": ""
+        },
+        {
+          "account_name": "Land",
+          "debit": "9825700.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Library Books",
+          "debit": "10263.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Miscellaneous Assets A/c",
+          "debit": "22031.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Office Equipment",
+          "debit": "1457606.16",
+          "credit": ""
+        },
+        {
+          "account_name": "Vehicle",
+          "debit": "3884281.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Current Assets",
+          "debit": "5686451.04",
+          "credit": ""
+        },
+        {
+          "account_name": "Cash-in-hand",
+          "debit": "3590269.04",
+          "credit": ""
+        },
+        {
+          "account_name": "Bank Accounts",
+          "debit": "1849003.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Receivables",
+          "debit": "247179.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposits-Assets",
+          "debit": "",
+          "credit": ""
+        },
+        {
+          "account_name": "Branch / Divisions",
+          "debit": "503249893.32",
+          "credit": "503249893.32"
+        },
+        {
+          "account_name": "Apeejay Education Society",
+          "debit": "",
+          "credit": ""
+        },
+        {
+          "account_name": "Misc. Expenses (ASSET)",
+          "debit": "684988535.51",
+          "credit": ""
+        },
+        {
+          "account_name": "DEFICIT",
+          "debit": "684988535.51",
+          "credit": ""
+        },
+        {
+          "account_name": "Indirect Incomes",
+          "debit": "42360301.86",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received",
+          "debit": "41016417.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee A/c-PGDM",
+          "debit": "41016417.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received A/c",
+          "debit": "180269.56",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest on Saving A/c-IDFC Bank",
+          "debit": "132.22",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Recd From Security of BSES",
+          "debit": "23100.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received on Saving A/c-AIM",
+          "debit": "1187.34",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received on Saving A/c-ASIM",
+          "debit": "155750.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Other Receipts",
+          "debit": "1163615.30",
+          "credit": ""
+        },
+        {
+          "account_name": "Conference Marketing-CMSP",
+          "debit": "44462.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Conference-AICTE",
+          "debit": "3000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Duplicate Diploma",
+          "debit": "2500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Duplicate Marksheet",
+          "debit": "15500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Examination Fee - Re-Sit",
+          "debit": "135400.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "741985181.31",
+          "credit": "784345483.17"
+        },
+        {
+          "account_name": "Brought Forward",
+          "debit": "74,19,85,181.31",
+          "credit": "78,43,45,483.17"
+        },
+        {
+          "account_name": "International Conference",
+          "debit": "1,07,868.00",
+          "credit": null
+        },
+        {
+          "account_name": "International Conference ( Patent Conclave)",
+          "debit": "1,95,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "LATE FEE FINE",
+          "debit": "1,85,600.00",
+          "credit": null
+        },
+        {
+          "account_name": "MDP",
+          "debit": "25,193.00",
+          "credit": null
+        },
+        {
+          "account_name": "Mini Marathon A/c",
+          "debit": "9,550.00",
+          "credit": null
+        },
+        {
+          "account_name": "Mis. Receipts",
+          "debit": "1,39,814.00",
+          "credit": null
+        },
+        {
+          "account_name": "National Conference",
+          "debit": "1,39,814.00",
+          "credit": null
+        },
+        {
+          "account_name": "Processing Fee A/c",
+          "debit": "51,039.00",
+          "credit": null
+        },
+        {
+          "account_name": "PROSPECTUS",
+          "debit": "16,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Transcript Fee",
+          "debit": "81,189.30",
+          "credit": null
+        },
+        {
+          "account_name": "Verification Fee",
+          "debit": "62,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "Indirect Expenses",
+          "debit": "16,63,12,541.31",
+          "credit": "89,000.00"
+        },
+        {
+          "account_name": "Activity Expenses",
+          "debit": "1,34,72,515.00",
+          "credit": null
+        },
+        {
+          "account_name": "Educational Aids",
+          "debit": "36,31,261.00",
+          "credit": null
+        },
+        {
+          "account_name": "Educational Workshop & Seminars",
+          "debit": "63,81,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "Institute Function A/c",
+          "debit": "25,73,439.00",
+          "credit": null
+        },
+        {
+          "account_name": "Newspaper & Books & Periodicals A/c",
+          "debit": "12,631.00",
+          "credit": null
+        },
+        {
+          "account_name": "Student Admission Exp. A/c",
+          "debit": "3,11,658.00",
+          "credit": null
+        },
+        {
+          "account_name": "Activity Charges A/c",
+          "debit": "2,94,032.00",
+          "credit": null
+        },
+        {
+          "account_name": "Garden & Ground Exp.",
+          "debit": "26,770.00",
+          "credit": null
+        },
+        {
+          "account_name": "Health & Medicines",
+          "debit": "1,724.00",
+          "credit": null
+        },
+        {
+          "account_name": "Scholarship",
+          "debit": "2,39,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "CONTINGENCY EXPENSES",
+          "debit": "2,51,85,345.31",
+          "credit": null
+        },
+        {
+          "account_name": "Affiliation Fee A/c",
+          "debit": "4,89,900.00",
+          "credit": null
+        },
+        {
+          "account_name": "Bank Charges",
+          "debit": "6,340.96",
+          "credit": null
+        },
+        {
+          "account_name": "Insurance A/c",
+          "debit": "75,910.00",
+          "credit": null
+        },
+        {
+          "account_name": "Miscellaneous Expenses ( Contingencies)",
+          "debit": "12,052.00",
+          "credit": null
+        },
+        {
+          "account_name": "Postage & Telephone A/c",
+          "debit": "1,52,908.02",
+          "credit": null
+        },
+        {
+          "account_name": "Printing & Stationery",
+          "debit": "9,74,496.00",
+          "credit": null
+        },
+        {
+          "account_name": "Travelling & Conveyance A/c",
+          "debit": "15,83,207.00",
+          "credit": null
+        },
+        {
+          "account_name": "Vehicle Running & Maint. Exp.",
+          "debit": "3,82,812.00",
+          "credit": null
+        },
+        {
+          "account_name": "Water & Electricity Exp. A/c",
+          "debit": "28,20,242.34",
+          "credit": null
+        },
+        {
+          "account_name": "Advertisement & Publicity Exp.",
+          "debit": "1,29,14,551.00",
+          "credit": null
+        },
+        {
+          "account_name": "Conservancy Charges",
+          "debit": "11,33,117.00",
+          "credit": null
+        },
+        {
+          "account_name": "ENTERTAINMENT EXP.",
+          "debit": "4,281.00",
+          "credit": null
+        },
+        {
+          "account_name": "Fee & Taxes",
+          "debit": "5,270.00",
+          "credit": null
+        },
+        {
+          "account_name": "Generator Diesel",
+          "debit": "17,932.00",
+          "credit": null
+        },
+        {
+          "account_name": "Ground Rent-DDA A/c",
+          "debit": "3,25,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Inspection Charges",
+          "debit": "51,929.00",
+          "credit": null
+        },
+        {
+          "account_name": "Legal Exp.",
+          "debit": "12,02,475.00",
+          "credit": null
+        },
+        {
+          "account_name": "Meeting & Conference Exp.",
+          "debit": "1,49,487.00",
+          "credit": null
+        },
+        {
+          "account_name": "Membership & Subscription",
+          "debit": "11,91,484.99",
+          "credit": null
+        },
+        {
+          "account_name": "Property Tax A/c- M.C.D.",
+          "debit": "2,75,950.00",
+          "credit": null
+        },
+        {
+          "account_name": "Sanitization Expenses",
+          "debit": "14,16,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Establishment Exp.",
+          "debit": "8,79,19,264.00",
+          "credit": null
+        },
+        {
+          "account_name": "Computer & Internet Expenses",
+          "debit": "27,27,573.00",
+          "credit": null
+        },
+        {
+          "account_name": "Honorarium-Visiting Faculty",
+          "debit": "30,64,057.00",
+          "credit": null
+        },
+        {
+          "account_name": "Medical Aid",
+          "debit": "52,570.00",
+          "credit": null
+        },
+        {
+          "account_name": "Professional & Consultancy",
+          "debit": "41,27,400.00",
+          "credit": null
+        },
+        {
+          "account_name": "Provident Fund A/c",
+          "debit": "5,00,688.00",
+          "credit": null
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "90,82,97,722.62",
+          "credit": "78,43,45,483.17"
+        },
+        {
+          "account_name": "Salaries A/c",
+          "debit": "57876064.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security / Housekeeping Exp",
+          "debit": "16776525.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Administrative Charges on EPF",
+          "debit": "19953.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Exgratia A/c",
+          "debit": "1004081.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gratuity Paid",
+          "debit": "1634821.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "House Rent Allowance",
+          "debit": "25200.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Incentive Exp. A/c",
+          "debit": "3600.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Recruitment & Selection A/c",
+          "debit": "27730.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Staff Welfare Exp",
+          "debit": "79002.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repairs & Renewals",
+          "debit": "16472902.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "A.M.C A/c",
+          "debit": "809310.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance-Building",
+          "debit": "15396790.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Computers",
+          "debit": "3776.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Electricals",
+          "debit": "208517.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Furniture",
+          "debit": "24500.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance- Others",
+          "debit": "30009.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Statutory Provisions A/c",
+          "debit": "1520252.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gratuity Reserve (I&E) A/c",
+          "debit": "1520252.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Administrative Charges",
+          "debit": "5127100.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Depreciation A/c",
+          "debit": "8412163.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Development Fund (I&E) A/c",
+          "debit": "8203000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Profit & Loss A/c",
+          "debit": "0",
+          "credit": "123952239.45"
+        }
+      ],
+      "grand_total": {
+        "debit": "908297722.62",
+        "credit": "908297722.62"
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "Capital Account",
+          "debit": "205307184.15",
+          "credit": ""
+        },
+        {
+          "account_name": "Contingency Reserve",
+          "debit": "",
+          "credit": "7672075.00"
+        },
+        {
+          "account_name": "Development Fund",
+          "debit": "",
+          "credit": "141083419.00"
+        },
+        {
+          "account_name": "General Reserve",
+          "debit": "",
+          "credit": "45714149.15"
+        },
+        {
+          "account_name": "GRATUITY RESERVE",
+          "debit": "",
+          "credit": "10837541.00"
+        },
+        {
+          "account_name": "Current Liabilities",
+          "debit": "33428103.84",
+          "credit": ""
+        },
+        {
+          "account_name": "Duties & Taxes",
+          "debit": "12057003.64",
+          "credit": ""
+        },
+        {
+          "account_name": "Sundry Creditors",
+          "debit": "7520302.09",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable A/c",
+          "debit": "5315816.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received in Advance",
+          "debit": "2970000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Liability",
+          "debit": "1789982.11",
+          "credit": ""
+        },
+        {
+          "account_name": "Student's Caution Money",
+          "debit": "3775000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fixed Assets",
+          "debit": "51310194.76",
+          "credit": ""
+        },
+        {
+          "account_name": "Building",
+          "debit": "6153854.03",
+          "credit": ""
+        },
+        {
+          "account_name": "Computer & Software A/c",
+          "debit": "3982884.94",
+          "credit": ""
+        },
+        {
+          "account_name": "Electrical Equipment A/c",
+          "debit": "23566670.38",
+          "credit": ""
+        },
+        {
+          "account_name": "Furniture & Fixture",
+          "debit": "2406904.25",
+          "credit": ""
+        },
+        {
+          "account_name": "Land",
+          "debit": "9825700.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Library Books",
+          "debit": "10263.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Miscellaneous Assets A/c",
+          "debit": "22031.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Office Equipment",
+          "debit": "1457606.16",
+          "credit": ""
+        },
+        {
+          "account_name": "Vehicle",
+          "debit": "3884281.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Current Assets",
+          "debit": "5686451.04",
+          "credit": ""
+        },
+        {
+          "account_name": "Cash-in-hand",
+          "debit": "3590269.04",
+          "credit": ""
+        },
+        {
+          "account_name": "Bank Accounts",
+          "debit": "1849003.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Receivables",
+          "debit": "247179.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposits-Assets",
+          "debit": "",
+          "credit": ""
+        },
+        {
+          "account_name": "Branch / Divisions",
+          "debit": "503249893.32",
+          "credit": "503249893.32"
+        },
+        {
+          "account_name": "Apeejay Education Society",
+          "debit": "",
+          "credit": ""
+        },
+        {
+          "account_name": "Misc. Expenses (ASSET)",
+          "debit": "684988535.51",
+          "credit": ""
+        },
+        {
+          "account_name": "DEFICIT",
+          "debit": "684988535.51",
+          "credit": ""
+        },
+        {
+          "account_name": "Indirect Incomes",
+          "debit": "42360301.86",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received",
+          "debit": "41016417.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee A/c-PGDM",
+          "debit": "41016417.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received A/c",
+          "debit": "180269.56",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest on Saving A/c-IDFC Bank",
+          "debit": "132.22",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Recd From Security of BSES",
+          "debit": "23100.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received on Saving A/c-AIM",
+          "debit": "1187.34",
+          "credit": ""
+        },
+        {
+          "account_name": "Interest Received on Saving A/c-ASIM",
+          "debit": "155750.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Other Receipts",
+          "debit": "1163615.30",
+          "credit": ""
+        },
+        {
+          "account_name": "Conference Marketing-CMSP",
+          "debit": "44462.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Conference-AICTE",
+          "debit": "3000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Duplicate Diploma",
+          "debit": "2500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Duplicate Marksheet",
+          "debit": "15500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Examination Fee - Re-Sit",
+          "debit": "135400.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "741985181.31",
+          "credit": "784345483.17"
+        },
+        {
+          "account_name": "Brought Forward",
+          "debit": "74,19,85,181.31",
+          "credit": "78,43,45,483.17"
+        },
+        {
+          "account_name": "International Conference",
+          "debit": "1,07,868.00",
+          "credit": null
+        },
+        {
+          "account_name": "International Conference ( Patent Conclave)",
+          "debit": "1,95,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "LATE FEE FINE",
+          "debit": "1,85,600.00",
+          "credit": null
+        },
+        {
+          "account_name": "MDP",
+          "debit": "25,193.00",
+          "credit": null
+        },
+        {
+          "account_name": "Mini Marathon A/c",
+          "debit": "9,550.00",
+          "credit": null
+        },
+        {
+          "account_name": "Mis. Receipts",
+          "debit": "1,39,814.00",
+          "credit": null
+        },
+        {
+          "account_name": "National Conference",
+          "debit": "1,39,814.00",
+          "credit": null
+        },
+        {
+          "account_name": "Processing Fee A/c",
+          "debit": "51,039.00",
+          "credit": null
+        },
+        {
+          "account_name": "PROSPECTUS",
+          "debit": "16,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Transcript Fee",
+          "debit": "81,189.30",
+          "credit": null
+        },
+        {
+          "account_name": "Verification Fee",
+          "debit": "62,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "Indirect Expenses",
+          "debit": "16,63,12,541.31",
+          "credit": "89,000.00"
+        },
+        {
+          "account_name": "Activity Expenses",
+          "debit": "1,34,72,515.00",
+          "credit": null
+        },
+        {
+          "account_name": "Educational Aids",
+          "debit": "36,31,261.00",
+          "credit": null
+        },
+        {
+          "account_name": "Educational Workshop & Seminars",
+          "debit": "63,81,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "Institute Function A/c",
+          "debit": "25,73,439.00",
+          "credit": null
+        },
+        {
+          "account_name": "Newspaper & Books & Periodicals A/c",
+          "debit": "12,631.00",
+          "credit": null
+        },
+        {
+          "account_name": "Student Admission Exp. A/c",
+          "debit": "3,11,658.00",
+          "credit": null
+        },
+        {
+          "account_name": "Activity Charges A/c",
+          "debit": "2,94,032.00",
+          "credit": null
+        },
+        {
+          "account_name": "Garden & Ground Exp.",
+          "debit": "26,770.00",
+          "credit": null
+        },
+        {
+          "account_name": "Health & Medicines",
+          "debit": "1,724.00",
+          "credit": null
+        },
+        {
+          "account_name": "Scholarship",
+          "debit": "2,39,500.00",
+          "credit": null
+        },
+        {
+          "account_name": "CONTINGENCY EXPENSES",
+          "debit": "2,51,85,345.31",
+          "credit": null
+        },
+        {
+          "account_name": "Affiliation Fee A/c",
+          "debit": "4,89,900.00",
+          "credit": null
+        },
+        {
+          "account_name": "Bank Charges",
+          "debit": "6,340.96",
+          "credit": null
+        },
+        {
+          "account_name": "Insurance A/c",
+          "debit": "75,910.00",
+          "credit": null
+        },
+        {
+          "account_name": "Miscellaneous Expenses ( Contingencies)",
+          "debit": "12,052.00",
+          "credit": null
+        },
+        {
+          "account_name": "Postage & Telephone A/c",
+          "debit": "1,52,908.02",
+          "credit": null
+        },
+        {
+          "account_name": "Printing & Stationery",
+          "debit": "9,74,496.00",
+          "credit": null
+        },
+        {
+          "account_name": "Travelling & Conveyance A/c",
+          "debit": "15,83,207.00",
+          "credit": null
+        },
+        {
+          "account_name": "Vehicle Running & Maint. Exp.",
+          "debit": "3,82,812.00",
+          "credit": null
+        },
+        {
+          "account_name": "Water & Electricity Exp. A/c",
+          "debit": "28,20,242.34",
+          "credit": null
+        },
+        {
+          "account_name": "Advertisement & Publicity Exp.",
+          "debit": "1,29,14,551.00",
+          "credit": null
+        },
+        {
+          "account_name": "Conservancy Charges",
+          "debit": "11,33,117.00",
+          "credit": null
+        },
+        {
+          "account_name": "ENTERTAINMENT EXP.",
+          "debit": "4,281.00",
+          "credit": null
+        },
+        {
+          "account_name": "Fee & Taxes",
+          "debit": "5,270.00",
+          "credit": null
+        },
+        {
+          "account_name": "Generator Diesel",
+          "debit": "17,932.00",
+          "credit": null
+        },
+        {
+          "account_name": "Ground Rent-DDA A/c",
+          "debit": "3,25,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Inspection Charges",
+          "debit": "51,929.00",
+          "credit": null
+        },
+        {
+          "account_name": "Legal Exp.",
+          "debit": "12,02,475.00",
+          "credit": null
+        },
+        {
+          "account_name": "Meeting & Conference Exp.",
+          "debit": "1,49,487.00",
+          "credit": null
+        },
+        {
+          "account_name": "Membership & Subscription",
+          "debit": "11,91,484.99",
+          "credit": null
+        },
+        {
+          "account_name": "Property Tax A/c- M.C.D.",
+          "debit": "2,75,950.00",
+          "credit": null
+        },
+        {
+          "account_name": "Sanitization Expenses",
+          "debit": "14,16,000.00",
+          "credit": null
+        },
+        {
+          "account_name": "Establishment Exp.",
+          "debit": "8,79,19,264.00",
+          "credit": null
+        },
+        {
+          "account_name": "Computer & Internet Expenses",
+          "debit": "27,27,573.00",
+          "credit": null
+        },
+        {
+          "account_name": "Honorarium-Visiting Faculty",
+          "debit": "30,64,057.00",
+          "credit": null
+        },
+        {
+          "account_name": "Medical Aid",
+          "debit": "52,570.00",
+          "credit": null
+        },
+        {
+          "account_name": "Professional & Consultancy",
+          "debit": "41,27,400.00",
+          "credit": null
+        },
+        {
+          "account_name": "Provident Fund A/c",
+          "debit": "5,00,688.00",
+          "credit": null
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "90,82,97,722.62",
+          "credit": "78,43,45,483.17"
+        },
+        {
+          "account_name": "Salaries A/c",
+          "debit": "57876064.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security / Housekeeping Exp",
+          "debit": "16776525.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Administrative Charges on EPF",
+          "debit": "19953.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Exgratia A/c",
+          "debit": "1004081.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gratuity Paid",
+          "debit": "1634821.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "House Rent Allowance",
+          "debit": "25200.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Incentive Exp. A/c",
+          "debit": "3600.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Recruitment & Selection A/c",
+          "debit": "27730.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Staff Welfare Exp",
+          "debit": "79002.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repairs & Renewals",
+          "debit": "16472902.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "A.M.C A/c",
+          "debit": "809310.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance-Building",
+          "debit": "15396790.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Computers",
+          "debit": "3776.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Electricals",
+          "debit": "208517.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance - Furniture",
+          "debit": "24500.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Repair & Maintenance- Others",
+          "debit": "30009.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Statutory Provisions A/c",
+          "debit": "1520252.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gratuity Reserve (I&E) A/c",
+          "debit": "1520252.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Administrative Charges",
+          "debit": "5127100.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Depreciation A/c",
+          "debit": "8412163.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Development Fund (I&E) A/c",
+          "debit": "8203000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Profit & Loss A/c",
+          "debit": "0",
+          "credit": "123952239.45"
+        }
+      ],
+      "grand_total": {
+        "debit": "908297722.62",
+        "credit": "908297722.62"
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "Salaries A/c",
+          "debit": "57876064.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security / Housekeeping Exp",
+          "debit": "16776525.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Administrative Charges on EPF",
+          "debit": "19953.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Exgratia A/c",
+          "debit": "1004081.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Gratuity Paid",
+          "debit": "1634821.00",
+          "credit": ""
+        },
+        {
+          "account_name": "House Rent Allowance",
+          "debit": "25200.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Incentive Exp. A/c",
+          "debit": "25200.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Recruitment & Selection A/c",
+          "debit": "3600.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Staff Welfare Exp",
+          "debit": "27730.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Repairs & Renewals",
+          "debit": "16472902.00",
+          "credit": ""
+        },
+        {
+          "account_name": "A.M.C A/c",
+          "debit": "809310.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Repair & Maintenance-Building",
+          "debit": "15396790.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Repair & Maintenance - Computers",
+          "debit": "3776.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Repair & Maintenance - Electricals",
+          "debit": "208517.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Repair & Maintenance - Furniture",
+          "debit": "24500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Repair & Maintenance - Others",
+          "debit": "30009.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Statutory Provisions A/c",
+          "debit": "1520252.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Gratuity Reserve (I&E) A/c",
+          "debit": "1520252.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Administrative Charges",
+          "debit": "5127100.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Depreciation A/c",
+          "debit": "8412163.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Development Fund (I&E) A/c",
+          "debit": "8203000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Profit & Loss A/c",
+          "debit": "0",
+          "credit": "123952239.45"
+        }
+      ],
+      "grand_total": {
+        "debit": "908297722.62",
+        "credit": "908297722.62"
+      }
+    }
+  ],
+  "2024-03-31": [
+    {
+      "rows": [
+        {
+          "account_name": "Capital Account",
+          "debit": "21,61,60,206.15",
+          "credit": ""
+        },
+        {
+          "account_name": "Contingency Reserve",
+          "debit": "68,62,405.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Development Fund",
+          "debit": "14,64,27,997.00",
+          "credit": ""
+        },
+        {
+          "account_name": "General Reserve",
+          "debit": "5,35,23,638.15",
+          "credit": ""
+        },
+        {
+          "account_name": "Gratuity Reserve",
+          "debit": "93,46,166.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Current Liabilities",
+          "debit": "3,63,24,594.07",
+          "credit": ""
+        },
+        {
+          "account_name": "Duties & Taxes",
+          "debit": "17,00,137.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Statutory Liabilities",
+          "debit": "17,00,137.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Provident Fund",
+          "debit": "75,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "TDS Payable A/c",
+          "debit": "16,25,137.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Sundry Creditors",
+          "debit": "85,13,207.32",
+          "credit": ""
+        },
+        {
+          "account_name": "Creditors-Capital Goods",
+          "debit": "1,62,770.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Creditors-Goods",
+          "debit": "8,35,624.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Creditors-Others",
+          "debit": "75,14,813.32",
+          "credit": ""
+        },
+        {
+          "account_name": "Creditors-Services",
+          "debit": "1,12,00,016.64",
+          "credit": ""
+        },
+        {
+          "account_name": "Current Lia- Others",
+          "debit": "15,80,410.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Alumni Fund A/c",
+          "debit": "14,728.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fdp & Workshop Fund",
+          "debit": "47,444.83",
+          "credit": ""
+        },
+        {
+          "account_name": "Grant-In-Aid",
+          "debit": "34,48,826.19",
+          "credit": ""
+        },
+        {
+          "account_name": "Placement Fund A/c",
+          "debit": "61,08,607.62",
+          "credit": ""
+        },
+        {
+          "account_name": "Student Welfare Fund A/c",
+          "debit": "58,94,396.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable A/c",
+          "debit": "20,687.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable- Books & Periodicals",
+          "debit": "3,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable-Conveyance",
+          "debit": "1,20,500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable - Meeting & Conference",
+          "debit": "3,500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable- Scholarship",
+          "debit": "5,62,500.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable-Telephone Exp",
+          "debit": "1,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Expenses Payable- Vehicle Running Expenses",
+          "debit": "86,103.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Salary Payable",
+          "debit": "50,97,106.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Received in Advance",
+          "debit": "41,43,600.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee Advance-PGDM",
+          "debit": "1,83,600.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fee-Registration-I (PGDM)",
+          "debit": "39,60,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Liability",
+          "debit": "11,58,237.11",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Amba Aircon Pvt Ltd",
+          "debit": "15,357.11",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Contractor",
+          "debit": "3,79,451.71",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Contractor(AIIT)",
+          "debit": "2,17,032.40",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit From A P Associates",
+          "debit": "5,746.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit From Auditorium Works",
+          "debit": "1,55,312.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit From Aura Enterprises",
+          "debit": "92,374.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit From Sat Max Decor",
+          "debit": "2,66,184.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit-Jwala Ji Elevator Solutions",
+          "debit": "16,644.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Security Deposit - Other (Staff)",
+          "debit": "10,136.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Student's Caution Money",
+          "debit": "37,15,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money-Hostel",
+          "debit": "20,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money-PGDM",
+          "debit": "13,80,000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "25,24,84,800.22",
+          "credit": ""
+        }
+      ],
+      "grand_total": {
+        "debit": "25,24,84,800.22",
+        "credit": ""
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "Brought Forward",
+          "debit": "252484800.22",
+          "credit": ""
+        },
+        {
+          "account_name": "Unclaimed Caution Money",
+          "debit": "20000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money ( 2020-22)",
+          "debit": "385000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money ( 2021-23)",
+          "debit": "510000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money- ( 2022-24)",
+          "debit": "500000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money-(2023-25)",
+          "debit": "820000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Caution Money-AIIT",
+          "debit": "50000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Unclaimed Caution Money A/c",
+          "debit": "30000.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Fixed Assets",
+          "debit": "48977095.76",
+          "credit": ""
+        },
+        {
+          "account_name": "Building",
+          "debit": "5538454.03",
+          "credit": ""
+        },
+        {
+          "account_name": "Building",
+          "debit": "5538454.03",
+          "credit": ""
+        },
+        {
+          "account_name": "Computer & Software A/c",
+          "debit": "2830918.94",
+          "credit": ""
+        },
+        {
+          "account_name": "Computers",
+          "debit": "2376288.94",
+          "credit": ""
+        },
+        {
+          "account_name": "Computer Software A/C",
+          "debit": "451730.00",
+          "credit": ""
+        },
+        {
+          "account_name": "LCD Projector",
+          "debit": "2900.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Electrical Equipment A/c",
+          "debit": "22353810.38",
+          "credit": ""
+        },
+        {
+          "account_name": "Aircondition A/c",
+          "debit": "1059857.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Audio Visual (Projector)",
+          "debit": "123375.00",
+          "credit": ""
+        },
+        {
+          "account_name": "CCTV Camera",
+          "debit": "8954607.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Electrical Equipment",
+          "debit": "8483250.38",
+          "credit": ""
+        },
+        {
+          "account_name": "Generator",
+          "debit": "99506.00",
+          "credit": ""
+        },
+        {
+          "account_name": "LED TV",
+          "debit": "15400.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Light and Sound Equipment (Auditorium)",
+          "debit": "1939138.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Microphone",
+          "debit": "31420.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Refrigerator",
+          "debit": "10700.00",
+          "credit": ""
+        },
+        {
+          "account_name": "STP Plant",
+          "debit": "727039.00",
+          "credit": ""
+        },
+        {
+          "account_name": "UPS/Battery",
+          "debit": "909518.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Furniture & Fixture",
+          "debit": "2581827.25",
+          "credit": ""
+        },
+        {
+          "account_name": "Furniture & Fixture",
+          "debit": "2581827.25",
+          "credit": ""
+        },
+        {
+          "account_name": "Land",
+          "debit": "9691100.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Land",
+          "debit": "9691100.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Library Books",
+          "debit": "21458.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Library Books",
+          "debit": "21458.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Miscellaneous Assets A/c",
+          "debit": "18631.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Medical Equipment",
+          "debit": "13870.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Misc. Assets",
+          "debit": "4761.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Office Equipment",
+          "debit": "1606616.16",
+          "credit": ""
+        },
+        {
+          "account_name": "Office Equipment",
+          "debit": "1606616.16",
+          "credit": ""
+        },
+        {
+          "account_name": "Vehicle",
+          "debit": "3301581.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Vehicles",
+          "debit": "3301581.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Lift",
+          "debit": "1032699.00",
+          "credit": ""
+        },
+        {
+          "account_name": "Current Assets",
+          "debit": "6516881.96",
+          "credit": ""
+        },
+        {
+          "account_name": "Cash-in-hand",
+          "debit": "4802358.96",
+          "credit": ""
+        },
+        {
+          "account_name": "Bank Accounts",
+          "debit": "2588806.59",
+          "credit": ""
+        },
+        {
+          "account_name": "HDFC Bank General A/c",
+          "debit": "9023.80",
+          "credit": ""
+        },
+        {
+          "account_name": "HDFC Bank-Receipt Account",
+          "debit": "83526.48",
+          "credit": ""
+        },
+        {
+          "account_name": "HDFC Bank Salary A/C",
+          "debit": "2002.00",
+          "credit": ""
+        },
+        {
+          "account_name": "IDFC Bank No. ASM",
+          "debit": "22619.39",
+          "credit": ""
+        },
+        {
+          "account_name": "O.B.C Balance -AIIT (10222011000535)",
+          "debit": "22619.39",
+          "credit": ""
+        },
+        {
+          "account_name": "O.B.C.Balance-AIM (04642010061150)",
+          "debit": "217065.66",
+          "credit": ""
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "55493977.72",
+          "credit": "252484800.22"
+        }
+      ],
+      "grand_total": {
+        "debit": "252484800.22",
+        "credit": ""
+      }
+    },
+    {
+      "rows": [
+        {
+          "account_name": "O.B.C. Dwarka-(10222011000511)-CEMD",
+          "debit": "10366.83",
+          "credit": "0"
+        },
+        {
+          "account_name": "O.B.C , Palam Village (04642010058430)",
+          "debit": "1468410.95",
+          "credit": "0"
+        },
+        {
+          "account_name": "S.B.I, Nehru Place (35113177799)",
+          "debit": "400537.26",
+          "credit": "0"
+        },
+        {
+          "account_name": "Receivables",
+          "debit": "1467444.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Advance to Contractor A/c",
+          "debit": "484586.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "AICTE",
+          "debit": "25000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Deetya Soft Pvt. Ltd.",
+          "debit": "10030.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Ex Associates LLP",
+          "debit": "77500.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Forms Adda",
+          "debit": "70800.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Getmyuni Education Services Pvt Ltd",
+          "debit": "59000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Jwala Ji Elevator Solutions",
+          "debit": "65862.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Nirwana Hometel Jaipur",
+          "debit": "7000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "PHD Chamber of Commerce and Industry",
+          "debit": "118000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "South Asia Distributors & Publishers",
+          "debit": "51394.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses",
+          "debit": "879087.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses- AMC",
+          "debit": "8214.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses-Computer Expenses",
+          "debit": "175973.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses-Consultation Fees",
+          "debit": "16667.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses- Insurance Expenses",
+          "debit": "17169.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses- Membership & Subscription",
+          "debit": "621215.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Prepaid Expenses- Vehicle Insurance",
+          "debit": "39849.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Staff Advance A/c",
+          "debit": "50866.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Advance to Kriti Sood",
+          "debit": "109.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Advance to Neetu Rawat",
+          "debit": "1402.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Gunjam Banga",
+          "debit": "49355.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Dishonoured Cheque",
+          "debit": "50000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "TDS-Receivable A/c",
+          "debit": "2805.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security Deposits-Assets",
+          "debit": "247179.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security Deposit (Assets)",
+          "debit": "132579.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security Deposit to Martin Motors",
+          "debit": "10000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Security Deposit with Govt. (AIIT)",
+          "debit": "104600.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Branch / Divisions",
+          "debit": "608992124.32",
+          "credit": "608992124.32"
+        },
+        {
+          "account_name": "Apeejay Education Society",
+          "debit": "0",
+          "credit": "0"
+        },
+        {
+          "account_name": "Misc. Expenses (ASSET)",
+          "debit": "805982946.82",
+          "credit": "0"
+        },
+        {
+          "account_name": "Deficit",
+          "debit": "805982946.82",
+          "credit": "0"
+        },
+        {
+          "account_name": "Indirect Incomes",
+          "debit": "56102182.88",
+          "credit": "0"
+        },
+        {
+          "account_name": "Fee Received",
+          "debit": "54495000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Fee A/c-PGDM",
+          "debit": "54495000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Interest Received A/c",
+          "debit": "236222.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Other Receipts",
+          "debit": "1370960.88",
+          "credit": "0"
+        },
+        {
+          "account_name": "Conference-AICTE",
+          "debit": "333736.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Duplicate Marksheet",
+          "debit": "5500.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Examination Fee - Re-Sit",
+          "debit": "319600.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "International Conference",
+          "debit": "80334.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "International Conference ( Patent Conclave)",
+          "debit": "123000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Late Fee Fine",
+          "debit": "108000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Mis. Receipts",
+          "debit": "24.96",
+          "credit": "0"
+        },
+        {
+          "account_name": "National Conference",
+          "debit": "57327.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Processing Fee A/c",
+          "debit": "20000.00",
+          "credit": "0"
+        },
+        {
+          "account_name": "Carried Over",
+          "debit": "861476924.54",
+          "credit": "917579107.42"
+        }
+      ],
+      "grand_total": {
+        "debit": "0",
+        "credit": "0"
+      }
+    },
+    "{\n  \"rows\": [\n    {\n      \"account_name\": \"Brought Forward\",\n      \"debit\": \"861476924.54\",\n      \"credit\": \"917579107.42\"\n    },\n    {\n      \"account_name\": \"Prospectus\",\n      \"debit\": \"181438.92\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Symposium on Indo-VFTB\",\n      \"debit\": \"12000\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Transcript Fee\",\n      \"debit\": \"41000\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Verification Fee\",\n      \"debit\": \"89000\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Indirect Expenses\",\n      \"debit\": \"177142572.19\",\n      \"credit\": \"45978\"\n    },\n    {\n      \"account_name\": \"Activity Expenses\",\n      \"debit\": \"18365172\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Educational Aids\",\n      \"debit\": \"5080922\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Education Aids-(Study Material Library on Line )\",\n      \"debit\": \"28674\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Education Aids -(Study Materials) A/c\",\n      \"debit\": \"1156948\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Educational  Aids (Computers  /laptops) A/c\",\n      \"debit\": \"3895300\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Educational Workshop  & Seminars\",\n      \"debit\": \"8936601\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Edu. Workshop  & Seminar\",\n      \"debit\": \"8939601\",\n      \"credit\": \"3000\"\n    },\n    {\n      \"account_name\": \"Institute Function A/c\",\n      \"debit\": \"1999326\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Founder Day A/c\",\n      \"debit\": \"11049\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Institute Function\",\n      \"debit\": \"1927326\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Mini Marathon  A/c\",\n      \"debit\": \"9880\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Orientation Expenses  A/c\",\n      \"debit\": \"48088\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Synergy-(Annual  Function)- A/c\",\n      \"debit\": \"2983\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Newspaper  & Books  & Periodicals A/c\",\n      \"debit\": \"71768\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Journal Books  & Periodicals Exp.\",\n      \"debit\": \"63822\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Newspapers  Exp.  A/c\",\n      \"debit\": \"7946\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Student Admission Exp.  A/c\",\n      \"debit\": \"1028819\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Placement  Exp.\",\n      \"debit\": \"95506\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Student Selection  Exp.\",\n      \"debit\": \"933313\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Activity Charges  A/c\",\n      \"debit\": \"2920\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Examination Expenses\",\n      \"debit\": \"31700\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Health  & Medicines\",\n      \"debit\": \"2116\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Scholarship\",\n      \"debit\": \"1211000\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Contingency Expenses\",\n      \"debit\": \"26791138.19\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Affiliation  Fee A/c\",\n      \"debit\": \"330000\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Affiliation Fee-AICTE\",\n      \"debit\": \"330000\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Bank Charges\",\n      \"debit\": \"2891.64\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Bank Charges\",\n      \"debit\": \"1225\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Bank Charges-HDFC\",\n      \"debit\": \"658.44\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Bank Charges-OBC\",\n      \"debit\": \"976.80\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Bank Charges-SBI  A/c\",\n      \"debit\": \"31.40\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Insurance  A/c\",\n      \"debit\": \"109981',\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Insurance Expenses\",\n      \"debit\": \"22367\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Vehicle Insurance Expenses\",\n      \"debit\": \"87614.00\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Miscellaneous  Expenses  ( Contingencies)\",\n      \"debit\": \"3841\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"TDS Interest  A/c\",\n      \"debit\": \"809\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Misc-Exp.\",\n      \"debit\": \"3032\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Postage  & Telephone A/c\",\n      \"debit\": \"210120.78\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Postage  & Courier Charges\",\n      \"debit\": \"41135\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Telephone  Exp.\",\n      \"debit\": \"168985.78\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Printing  & Stationery\",\n      \"debit\": \"507659.00\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Books  & Periodicals\",\n      \"debit\": \"42800\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Computer Stationery  Exp.\",\n      \"debit\": \"71833\",\n      \"credit\": \"0\"\n    },\n    {\n      \"account_name\": \"Carried Over\",\n      \"debit\": \"1038619496.73\",\n      \"credit\": \"917625085.42\"\n    }\n  ],\n  \"grand_total\": {\n    \"debit\": \"0\",\n    \"credit\": \"0\"\n  }\n}"
+  ]
+}
