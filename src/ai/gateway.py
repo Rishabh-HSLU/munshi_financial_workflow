@@ -118,18 +118,25 @@ def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
     """Resolve an optional feature-specific model, then the shared model."""
     is_mock = os.getenv("AI_PROVIDER", "live").strip().lower() == "mock" if mock is None else mock
     default = "mock-model" if is_mock else "unknown"
-    feature_env = {"F3": "AI_MODEL_F3", "F6": "AI_MODEL_F6"}.get(feature.strip().upper())
+    normalized = feature.strip().upper()
+    feature_env = {"F3": "AI_MODEL_F3", "F6": "AI_MODEL_F6"}.get(normalized)
     if feature_env:
         feature_default = {
             "F3": "command-a-vision-07-2025",
             "F6": "command-a-plus-05-2026",
-        }[feature.strip().upper()]
+        }[normalized]
         selected = os.getenv(feature_env, "").strip()
         if selected:
             return selected
         # When a shared model is configured it remains the explicit fallback.
         shared = os.getenv("AI_MODEL", "").strip()
         return shared or feature_default
+    if normalized in {"STAGE2", "STAGE2_SCHEMA"}:
+        for env_name in ("AI_MODEL_STAGE2", "AI_MODEL", "AI_MODEL_F6"):
+            selected = os.getenv(env_name, "").strip()
+            if selected:
+                return selected
+        return "command-a-plus-05-2026"
     return os.getenv("AI_MODEL", default).strip() or default
 
 

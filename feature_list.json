@@ -179,7 +179,7 @@
     "name": "Hybrid Ingestion v2 Stage 2: Schema & header mapping",
     "description": "Resolve ColumnSchema and table_start via INR 0 deterministic header fast-path with Cohere Command A top-20-row fallback (cached for offline tests) per docs/references/hybrid_ingestion_v2.md.",
     "mode": "hybrid",
-    "passes": false
+    "passes": true
   },
   {
     "id": "ingest-v2-stage3",

@@ -1,13 +1,13 @@
 # Current State
 
-- `ingest-v2-stage1` complete at INR 0 (2026-12-08); `ingest-v2-stage1` marked `"passes": true` in `feature_list.json`; `src/ingest/pdf_trial_balance.py` and `checks/` untouched.
-- Added `src/ingest/stage1_geometry.py` (`DocumentGeometry`, `PageGeometry`, `GeoToken`, `GeoCell`, `GeoRow`, `ColumnBand`) with per-page digital vs. scanned detection (`alpha == 0` invisible OCR & image-overlay handling), `pymupdf` digital span extraction (`xMax` bands, bold/italic roles, watermark/stamp/page-number removal, wrapped-label `bbox` merging), `pdftoppm` + C-speed Pillow color-ink stamp removal + `tesseract --psm 6 tsv` block-agnostic clustering + `xMax` bands, and Excel `.xlsx`/`.xls` synthetic grid projection preserving `ZipFile` XML handling.
-- Updated `AGENTS.md` `src/` map with `src/ingest/stage1_geometry.py` and added 7 offline tests in `tests/test_stage1_geometry.py`.
-- Offline `./init.sh` green at INR 0 (249 tests / 3 pending `corpus-accounting` skips, 35/35 Track 6 datasets, 14a/14b statutory gates, Ruff, 6/8 mock backtest). Pre-existing reference-image changes untouched.
+- `ingest-v2-stage2` complete at INR 0 (2026-12-08); `ingest-v2-stage2` marked `"passes": true` in `feature_list.json`; `checks/` and pre-existing reference-image changes untouched.
+- Added `src/ingest/stage2_schema.py` (`ColumnSchema`, `SchemaMappingError`, `MetadataSheetError`, `map_column_schema`, `infer_schema_from_file`, `build_top_rows_payload`, `compute_top_rows_hash`) with INR 0 deterministic fast-path (2/4/6-column, Tally, adjusted-derived, and T-account layouts plus metadata/non-TB rejection), strict top-20-row `Command A` fallback (`command-a-plus-05-2026` via `src/ai/gateway.py`), and SHA-256 content-addressed offline schema cache.
+- Updated `src/ai/gateway.py` (`resolve_model_name` routing `stage2_schema` to verified `"command-a-plus-05-2026"`), `AGENTS.md` `src/` map, and added 7 offline tests in `tests/test_stage2_schema.py`.
+- Offline `./init.sh` green at INR 0 (256 tests / 3 pending `corpus-accounting` skips, 35/35 Track 6 datasets, 14a/14b statutory gates, Ruff + `--ignore-noqa` clean, 6/8 mock backtest). Pre-existing reference-image changes untouched.
 
 # Recent Milestones
 
+- `ingest-v2-stage2` offline-safe schema mapper: implemented `src/ingest/stage2_schema.py` (deterministic 2/4/6-col/Tally/T-account fast-path + metadata rejection + cached `Command A` top-20 fallback), gateway routing, and 7 offline tests in `tests/test_stage2_schema.py` (INR 0).
 - `ingest-v2-stage1` deterministic geometry extractor: implemented `src/ingest/stage1_geometry.py` across digital PDF, scanned PDF with stamp removal, and Excel/minimal ZipFile `.xlsx`, plus 7 offline tests in `tests/test_stage1_geometry.py` (INR 0).
 - Step 0 Hybrid Ingestion v2 harness: added `hybrid_ingestion_v2.md`, 4 sequential stage catalog targets, Stage 1/3 & offline sensors, `holdout_test/` isolation, and 5 sensor tests with zero `src/` edits and INR 0 spend.
 - Immediate closeout (`afd91cc`): stopped prior closure loop after Batch 1 (INR 39.067275000 new / INR 145.403762500 cumulative; 0/3 live PDFs passed; uncommitted `pdf_trial_balance.py` experiment discarded).
-- Batch 1 (`2f81e76..485d9e2`): exact reconciliation guards rejected invalid Vision outputs; live discrepancy replay fixtures locked.

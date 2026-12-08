@@ -52,7 +52,8 @@ src/
 │   ├── __init__.py
 │   ├── excel_trial_balance.py
 │   ├── pdf_trial_balance.py
-│   └── stage1_geometry.py
+│   ├── stage1_geometry.py
+│   └── stage2_schema.py
 └── schema.py
 tests/
 └── fixtures/
