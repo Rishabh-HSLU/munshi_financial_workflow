@@ -17,12 +17,14 @@ checks/
 ├── check_ui_legibility.py
 ├── lint_sensor_immutability.py
 ├── lint_gui_contract.py
+├── lint_hybrid_ingestion.py
 ├── lint_agent_docs.py
 └── lint_output_hygiene.py
 docs/
 └── references/
     ├── STATUTORY_BLUEPRINT.md
-    └── UI_BLUEPRINT.md
+    ├── UI_BLUEPRINT.md
+    └── hybrid_ingestion_v2.md
 reports/
 src/
 ├── ai/
@@ -80,6 +82,7 @@ tests/
 - Keep deterministic accounting and export code model-free. The engine never imports AI. Route provider calls through `src/ai/` and validate model output with deterministic rules.
 - F1 uses exact Decimals and equal debits and credits for each supplied period. Every ledger line carries a source ID and timezone-aware timestamp.
 - F2 and F3 retain leaf closing balances, skip headers, subtotals, and footers, and handle Indian number formats and Dr/Cr tags. F3 joins wrapped labels and tries Poppler text extraction before rendering pages for Vision fallback.
+- Follow [the hybrid ingestion v2 spec](docs/references/hybrid_ingestion_v2.md) for `ingest-v2-stage1` through `ingest-v2-stage4`; Stage 1 & Stage 3 stay strictly AI/Cohere-free and `./init.sh` stays 100% offline.
 - Reject unreconciled opening differences in draft and final flows. Require a written purpose for every adjustment. Prove Assets = Liabilities + Equity for final statements and reconcile draft quarantine before export.
 
 ## AI configuration

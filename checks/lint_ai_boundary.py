@@ -6,7 +6,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 AI = ROOT / "src" / "ai"
-CLIENTS = {"openai", "httpx", "requests", "anthropic", "google.generativeai"}
+CLIENTS = {"openai", "httpx", "requests", "anthropic", "cohere", "google.generativeai", "google.genai"}
 
 
 def imports(path: Path) -> list[tuple[str, int]]:
@@ -14,12 +14,17 @@ def imports(path: Path) -> list[tuple[str, int]]:
     found = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
+            found.extend((alias.name, node.lineno) for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
-            names = [node.module or ""]
-        else:
-            continue
-        found.extend((name, node.lineno) for name in names)
+            module = node.module or ""
+            if node.level and any(alias.name == "ai" for alias in node.names):
+                found.append(("..ai", node.lineno))
+            elif module == "src" and any(alias.name == "ai" for alias in node.names):
+                found.append(("src.ai", node.lineno))
+            else:
+                name = ("." * node.level + module) if node.level else module
+                if name:
+                    found.append((name, node.lineno))
     return found
 
 
@@ -28,10 +33,20 @@ def main() -> int:
     f3_gateway = ROOT / "src" / "ingest" / "pdf_trial_balance.py"
     for path in sorted((ROOT / "src").rglob("*.py")):
         in_ai = AI in path.parents or path == AI
+        in_api = (ROOT / "src" / "api") in path.parents
+        stem = path.stem.lower()
+        is_hybrid_stage = path.parent == ROOT / "src" / "ingest" and (
+            stem.startswith(("stage2", "stage_2", "stage4", "stage_4"))
+        )
         for name, line in imports(path):
             root_name = name.split(".", 1)[0]
-            allowed_f3_gateway = path == f3_gateway and name == "src.ai"
-            if not in_ai and (root_name in CLIENTS or ((name == "src.ai" or name.startswith("src.ai.")) and not allowed_f3_gateway)):
+            allowed_f3_gateway = (path == f3_gateway or is_hybrid_stage) and name == "src.ai"
+            allowed_api_gateway = in_api and (name == "src.ai" or name.startswith(("src.ai.", "..ai")))
+            if not in_ai and (
+                name in CLIENTS
+                or root_name in CLIENTS
+                or ((name == "ai" or name.startswith(("ai.", "src.ai", "..ai"))) and not (allowed_f3_gateway or allowed_api_gateway))
+            ):
                 violations.append(f"{path.relative_to(ROOT)}:{line}: {name}")
             if in_ai and (name == "engine" or name.startswith("engine.") or name == "src.engine" or name.startswith("src.engine.")):
                 violations.append(f"{path.relative_to(ROOT)}:{line}: {name}")

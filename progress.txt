@@ -1,14 +1,14 @@
 # Current State
 
-- CLOSED at user request (2026-12-08); no second live batch. Baseline `abbfe90`; verified source `10516eb`. New known F12 INR 39.067275000; cumulative known INR 145.403762500. New unknown usage/bounds and unsettled reservations: zero; original ledger prefix preserved. Hard cap INR 150 new was respected.
-- One live batch: 0/3 target valid PDFs passed. Ingest/probabilistic_miss: Picard shifted rows, SVT wrong closing sides, Apeejay reconciliation and malformed model JSON. See reports/closure_live_batch_1.json and linked traces. Corpus-accounting remains false; three pending skips remain. F13 parked; other active flags unchanged.
-- Last completed ./init.sh: reports/closure_init_4.log exited 0, 235 tests/3 pending skips, 35/35 stress datasets, statutory 14a/14b and Ruff green. Chrome reports/closure_chrome_pre_live.log: 39 passing checks, zero unexpected errors; real /ingest 422 retained as expected evidence. Mock baseline 6/8 with two documented fixture limitations.
-- Follow-up src/ingest/pdf_trial_balance.py changes remain uncommitted: reading aids, provider-only margin crop, isolated multi-page retry feedback and malformed JSON retry. Eight focused follow-up tests and Ruff pass; full revalidation was interrupted at user request. No live verification of this follow-up and no Command A+ batch occurred.
-- Pre-existing reference-image changes untouched. Static UI 393 lines/3 files; AGENTS 108 lines. Closeout: reports/closure_closeout.json.
+- Step 0 Hybrid Ingestion v2 harness/spec/sensors complete (2026-12-08); zero `src/` edits, INR 0 live API spend; `src/ingest/pdf_trial_balance.py` clean at `HEAD`.
+- Added `docs/references/hybrid_ingestion_v2.md` (Stage 1 `(x, y)` geometry, Stage 2 deterministic fast-path + cached `Command A` top-20 fallback, Stage 3 `Grand Total` + `Decimal` tie-out, Stage 4 <=5 surgical Vision crop repair) and queued `ingest-v2-stage1..stage4` (`"passes": false`) ahead of `corpus-accounting`.
+- Added `checks/lint_hybrid_ingestion.py` and tightened `lint_feature_modes.py` / `lint_ai_boundary.py` to enforce Stage 1 & 3 AI/Cohere isolation and 100% offline `./init.sh`; isolated `holdout_test/` (with local `Hamara Pump*` and `Tally Data 25-26/`) in `.gitignore` and doc/output/artifact sensors.
+- Pruned 6 obsolete reading-aid/retry tests from `tests/test_pdf_reading_aid.py` (2 replay tests retained) and added 5 sensor tests in `tests/test_hybrid_ingestion_sensors.py`.
+- Offline `./init.sh` green at INR 0 (242 tests / 3 pending `corpus-accounting` skips, 35/35 Track 6 datasets, 14a/14b statutory gates, Ruff, 6/8 mock backtest). Pre-existing reference-image changes untouched.
 
 # Recent Milestones
 
-- Immediate closeout: user stopped the loop before the second batch and before follow-up full verification completed. No further live calls authorized by this run; remaining blockers recorded above.
-- Batch 1: known INR 39.067275000, no unknown costs/reservations, 0/3 passed; exact guards rejected all invalid model outputs. New rejection replays and reading-aid/retry sensors committed separately in 2f81e76/c4c9648/092189f/485d9e2.
-- Verified offline closure: source 10516eb; pre-live evidence 6a59879. Nineteen focused audit regressions, full init and Chrome green; company convergence zero assertions and rendered pages inspected. Source commits remain separate from harness/docs.
-- Harness preparation: 8143bfd through 3356e53 established audit regressions and corrected doc drift before corresponding source fixes; INR 0 live spend before source verification.
+- Step 0 Hybrid Ingestion v2 harness: added `hybrid_ingestion_v2.md`, 4 sequential stage catalog targets, Stage 1/3 & offline sensors, `holdout_test/` isolation, and 5 sensor tests with zero `src/` edits and INR 0 spend.
+- Immediate closeout (`afd91cc`): stopped prior closure loop after Batch 1 (INR 39.067275000 new / INR 145.403762500 cumulative; 0/3 live PDFs passed; uncommitted `pdf_trial_balance.py` experiment discarded).
+- Batch 1 (`2f81e76..485d9e2`): exact reconciliation guards rejected invalid Vision outputs; live discrepancy replay fixtures locked.
+- Verified offline closure (`10516eb`, `6a59879`): accounting, export, UI and ingestion fixes verified offline before capped live batch.

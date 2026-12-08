@@ -9,7 +9,7 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 LINE_CAP = 150
 REPORTS = Path("reports")
-LOCAL_DIRECTORIES = {".agents", ".aws", ".codex", ".git", ".idea", ".venv"}
+LOCAL_DIRECTORIES = {".agents", ".aws", ".codex", ".git", ".idea", ".venv", "holdout_test"}
 TREE_ENTRY = re.compile(r"((?:│   |    )*(?:[├└]── )?)([\w.-]+)(/?)")
 ARTIFACT_DIRECTORY = {"debug", "diagnostics", "dumps", "report", "reports", "traces", "backtest_drafts"}
 ARTIFACT_NAME = re.compile(
@@ -72,8 +72,9 @@ def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
 
 TOP_DIRECTORIES = {"checks", "docs", "reports", "src", "tests"}
 MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/UI_BLUEPRINT.md"), Path("docs/references/STATUTORY_BLUEPRINT.md"),
-                  Path("tests/fixtures/backtest/README.md")}
+                  Path("docs/references/hybrid_ingestion_v2.md"), Path("tests/fixtures/backtest/README.md")}
 DOC_FILES = {Path("docs/references/STATUTORY_BLUEPRINT.md"), Path("docs/references/UI_BLUEPRINT.md"),
+             Path("docs/references/hybrid_ingestion_v2.md"),
              Path("docs/references/balance_sheet_reference.png"),
              Path("docs/references/balance_sheet_ref.png"), Path("docs/references/note_2.png")}
 

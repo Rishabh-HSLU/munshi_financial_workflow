@@ -161,17 +161,45 @@
     "passes": true
   },
   {
-    "id": "corpus-accounting",
-    "name": "Corpus and accounting hardening",
-    "description": "F2 infer full April-March FY dates from workbook date cells; F3 Vision 422 regression retains rejection and diagnostics for Dr 9978018.00 / Cr 0 versus printed 2491714.00 each; leaf closing totals exclude parents; Tally opening P&L offsets must not duplicate current profit; Schedule III deferred-tax asset/liability classification and exact tax adjustment tie-outs. Deterministic offline regressions first; live reruns require separate authorization.",
-    "mode": "hybrid",
-    "passes": false
-  },
-  {
     "id": "track6",
     "name": "Track 6 autonomous multi-dataset UI and backend stress",
     "description": "Discover every repository PDF/XLSX/XLS dataset (excluding generated/ignored files), upload each through live local ASGI + Chrome CDP with mock AI at INR 0; record HTTP/JS/layout/jargon/exact draft or final tie-outs and structured layer/nature/reason per file; expected rejection contracts explicit. No silent skips or aggregate success with missing coverage. Preview: python -m checks.check_ui_stress --strict.",
     "mode": "hybrid",
     "passes": true
+  },
+  {
+    "id": "ingest-v2-stage1",
+    "name": "Hybrid Ingestion v2 Stage 1: Per-page (x, y) geometry",
+    "description": "Extract INR 0 per-page (x, y) geometry (pymupdf digital with stamp/watermark removal, Poppler + Tesseract TSV scanned clustering, and Excel grid projection) emitting GeoRow bounding boxes and indent_x per docs/references/hybrid_ingestion_v2.md. Stage 1 stays strictly AI/Cohere-free.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "ingest-v2-stage2",
+    "name": "Hybrid Ingestion v2 Stage 2: Schema & header mapping",
+    "description": "Resolve ColumnSchema and table_start via INR 0 deterministic header fast-path with Cohere Command A top-20-row fallback (cached for offline tests) per docs/references/hybrid_ingestion_v2.md.",
+    "mode": "hybrid",
+    "passes": false
+  },
+  {
+    "id": "ingest-v2-stage3",
+    "name": "Hybrid Ingestion v2 Stage 3: Dedup, Grand Total & Decimal tie-out",
+    "description": "Run INR 0 deterministic column projection, Opening Difference hard rejection, Grand Total-anchored table_end, bottom-up subtotal deduplication, exact Decimal tie-out, and Stage-4 flagged box emission per docs/references/hybrid_ingestion_v2.md. Stage 3 stays strictly AI/Cohere-free.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "ingest-v2-stage4",
+    "name": "Hybrid Ingestion v2 Stage 4: Surgical Vision crop repair",
+    "description": "Repair Stage-3 flagged boxes only with <=5 Vision crops per file routed through src/ai/gateway.py, re-verified deterministically via Stage 3, and fail-closed with a structured failure log per docs/references/hybrid_ingestion_v2.md.",
+    "mode": "hybrid",
+    "passes": false
+  },
+  {
+    "id": "corpus-accounting",
+    "name": "Corpus and accounting hardening",
+    "description": "F2 infer full April-March FY dates from workbook date cells; F3 Vision 422 regression retains rejection and diagnostics for Dr 9978018.00 / Cr 0 versus printed 2491714.00 each; leaf closing totals exclude parents; Tally opening P&L offsets must not duplicate current profit; Schedule III deferred-tax asset/liability classification and exact tax adjustment tie-outs; activate to zero skipped offline tests. Deterministic offline regressions first; live reruns require separate authorization.",
+    "mode": "hybrid",
+    "passes": false
   }
 ]
