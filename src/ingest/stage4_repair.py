@@ -1,0 +1,913 @@
+"""Stage 4 surgical Vision crop repair and unified 4-stage ingestion pipeline."""
+
+from __future__ import annotations
+
+from base64 import b64encode
+from collections.abc import Mapping, MutableMapping, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime
+from hashlib import sha256
+from io import BytesIO
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from typing import Literal
+
+from PIL import Image, ImageDraw
+import pymupdf
+
+from src.ai import AIGatewayError, call_ai, decode_json_response
+from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
+from src.engine.trial_balance import TrialBalance
+from src.ingest.stage1_geometry import (
+    DEFAULT_SCANNED_DPI,
+    DocumentGeometry,
+    GeoRow,
+    PageGeometry,
+    extract_document_geometry,
+    remove_color_ink_stamps,
+)
+from src.ingest.stage2_schema import ColumnSchema, map_column_schema
+from src.ingest.stage3_reconcile import (
+    LOW_CONF_THRESHOLD,
+    AmountParseError,
+    FlaggedBox,
+    Stage3FlagReport,
+    parse_stage3_amount,
+    reconcile_stage3,
+)
+
+__all__ = [
+    "MAX_CROPS_PER_FILE",
+    "STAGE4_AI_FEATURE",
+    "Stage4FailureRecord",
+    "Stage4RepairError",
+    "ingest_trial_balance",
+    "rank_flagged_boxes",
+    "render_flagged_box_crop",
+    "repair_stage4",
+]
+
+
+MAX_CROPS_PER_FILE = 5
+STAGE4_AI_FEATURE = "F3"
+DEFAULT_DIGITAL_CROP_DPI = 200
+
+_FLAG_RANK_TIER: dict[str, int] = {
+    "grand_total": 1,
+    "unparseable_amount": 2,
+    "missing_side": 2,
+    "column_straddle": 3,
+    "low_confidence": 3,
+    "subtotal_mismatch": 4,
+    "residual_match": 4,
+    "imbalance_suspect": 4,
+}
+_MANDATORY_BLOCKER_KINDS = frozenset({"unparseable_amount", "missing_side", "column_straddle"})
+
+
+@dataclass(frozen=True)
+class Stage4FailureRecord:
+    """Structured fail-closed diagnostic record emitted when Stage 4 cannot tie out."""
+
+    source_doc_id: str
+    stage: Literal["stage4"]
+    layer: Literal["ingest", "ai", "engine", "export"]
+    nature: Literal["deterministic_bug", "probabilistic_miss"]
+    reason: str
+    crop_count: int
+    flagged_boxes: tuple[dict[str, object], ...]
+    debit_sum: str
+    credit_sum: str
+    debit_minus_credit: str
+    printed_grand_total: dict[str, str] | None
+    debit_minus_printed: str | None
+    credit_minus_printed: str | None
+    repair_attempts: tuple[dict[str, object], ...]
+    rejection_reason: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "source_doc_id": self.source_doc_id,
+            "stage": self.stage,
+            "layer": self.layer,
+            "nature": self.nature,
+            "reason": self.reason,
+            "crop_count": self.crop_count,
+            "flagged_boxes": list(self.flagged_boxes),
+            "debit_sum": self.debit_sum,
+            "credit_sum": self.credit_sum,
+            "debit_minus_credit": self.debit_minus_credit,
+            "printed_grand_total": self.printed_grand_total,
+            "debit_minus_printed": self.debit_minus_printed,
+            "credit_minus_printed": self.credit_minus_printed,
+            "repair_attempts": list(self.repair_attempts),
+            "rejection_reason": self.rejection_reason,
+        }
+
+
+class Stage4RepairError(ValueError):
+    """Raised when Stage 4 fails closed, carrying structured diagnostics."""
+
+    def __init__(self, failure_record: Stage4FailureRecord) -> None:
+        self.failure_record = failure_record
+        self.layer = failure_record.layer
+        self.nature = failure_record.nature
+        self.reason = failure_record.reason
+        self.stage = failure_record.stage
+        self.crop_count = failure_record.crop_count
+        super().__init__(
+            f"Stage 4 ingestion rejected ({failure_record.layer}/{failure_record.nature}, "
+            f"crops={failure_record.crop_count}/{MAX_CROPS_PER_FILE}): {failure_record.rejection_reason} "
+            f"[debit_sum={failure_record.debit_sum}, credit_sum={failure_record.credit_sum}]"
+        )
+
+    def to_dict(self) -> dict[str, object]:
+        return self.failure_record.to_dict()
+
+
+def rank_flagged_boxes(boxes: Sequence[FlaggedBox]) -> tuple[FlaggedBox, ...]:
+    """Deterministically rank FlaggedBoxes from highest repair priority (1) to lowest (4)."""
+    return tuple(
+        sorted(
+            boxes,
+            key=lambda box: (
+                _FLAG_RANK_TIER.get(box.kind, 5),
+                float(box.conf),
+                box.page_number,
+                box.row_index,
+            ),
+        )
+    )
+
+
+def _is_mandatory_blocker(box: FlaggedBox, report: Stage3FlagReport) -> bool:
+    if box.kind in _MANDATORY_BLOCKER_KINDS:
+        return True
+    if box.kind == "low_confidence" and box.conf < LOW_CONF_THRESHOLD:
+        return True
+    if box.kind == "grand_total":
+        printed = report.printed_grand_total
+        if printed is None or printed[0] != printed[1]:
+            return True
+    return False
+
+
+def _mandatory_blocker_rows(report: Stage3FlagReport) -> set[tuple[int, int]]:
+    return {
+        (box.page_number, box.row_index)
+        for box in report.flagged_boxes
+        if _is_mandatory_blocker(box, report)
+    }
+
+
+def _unique_json_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Duplicate JSON key in Stage 4 Vision response: {key!r}")
+        result[key] = value
+    return result
+
+
+def _load_page_image(
+    geometry: DocumentGeometry,
+    page: PageGeometry,
+    *,
+    page_images: Mapping[int, Image.Image] | None,
+    rendered_cache: dict[int, Image.Image],
+) -> Image.Image:
+    if page.page_number in rendered_cache:
+        return rendered_cache[page.page_number]
+    if page_images is not None and page.page_number in page_images:
+        img = page_images[page.page_number]
+        rendered_cache[page.page_number] = img
+        return img
+    if not geometry.source_path:
+        raise ValueError("Source PDF path is unavailable for Stage 4 crop rendering")
+    pdf_path = Path(geometry.source_path)
+    if not pdf_path.is_file() or pdf_path.suffix.lower() != ".pdf":
+        raise ValueError(f"Stage 4 Vision crop requires an existing PDF file, got {geometry.source_path!r}")
+
+    if page.source_kind == "scanned":
+        dpi = page.dpi or DEFAULT_SCANNED_DPI
+        pdftoppm = shutil.which("pdftoppm")
+        if pdftoppm is not None:
+            with TemporaryDirectory() as temp_dir:
+                prefix = Path(temp_dir) / f"crop-src-{page.page_number}"
+                subprocess.run(
+                    [
+                        pdftoppm,
+                        "-r",
+                        str(dpi),
+                        "-png",
+                        "-f",
+                        str(page.page_number),
+                        "-l",
+                        str(page.page_number),
+                        str(pdf_path.resolve()),
+                        str(prefix),
+                    ],
+                    check=True,
+                    capture_output=True,
+                )
+                rendered = sorted(Path(temp_dir).glob(f"crop-src-{page.page_number}-*.png"))
+                if not rendered:
+                    raise ValueError(f"Poppler rendered no PNG image for page {page.page_number}")
+                with Image.open(rendered[0]) as raw_img:
+                    cleaned, _ = remove_color_ink_stamps(raw_img)
+                    img = cleaned.copy()
+                    rendered_cache[page.page_number] = img
+                    return img
+
+    render_dpi = (page.dpi or DEFAULT_SCANNED_DPI) if page.source_kind == "scanned" else DEFAULT_DIGITAL_CROP_DPI
+    with pymupdf.open(pdf_path) as doc:
+        if page.page_number < 1 or page.page_number > len(doc):
+            raise ValueError(f"Page {page.page_number} out of bounds for {pdf_path.name}")
+        pix = doc[page.page_number - 1].get_pixmap(dpi=render_dpi)
+        mode = "RGBA" if pix.alpha else ("RGB" if pix.n >= 3 else "L")
+        raw_img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+        if page.source_kind == "scanned":
+            cleaned, _ = remove_color_ink_stamps(raw_img)
+            img = cleaned
+        else:
+            img = raw_img.convert("RGB")
+    rendered_cache[page.page_number] = img
+    return img
+
+
+def _clamp_pixel_box(
+    coords: tuple[float, float, float, float],
+    *,
+    scale_x: float,
+    scale_y: float,
+    img_w: int,
+    img_h: int,
+) -> tuple[int, int, int, int]:
+    x0 = max(0, min(img_w - 1, int(round(coords[0] * scale_x))))
+    y0 = max(0, min(img_h - 1, int(round(coords[1] * scale_y))))
+    x1 = max(x0 + 1, min(img_w, int(round(coords[2] * scale_x))))
+    y1 = max(y0 + 1, min(img_h, int(round(coords[3] * scale_y))))
+    return (x0, y0, x1, y1)
+
+
+def _find_header_rows_for_crop(
+    geometry: DocumentGeometry,
+    schema: ColumnSchema,
+    target_page: PageGeometry,
+) -> tuple[PageGeometry, tuple[GeoRow, ...]]:
+    page_map = {p.page_number: p for p in geometry.pages}
+    if schema.header_rows:
+        by_page: dict[int, list[GeoRow]] = {}
+        for pnum, ridx in schema.header_rows:
+            pg = page_map.get(pnum)
+            if pg is None:
+                continue
+            row = next((r for r in pg.rows if r.row_index == ridx), None)
+            if row is not None:
+                by_page.setdefault(pnum, []).append(row)
+        if target_page.page_number in by_page:
+            return target_page, tuple(by_page[target_page.page_number])
+        for pnum in sorted(by_page):
+            return page_map[pnum], tuple(by_page[pnum])
+    start_page = page_map.get(schema.table_start[0])
+    if start_page is not None:
+        prior = [r for r in start_page.rows if r.row_index < schema.table_start[1]]
+        if prior:
+            return start_page, tuple(prior[-2:])
+    return target_page, ()
+
+
+def render_flagged_box_crop(
+    geometry: DocumentGeometry,
+    schema: ColumnSchema,
+    box: FlaggedBox,
+    *,
+    page_images: Mapping[int, Image.Image] | None = None,
+    _rendered_cache: dict[int, Image.Image] | None = None,
+) -> bytes:
+    """Render a tight PNG strip for one FlaggedBox plus an aligned column-header strip."""
+    page_map = {p.page_number: p for p in geometry.pages}
+    page = page_map.get(box.page_number)
+    if page is None:
+        raise ValueError(f"Page {box.page_number} missing from DocumentGeometry")
+
+    cache = _rendered_cache if _rendered_cache is not None else {}
+    page_img = _load_page_image(geometry, page, page_images=page_images, rendered_cache=cache)
+    img_w, img_h = page_img.size
+    scale_x = img_w / max(1.0, float(page.width))
+    scale_y = img_h / max(1.0, float(page.height))
+
+    col_bounds = list(schema.columns.values())
+    table_x0 = min([box.bbox[0], *(iv[0] for iv in col_bounds)])
+    table_x1 = max([box.bbox[2], *(iv[1] for iv in col_bounds)])
+    pad_x = max(8.0, 0.02 * float(page.width))
+    crop_x0 = max(0.0, table_x0 - pad_x)
+    crop_x1 = min(float(page.width), table_x1 + pad_x)
+
+    row_h = max(6.0, box.bbox[3] - box.bbox[1])
+    pad_y = min(max(3.0, 0.45 * row_h), max(4.0, 0.08 * float(page.height)))
+    row_y0 = max(0.0, box.bbox[1] - pad_y)
+    row_y1 = min(float(page.height), box.bbox[3] + pad_y)
+
+    # Ensure the row strip never expands into a full-page image.
+    max_row_span = max(12.0, 0.25 * float(page.height))
+    if row_y1 - row_y0 > max_row_span:
+        mid_y = (box.bbox[1] + box.bbox[3]) / 2.0
+        row_y0 = max(0.0, mid_y - max_row_span / 2.0)
+        row_y1 = min(float(page.height), mid_y + max_row_span / 2.0)
+
+    row_px = _clamp_pixel_box((crop_x0, row_y0, crop_x1, row_y1), scale_x=scale_x, scale_y=scale_y, img_w=img_w, img_h=img_h)
+    row_strip = page_img.crop(row_px).convert("RGB")
+
+    hdr_page, hdr_rows = _find_header_rows_for_crop(geometry, schema, page)
+    strips: list[Image.Image] = []
+    if hdr_rows:
+        hdr_img = _load_page_image(geometry, hdr_page, page_images=page_images, rendered_cache=cache)
+        h_w, h_h = hdr_img.size
+        h_sx = h_w / max(1.0, float(hdr_page.width))
+        h_sy = h_h / max(1.0, float(hdr_page.height))
+        raw_hy0 = min(r.bbox[1] for r in hdr_rows)
+        raw_hy1 = max(r.bbox[3] for r in hdr_rows)
+        if raw_hy1 - raw_hy0 > 0.15 * float(hdr_page.height):
+            raise ValueError("Column header region is too large for a surgical crop")
+        hdr_span = max(6.0, raw_hy1 - raw_hy0)
+        pad_hdr = min(max(3.0, 0.25 * hdr_span), max(4.0, 0.06 * float(hdr_page.height)))
+        hy0 = max(0.0, raw_hy0 - pad_hdr)
+        hy1 = min(float(hdr_page.height), raw_hy1 + pad_hdr)
+        hdr_px = _clamp_pixel_box((crop_x0, hy0, crop_x1, hy1), scale_x=h_sx, scale_y=h_sy, img_w=h_w, img_h=h_h)
+        hdr_strip = hdr_img.crop(hdr_px).convert("RGB")
+        if hdr_strip.width != row_strip.width:
+            hdr_strip = hdr_strip.resize((row_strip.width, hdr_strip.height), Image.Resampling.BILINEAR)
+        strips.append(hdr_strip)
+
+    if strips:
+        sep_h = 4
+        canvas = Image.new("RGB", (row_strip.width, strips[0].height + sep_h + row_strip.height), (255, 255, 255))
+        canvas.paste(strips[0], (0, 0))
+        draw = ImageDraw.Draw(canvas)
+        draw.rectangle((0, strips[0].height, row_strip.width, strips[0].height + sep_h - 1), fill=(40, 40, 40))
+        canvas.paste(row_strip, (0, strips[0].height + sep_h))
+        composite = canvas
+    else:
+        composite = row_strip
+
+    buf = BytesIO()
+    composite.save(buf, format="PNG")
+    return buf.getvalue()
+
+
+def _allowed_crop_keys(box: FlaggedBox, schema: ColumnSchema) -> set[str]:
+    allowed: set[str] = set()
+    if box.kind != "grand_total":
+        allowed.add("particulars")
+        if schema.is_t_account:
+            allowed.add("credit_particulars")
+    if schema.layout in {"closing_pair", "adjusted_derived"}:
+        allowed.update({"closing_dr", "closing_cr"})
+        if schema.layout == "adjusted_derived" and box.kind != "grand_total":
+            for role in ("unadjusted_dr", "unadjusted_cr", "adjustment_dr", "adjustment_cr"):
+                if getattr(schema, role, None) is not None:
+                    allowed.add(role)
+    else:
+        allowed.add("closing_signed")
+    return allowed
+
+
+def _build_crop_prompt(box: FlaggedBox, schema: ColumnSchema, allowed_keys: set[str]) -> str:
+    cols_desc = ", ".join(sorted(allowed_keys))
+    if box.kind == "grand_total":
+        task = (
+            "Read ONLY the printed Grand Total / Total closing figures on the bottom strip. "
+            "Use the header strip above strictly for column alignment. Never compute sums from lines."
+        )
+    else:
+        task = (
+            f"Read ONLY the single flagged Trial Balance row below the dark divider "
+            f"(row {box.row_index} on page {box.page_number}, reason: {box.reason}). "
+            "Use the column-header strip above strictly to verify column alignment. "
+            "Leave blank closing cells as null; never shift amounts across columns."
+        )
+    if schema.layout == "signed_closing":
+        amt_fmt = 'Preserve exact Dr/Cr suffix on closing_signed (e.g. "7000000.00 Cr") or null if blank.'
+    else:
+        amt_fmt = (
+            'Return every monetary value as a plain decimal string (or Indian commas without currency symbols), '
+            'e.g. "1079888.32", or null if blank. Never use floats, scientific notation, or balancing plugs.'
+        )
+    return (
+        f"{task}\n{amt_fmt}\n"
+        f"Return ONE JSON object containing only relevant keys from [{cols_desc}] "
+        f'(and optionally "page_number": {box.page_number}, "row_index": {box.row_index}).'
+    )
+
+
+def _validate_crop_response(
+    content: str | Mapping[str, object],
+    *,
+    box: FlaggedBox,
+    schema: ColumnSchema,
+) -> tuple[dict[str, str], dict[str, object]]:
+    if isinstance(content, str):
+        try:
+            payload = decode_json_response(content, object_pairs_hook=_unique_json_object)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"Stage 4 Vision returned invalid JSON: {exc}") from exc
+    elif isinstance(content, Mapping):
+        payload = dict(content)
+    else:
+        raise ValueError("Stage 4 Vision payload must be a JSON object")
+
+    if not isinstance(payload, dict) or not payload:
+        raise ValueError("Stage 4 Vision response must be a non-empty JSON object")
+
+    if "page_number" in payload:
+        pn = payload["page_number"]
+        if isinstance(pn, bool) or not isinstance(pn, int) or pn != box.page_number:
+            raise ValueError(f"Out-of-scope page_number {pn!r}; expected {box.page_number}")
+    if "row_index" in payload:
+        ri = payload["row_index"]
+        if isinstance(ri, bool) or not isinstance(ri, int) or ri != box.row_index:
+            raise ValueError(f"Out-of-scope row_index {ri!r}; expected {box.row_index}")
+
+    allowed_keys = _allowed_crop_keys(box, schema)
+    extra_keys = set(payload.keys()) - allowed_keys - {"page_number", "row_index"}
+    if extra_keys:
+        raise ValueError(f"Stage 4 Vision returned out-of-scope keys: {sorted(extra_keys)}")
+
+    value_keys = [k for k in payload if k in allowed_keys]
+    if not value_keys:
+        raise ValueError("Stage 4 Vision response omitted all target column fields")
+
+    patches: dict[str, str] = {}
+    for key in value_keys:
+        raw_val = payload[key]
+        if key in {"particulars", "credit_particulars"}:
+            if raw_val is None:
+                continue
+            if not isinstance(raw_val, str) or not raw_val.strip():
+                raise ValueError(f"Stage 4 {key!r} must be null or a non-empty string")
+            cleaned_label = " ".join(raw_val.split())
+            reject_opening_difference(cleaned_label)
+            patches[key] = cleaned_label
+            continue
+
+        if isinstance(raw_val, (bool, int, float)) or (raw_val is not None and not isinstance(raw_val, str)):
+            raise ValueError(f"Stage 4 {key!r} must be a Decimal string or null, got {type(raw_val).__name__}")
+
+        if raw_val is None or raw_val.strip().lower() in {"", "-", "—", "–"}:
+            patches[key] = ""
+            continue
+
+        expected_side: Literal["dr", "cr"] | None = None
+        if key.endswith("_dr"):
+            expected_side = "dr"
+        elif key.endswith("_cr"):
+            expected_side = "cr"
+        require_side = schema.layout == "signed_closing" and key == "closing_signed"
+        try:
+            parse_stage3_amount(raw_val, expected_side=expected_side, require_side_for_signed=require_side)
+        except (AmountParseError, TypeError) as exc:
+            raise ValueError(f"Invalid Stage 4 amount for {key!r}: {exc}") from exc
+        patches[key] = raw_val.strip()
+
+    if not patches:
+        raise ValueError("Stage 4 Vision response produced no usable cell patches")
+    return patches, payload
+
+
+def _resolve_crop_cache_dir(cache_dir: str | Path | None) -> Path | None:
+    if cache_dir is not None:
+        return Path(cache_dir)
+    env_dir = os.getenv("STAGE4_CROP_CACHE_DIR", "").strip()
+    return Path(env_dir) if env_dir else None
+
+
+def _crop_cache_key(png_bytes: bytes, box: FlaggedBox, schema: ColumnSchema) -> str:
+    header = json.dumps({
+        "layout": schema.layout, "columns": schema.columns, "t_account": schema.is_t_account,
+        "page": box.page_number, "row": box.row_index, "kind": box.kind, "role": box.column_role,
+    }, sort_keys=True)
+    return sha256(header.encode("utf-8") + b"\n" + png_bytes).hexdigest()
+
+
+def _load_crop_cache(
+    key: str,
+    *,
+    cache: MutableMapping[str, object] | None,
+    cache_dir: Path | None,
+) -> Mapping[str, object] | str | None:
+    if cache is not None and key in cache:
+        entry = cache[key]
+        if isinstance(entry, (Mapping, str)):
+            return entry
+        raise ValueError(f"Corrupt Stage 4 cache entry for {key}")
+    if cache_dir is not None:
+        path = cache_dir / f"{key}.json"
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    return None
+
+
+def _store_crop_cache(
+    key: str,
+    payload: dict[str, object],
+    *,
+    cache: MutableMapping[str, object] | None,
+    cache_dir: Path | None,
+) -> None:
+    if cache is not None:
+        cache[key] = payload
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        path = cache_dir / f"{key}.json"
+        path.write_text(json.dumps(payload, sort_keys=True, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
+def _build_failure_record(
+    report: Stage3FlagReport,
+    *,
+    layer: Literal["ingest", "ai", "engine", "export"],
+    nature: Literal["deterministic_bug", "probabilistic_miss"],
+    crop_count: int,
+    repair_attempts: Sequence[dict[str, object]],
+    rejection_reason: str,
+) -> Stage4FailureRecord:
+    printed = (
+        {"debit": str(report.printed_grand_total[0]), "credit": str(report.printed_grand_total[1])}
+        if report.printed_grand_total is not None
+        else None
+    )
+    serialized_boxes = tuple(
+        {
+            "page_number": box.page_number,
+            "row_index": box.row_index,
+            "bbox": [float(v) for v in box.bbox],
+            "kind": box.kind,
+            "reason": box.reason,
+        }
+        for box in report.flagged_boxes
+    )
+    return Stage4FailureRecord(
+        source_doc_id=report.source_doc_id,
+        stage="stage4",
+        layer=layer,
+        nature=nature,
+        reason=rejection_reason,
+        crop_count=crop_count,
+        flagged_boxes=serialized_boxes,
+        debit_sum=str(report.debit_sum),
+        credit_sum=str(report.credit_sum),
+        debit_minus_credit=str(report.debit_minus_credit),
+        printed_grand_total=printed,
+        debit_minus_printed=str(report.debit_minus_printed) if report.debit_minus_printed is not None else None,
+        credit_minus_printed=str(report.credit_minus_printed) if report.credit_minus_printed is not None else None,
+        repair_attempts=tuple(repair_attempts),
+        rejection_reason=rejection_reason,
+    )
+
+
+def _write_failure_log(record: Stage4FailureRecord, failure_log_path: str | Path | None) -> None:
+    target = failure_log_path or os.getenv("STAGE4_FAILURE_LOG", "").strip() or None
+    if target is None:
+        return
+    path = Path(target)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(json.dumps(record.to_dict(), sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def _fail_closed(
+    report: Stage3FlagReport,
+    *,
+    layer: Literal["ingest", "ai", "engine", "export"],
+    nature: Literal["deterministic_bug", "probabilistic_miss"],
+    crop_count: int,
+    repair_attempts: Sequence[dict[str, object]],
+    rejection_reason: str,
+    failure_log_path: str | Path | None = None,
+) -> Stage4RepairError:
+    record = _build_failure_record(
+        report,
+        layer=layer,
+        nature=nature,
+        crop_count=crop_count,
+        repair_attempts=repair_attempts,
+        rejection_reason=rejection_reason,
+    )
+    _write_failure_log(record, failure_log_path)
+    return Stage4RepairError(record)
+
+
+def repair_stage4(
+    geometry: DocumentGeometry,
+    schema: ColumnSchema,
+    report: Stage3FlagReport,
+    *,
+    user_id: str | None = "system",
+    entity_name: str | None = None,
+    financial_year_start: date | None = None,
+    financial_year_end: date | None = None,
+    timestamp: datetime | None = None,
+    allow_ai: bool = True,
+    cache: MutableMapping[str, object] | None = None,
+    cache_dir: str | Path | None = None,
+    page_images: Mapping[int, Image.Image] | None = None,
+    failure_log_path: str | Path | None = None,
+) -> TrialBalance:
+    """Repair Stage-3 FlaggedBoxes via <=5 surgical Vision crops and re-verify via Stage 3."""
+    source_kind = geometry.pages[0].source_kind if geometry.pages else ""
+    if source_kind == "excel":
+        raise _fail_closed(
+            report,
+            layer="ingest",
+            nature="deterministic_bug",
+            crop_count=0,
+            repair_attempts=(),
+            rejection_reason=f"Spreadsheet Trial Balance failed exact Decimal tie-out: {report.rejection_reason}",
+            failure_log_path=failure_log_path,
+        )
+
+    blocker_rows = _mandatory_blocker_rows(report)
+    if len(blocker_rows) > MAX_CROPS_PER_FILE:
+        raise _fail_closed(
+            report,
+            layer="ingest",
+            nature="probabilistic_miss",
+            crop_count=0,
+            repair_attempts=(),
+            rejection_reason=(
+                f"Stage 3 flagged {len(blocker_rows)} mandatory blocker rows exceeding "
+                f"MAX_CROPS_PER_FILE ({MAX_CROPS_PER_FILE}): {report.rejection_reason}"
+            ),
+            failure_log_path=failure_log_path,
+        )
+
+    resolved_cache_dir = _resolve_crop_cache_dir(cache_dir)
+    rendered_cache: dict[int, Image.Image] = {}
+    patches: dict[tuple[int, int, str], str] = {}
+    visited_rows: set[tuple[int, int]] = set()
+    repair_attempts: list[dict[str, object]] = []
+    crop_count = 0
+    current_report = report
+
+    while crop_count < MAX_CROPS_PER_FILE:
+        candidates = [
+            box for box in rank_flagged_boxes(current_report.flagged_boxes)
+            if (box.page_number, box.row_index) not in visited_rows
+        ]
+        if not candidates:
+            break
+
+        remaining_blockers = _mandatory_blocker_rows(current_report) - visited_rows
+        remaining_budget = MAX_CROPS_PER_FILE - crop_count
+        if len(remaining_blockers) > remaining_budget:
+            raise _fail_closed(
+                current_report,
+                layer="ingest",
+                nature="probabilistic_miss",
+                crop_count=crop_count,
+                repair_attempts=repair_attempts,
+                rejection_reason=(
+                    f"Remaining mandatory blockers ({len(remaining_blockers)}) exceed remaining crop budget "
+                    f"({remaining_budget}/{MAX_CROPS_PER_FILE}): {current_report.rejection_reason}"
+                ),
+                failure_log_path=failure_log_path,
+            )
+
+        box = candidates[0]
+        visited_rows.add((box.page_number, box.row_index))
+
+        try:
+            crop_png = render_flagged_box_crop(
+                geometry,
+                schema,
+                box,
+                page_images=page_images,
+                _rendered_cache=rendered_cache,
+            )
+        except Exception as exc:
+            raise _fail_closed(
+                current_report,
+                layer="ingest",
+                nature="deterministic_bug",
+                crop_count=crop_count,
+                repair_attempts=repair_attempts,
+                rejection_reason=f"Failed to render Stage 4 crop for ({box.page_number}, {box.row_index}): {exc}",
+                failure_log_path=failure_log_path,
+            ) from exc
+
+        crop_count += 1
+        crop_key = _crop_cache_key(crop_png, box, schema)
+        try:
+            cached = _load_crop_cache(crop_key, cache=cache, cache_dir=resolved_cache_dir)
+        except (ValueError, OSError) as exc:
+            raise _fail_closed(
+                current_report, layer="ingest", nature="deterministic_bug",
+                crop_count=crop_count, repair_attempts=repair_attempts,
+                rejection_reason=f"Cannot read Stage 4 crop cache: {exc}",
+                failure_log_path=failure_log_path,
+            ) from exc
+        allowed_keys = _allowed_crop_keys(box, schema)
+
+        if cached is None and not allow_ai:
+            raise _fail_closed(
+                current_report,
+                layer="ingest",
+                nature="deterministic_bug",
+                crop_count=crop_count,
+                repair_attempts=repair_attempts,
+                rejection_reason=f"Stage 3 tie-out failed and Stage 4 Vision repair is disabled: {current_report.rejection_reason}",
+                failure_log_path=failure_log_path,
+            )
+
+        if cached is not None:
+            try:
+                row_patches, _ = _validate_crop_response(cached, box=box, schema=schema)
+            except OpeningDifferenceError:
+                raise
+            except ValueError as exc:
+                repair_attempts.append({
+                    "attempt": crop_count,
+                    "page_number": box.page_number,
+                    "row_index": box.row_index,
+                    "kind": box.kind,
+                    "column_role": box.column_role,
+                    "cache_hit": True,
+                    "status": "rejected",
+                    "error": str(exc),
+                })
+                raise _fail_closed(
+                    current_report,
+                    layer="ai",
+                    nature="probabilistic_miss",
+                    crop_count=crop_count,
+                    repair_attempts=repair_attempts,
+                    rejection_reason=str(exc),
+                    failure_log_path=failure_log_path,
+                ) from exc
+            cache_hit = True
+        else:
+            cache_hit = False
+            prompt = _build_crop_prompt(box, schema, allowed_keys)
+            data_url = "data:image/png;base64," + b64encode(crop_png).decode("ascii")
+            holder: list[tuple[dict[str, str], dict[str, object]]] = []
+
+            def validate_crop(content: str, *, _box: FlaggedBox = box, _holder: list[tuple[dict[str, str], dict[str, object]]] = holder) -> None:
+                _holder.append(_validate_crop_response(content, box=_box, schema=schema))
+
+            try:
+                ai_resp = call_ai(
+                    [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": data_url}},
+                            ],
+                        }
+                    ],
+                    user_id=user_id,
+                    source_doc_id=current_report.source_doc_id,
+                    feature=STAGE4_AI_FEATURE,
+                    validate_response=validate_crop,
+                    response_format={"type": "json_object"},
+                )
+                if not holder:
+                    holder.append(_validate_crop_response(ai_resp.content, box=box, schema=schema))
+            except OpeningDifferenceError:
+                raise
+            except (AIGatewayError, ValueError, TypeError) as exc:
+                if type(exc).__name__ == "BudgetStop":
+                    raise
+                repair_attempts.append({
+                    "attempt": crop_count,
+                    "page_number": box.page_number,
+                    "row_index": box.row_index,
+                    "kind": box.kind,
+                    "column_role": box.column_role,
+                    "cache_hit": False,
+                    "status": "rejected",
+                    "error": str(exc),
+                })
+                raise _fail_closed(
+                    current_report,
+                    layer="ai",
+                    nature="probabilistic_miss",
+                    crop_count=crop_count,
+                    repair_attempts=repair_attempts,
+                    rejection_reason=str(exc),
+                    failure_log_path=failure_log_path,
+                ) from exc
+
+            row_patches, validated_payload = holder[0]
+            _store_crop_cache(crop_key, validated_payload, cache=cache, cache_dir=resolved_cache_dir)
+
+        for col_role, patched_text in row_patches.items():
+            patches[(box.page_number, box.row_index, col_role)] = patched_text
+        repair_attempts.append({
+            "attempt": crop_count,
+            "page_number": box.page_number,
+            "row_index": box.row_index,
+            "kind": box.kind,
+            "column_role": box.column_role,
+            "cache_hit": cache_hit,
+            "status": "applied",
+            "patches": dict(row_patches),
+        })
+
+        reverified = reconcile_stage3(
+            geometry,
+            schema,
+            source_doc_id=current_report.source_doc_id,
+            entity_name=entity_name,
+            financial_year_start=financial_year_start,
+            financial_year_end=financial_year_end,
+            timestamp=timestamp,
+            cell_patches=patches,
+        )
+        if isinstance(reverified, TrialBalance):
+            return reverified
+        current_report = reverified
+
+    final_reason = (
+        f"Stage 3 tie-out failed after {crop_count}/{MAX_CROPS_PER_FILE} Stage 4 Vision crop(s): "
+        f"{current_report.rejection_reason}"
+    )
+    raise _fail_closed(
+        current_report,
+        layer="ingest",
+        nature="probabilistic_miss",
+        crop_count=crop_count,
+        repair_attempts=repair_attempts,
+        rejection_reason=final_reason,
+        failure_log_path=failure_log_path,
+    )
+
+
+def ingest_trial_balance(
+    path: str | Path,
+    *,
+    source_doc_id: str = "",
+    entity_name: str | None = None,
+    financial_year_start: date | None = None,
+    financial_year_end: date | None = None,
+    timestamp: datetime | None = None,
+    user_id: str | None = "system",
+    dpi: int = DEFAULT_SCANNED_DPI,
+    schema_cache: MutableMapping[str, object] | None = None,
+    schema_cache_dir: str | Path | None = None,
+    crop_cache: MutableMapping[str, object] | None = None,
+    crop_cache_dir: str | Path | None = None,
+    allow_ai: bool = True,
+    page_images: Mapping[int, Image.Image] | None = None,
+    failure_log_path: str | Path | None = None,
+    inference_metadata: dict[str, object] | None = None,
+) -> TrialBalance:
+    """Execute the unified 4-stage ingestion pipeline (Stage 1 -> Stage 2 -> Stage 3 -> optional Stage 4)."""
+    target = Path(path)
+    resolved_doc_id = source_doc_id.strip() or target.name
+
+    geometry = extract_document_geometry(target, dpi=dpi)
+    schema = map_column_schema(
+        geometry,
+        user_id=user_id,
+        source_doc_id=resolved_doc_id,
+        cache=schema_cache,
+        cache_dir=schema_cache_dir,
+        allow_ai=allow_ai,
+    )
+    if inference_metadata is not None and not (financial_year_start and financial_year_end):
+        if schema.metadata.get("fy_assumed"):
+            inference_metadata["fy_assumed"] = True
+
+    stage3_result = reconcile_stage3(
+        geometry,
+        schema,
+        source_doc_id=resolved_doc_id,
+        entity_name=entity_name,
+        financial_year_start=financial_year_start,
+        financial_year_end=financial_year_end,
+        timestamp=timestamp,
+    )
+    if isinstance(stage3_result, TrialBalance):
+        return stage3_result
+
+    return repair_stage4(
+        geometry,
+        schema,
+        stage3_result,
+        user_id=user_id,
+        entity_name=entity_name,
+        financial_year_start=financial_year_start,
+        financial_year_end=financial_year_end,
+        timestamp=timestamp,
+        allow_ai=allow_ai,
+        cache=crop_cache,
+        cache_dir=crop_cache_dir,
+        page_images=page_images,
+        failure_log_path=failure_log_path,
+    )

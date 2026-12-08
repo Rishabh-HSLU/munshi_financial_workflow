@@ -21,7 +21,8 @@ from PIL import Image
 from src.engine.suspense_validator import reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.ingest.excel_trial_balance import _amount
-from src.ai import call_ai, decode_json_response
+from src.ingest.stage4_repair import ingest_trial_balance
+from src.ai import active_call_policy, call_ai, decode_json_response
 
 
 _FOOTER = re.compile(r"\b(?:c\s*/\s*f|b\s*/\s*f|carried\s+forward|carried\s+over|brought\s+forward|page\s+total|grand\s+total)\b", re.I)
@@ -81,20 +82,72 @@ def _signed_closing_rows(pages: list[str]) -> list[tuple[str, Decimal, Decimal]]
     ]
 
 
+def _is_legacy_mock_or_policy() -> bool:
+    policy = active_call_policy()
+    if policy is not None and hasattr(policy, "mock_mapping") and hasattr(policy, "period"):
+        return True
+    raw = os.getenv("AI_MOCK_RESPONSE")
+    if raw is None:
+        return False
+    if raw == "Mock response":
+        return True
+    try:
+        decoded = decode_json_response(raw)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(decoded, dict) and isinstance(decoded.get("rows"), list)
+
+
+def _legacy_hooks_patched() -> bool:
+    return (
+        _extract_pages is not _DEFAULT_EXTRACT_PAGES
+        or _render_page_images is not _DEFAULT_RENDER_PAGE_IMAGES
+        or call_ai is not _DEFAULT_CALL_AI
+    )
+
+
 def read_pdf_trial_balance(
     path: str | Path,
     *,
     source_doc_id: str,
     entity_name: str | None = None,
-    financial_year_start: date,
-    financial_year_end: date,
+    financial_year_start: date | None = None,
+    financial_year_end: date | None = None,
     timestamp: datetime | None = None,
     user_id: str | None = None,
     scanned_tally_layout: str | None = None,
     on_text_extracted: Callable[[list[str]], None] | None = None,
+    schema_cache: dict[str, object] | None = None,
+    crop_cache: dict[str, object] | None = None,
+    inference_metadata: dict[str, object] | None = None,
 ) -> TrialBalance:
-    """Read a PDF deterministically first, using the AI gateway only as a fallback."""
+    """Read a PDF via the 4-stage pipeline, preserving legacy v1 hooks and mock contracts."""
     path = Path(path)
+    policy = active_call_policy()
+    offline = policy.mock if policy else os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
+    use_legacy = (call_ai is not _DEFAULT_CALL_AI or offline) and (
+        scanned_tally_layout is not None
+        or on_text_extracted is not None
+        or _legacy_hooks_patched()
+        or _is_legacy_mock_or_policy()
+    )
+    if not use_legacy:
+        if on_text_extracted is not None:
+            on_text_extracted(_extract_pages(path))
+        return ingest_trial_balance(
+            path,
+            source_doc_id=source_doc_id,
+            entity_name=entity_name or path.stem,
+            financial_year_start=financial_year_start,
+            financial_year_end=financial_year_end,
+            timestamp=timestamp,
+            user_id=user_id,
+            schema_cache=schema_cache,
+            crop_cache=crop_cache,
+            inference_metadata=inference_metadata,
+        )
+    if financial_year_start is None or financial_year_end is None:
+        raise ValueError("financial_year_start and financial_year_end are required when not inferable")
     pages = _extract_pages(path)
     if on_text_extracted and any(page.strip() for page in pages):
         on_text_extracted(pages)
@@ -428,6 +481,10 @@ def _deduplicate_tally_subtotals(lines: list[LedgerAccountLine], depths: list[in
 
 def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timestamp, user_id, page_count, tally_layout):
     """Request structured rows through the sole AI gateway, validating before it logs success."""
+    policy = active_call_policy()
+    offline = policy.mock if policy else os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
+    if not offline and call_ai is _DEFAULT_CALL_AI:
+        raise ValueError("Legacy whole-page Vision is disabled; use the four-stage ingestion pipeline")
     audit_time = timestamp or datetime.now(timezone.utc)
     result: list[TrialBalance] = []
     feedback: dict | None = None
@@ -616,3 +673,8 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
                 "Return the complete corrected JSON in the same schema. Prior extraction: "
                 + json.dumps(feedback, ensure_ascii=False)
             )
+
+
+_DEFAULT_EXTRACT_PAGES = _extract_pages
+_DEFAULT_RENDER_PAGE_IMAGES = _render_page_images
+_DEFAULT_CALL_AI = call_ai

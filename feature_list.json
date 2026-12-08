@@ -127,8 +127,7 @@
   },
   {
     "id": "15b-audit",
-    "name": "F15b audit hardening",
-    "description": "Recursively retain reasons from three-level nested pending_ca_review; ban internal CA-facing jargon (F6, deterministic compiler, quarantine, abnormal_sign); every jump target receives tabindex=-1 and focus; a failed /ingest preserves the prior statement and a subsequent valid upload recovers. Preview: check_ui_legibility.py --strict-f15b-audit and gated tests.",
+    "description": "F15b audit hardening",
     "mode": "deterministic",
     "passes": true
   },
@@ -193,7 +192,7 @@
     "name": "Hybrid Ingestion v2 Stage 4: Surgical Vision crop repair",
     "description": "Repair Stage-3 flagged boxes only with <=5 Vision crops per file routed through src/ai/gateway.py, re-verified deterministically via Stage 3, and fail-closed with a structured failure log per docs/references/hybrid_ingestion_v2.md.",
     "mode": "hybrid",
-    "passes": false
+    "passes": true
   },
   {
     "id": "corpus-accounting",

@@ -54,7 +54,8 @@ src/
 │   ├── pdf_trial_balance.py
 │   ├── stage1_geometry.py
 │   ├── stage2_schema.py
-│   └── stage3_reconcile.py
+│   ├── stage3_reconcile.py
+│   └── stage4_repair.py
 └── schema.py
 tests/
 └── fixtures/

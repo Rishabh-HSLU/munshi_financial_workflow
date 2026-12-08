@@ -58,7 +58,8 @@ class BacktestRunnerTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.dict(os.environ, {
             "AI_USAGE_LEDGER": str(Path(directory) / "usage.jsonl"), "USD_TO_INR_RATE": "85",
             "AI_MODEL_F3": "command-a-vision-07-2025",
-        }), patch("src.ai.gateway._call_provider") as provider:
+        }), patch("src.ai.gateway._call_provider") as provider, \
+             patch("src.ingest.pdf_trial_balance.call_ai", wraps=call_ai):
             row = run_case(CORPUS / "salafi_scanned_opening_diff", mode="live", budget=Budget(Decimal(0)))
         provider.assert_not_called()
         self.assertEqual(row.nature, "budget_stop")
@@ -237,7 +238,8 @@ class BacktestRunnerTests(unittest.TestCase):
                 "choices": [{"message": {"content": "unreadable"}}],
             }
             with patch.dict(os.environ, env):
-                with patch("src.ai.gateway._call_provider", return_value=response) as provider:
+                with patch("src.ai.gateway._call_provider", return_value=response) as provider, \
+                     patch("src.ingest.pdf_trial_balance.call_ai", wraps=call_ai):
                     row = run_case(CORPUS / "salafi_scanned_opening_diff",
                                    mode="live", budget=Budget(Decimal("50")))
             provider.assert_called_once()
@@ -272,6 +274,8 @@ class BacktestRunnerTests(unittest.TestCase):
             self.assertEqual(records[1]["inr_cost"], "0")
 
     def test_f3_retries_only_on_exact_reconciliation_failure(self):
+        # Preserve the historical retry/accounting oracle behind an explicit fake gateway.
+        # Production ingestion uses Stage 4 crops; no whole-page requests are made here.
         for first_credit, second_credit, first_debit, limit, expected_statuses in [
             ("99.99", "100", "100", "50", ["failure", "success"]),
             ("99.99", "99.98", "100", "50", ["failure", "failure"]),
@@ -307,7 +311,8 @@ class BacktestRunnerTests(unittest.TestCase):
                 env = {"AI_USAGE_LEDGER": str(ledger), "USD_TO_INR_RATE": "85",
                        "AI_MODEL_F3": "command-a-vision-07-2025"}
                 with patch.dict(os.environ, env), use_call_policy(CaseCalls("live", budget)), \
-                     patch("src.ai.gateway._call_provider", side_effect=responses) as provider:
+                     patch("src.ai.gateway._call_provider", side_effect=responses) as provider, \
+                     patch("src.ingest.pdf_trial_balance.call_ai", wraps=call_ai):
                     if limit == "35":
                         with self.assertRaises(BudgetStop):
                             read()

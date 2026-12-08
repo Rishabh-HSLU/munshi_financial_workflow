@@ -30,7 +30,7 @@ from src.engine.balance_sheet import (
 from src.engine.trial_balance import TrialBalance
 from src.export import ExportFormat, export_statement
 from src.export.presentation import Layout, Unit
-from src.ingest.excel_trial_balance import read_excel_trial_balance
+from src.ingest import Stage4RepairError, ingest_trial_balance
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 app = FastAPI()
@@ -133,6 +133,9 @@ def ingest(
                     output.write(chunk)
             today = datetime.now(ZoneInfo("Asia/Kolkata")).date()
             year = today.year if today.month >= 4 else today.year - 1
+            schema_cache: dict[str, object] = {}
+            crop_cache: dict[str, object] = {}
+            metadata: dict[str, object] = {}
             if extension == ".pdf":
                 text = run(["pdftotext", "-layout", str(path), "-"], capture_output=True, check=True).stdout.decode("utf-8")
                 dates = []
@@ -145,22 +148,57 @@ def ingest(
                 pairs = {(d, date(d.year + 1, 3, 31)) for d in dates
                          if (d.month, d.day) == (4, 1) and date(d.year + 1, 3, 31) in dates}
                 pair = next(iter(pairs)) if len(pairs) == 1 else None
-                fy_assumed = pair is None and not (financial_year_start and financial_year_end)
-                kwargs["financial_year_start"] = financial_year_start or (pair[0] if pair else date(year, 4, 1))
-                kwargs["financial_year_end"] = financial_year_end or (pair[1] if pair else date(year + 1, 3, 31))
-                result = read_pdf_trial_balance(path, user_id=user_id, **kwargs)
-            else:
-                metadata = {}
+                kwargs["financial_year_start"] = financial_year_start or (pair[0] if pair else None)
+                kwargs["financial_year_end"] = financial_year_end or (pair[1] if pair else None)
                 try:
-                    result = read_excel_trial_balance(path, inference_metadata=metadata, **kwargs)
+                    result = read_pdf_trial_balance(
+                        path,
+                        user_id=user_id,
+                        schema_cache=schema_cache,
+                        crop_cache=crop_cache,
+                        inference_metadata=metadata,
+                        **kwargs,
+                    )
                 except ValueError as exc:
                     if "required when not inferable" not in str(exc):
                         raise
                     fy_assumed = True
                     kwargs["financial_year_start"] = financial_year_start or date(year, 4, 1)
                     kwargs["financial_year_end"] = financial_year_end or date(year + 1, 3, 31)
-                    result = read_excel_trial_balance(path, **kwargs)
-                fy_assumed = fy_assumed or metadata.get("fy_assumed", False)
+                    result = read_pdf_trial_balance(
+                        path,
+                        user_id=user_id,
+                        schema_cache=schema_cache,
+                        crop_cache=crop_cache,
+                        **kwargs,
+                    )
+                fy_assumed = fy_assumed or bool(metadata.get("fy_assumed", False))
+            else:
+                try:
+                    result = ingest_trial_balance(
+                        path,
+                        user_id=user_id,
+                        schema_cache=schema_cache,
+                        crop_cache=crop_cache,
+                        inference_metadata=metadata,
+                        **kwargs,
+                    )
+                except ValueError as exc:
+                    if "required when not inferable" not in str(exc):
+                        raise
+                    fy_assumed = True
+                    kwargs["financial_year_start"] = financial_year_start or date(year, 4, 1)
+                    kwargs["financial_year_end"] = financial_year_end or date(year + 1, 3, 31)
+                    result = ingest_trial_balance(
+                        path,
+                        user_id=user_id,
+                        schema_cache=schema_cache,
+                        crop_cache=crop_cache,
+                        **kwargs,
+                    )
+                fy_assumed = fy_assumed or bool(metadata.get("fy_assumed", False))
+    except Stage4RepairError as exc:
+        return JSONResponse(status_code=422, content={"detail": str(exc), **exc.failure_record.to_dict()})
     except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return Response(trial_balance_json.dump_json(result), media_type="application/json",

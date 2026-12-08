@@ -164,7 +164,7 @@ _BALANCE_WORD_RE = re.compile(r"\b(?:balance|bal\.?)\b", re.I)
 _AMOUNT_WORD_RE = re.compile(r"\b(?:amount|amt\.?|rs\.?|inr)\b|[₹`]", re.I)
 _COMPARATIVE_HEADER_RE = re.compile(r"^(?:20\d{2}\s*[-–/]\s*(?:20)?\d{2}|(?:cy|py)|current\s+year|previous\s+year|prior\s+year|ltd\.?)$", re.I)
 _BANNER_SKIP_RE = re.compile(
-    r"^(?:trial\s+balance(?:\s+report)?|statement\s+of\s+trial\s+balance|financial\s+year.*|"
+    r"^(?:trial\s+balance(?:\s+report|\s+as\s+(?:at|on)\b.*)?|statement\s+of\s+trial\s+balance|financial\s+year.*|"
     r"as\s+(?:at|on)\b.*|for\s+the\s+year\b.*|page\s+\d.*|address\s*:.*|gstin\b.*|cin\b.*|pan\b.*|"
     r"illustration\s+\d+.*|you\s+are\s+required.*|solution\b.*)$",
     re.I,
@@ -381,7 +381,7 @@ def _extract_fy_and_entity(
     rows: tuple[GeoRow, ...],
     header_start_idx: int,
     header_end_idx: int,
-) -> tuple[str | None, date | None, date | None]:
+) -> tuple[str | None, date | None, date | None, bool]:
     banner_rows = rows[:header_start_idx]
     entity_name: str | None = None
     for row in banner_rows:
@@ -435,14 +435,14 @@ def _extract_fy_and_entity(
                     single_dates.append(parsed)
 
     if date_pairs:
-        return entity_name, date_pairs[-1][0], date_pairs[-1][1]
+        return entity_name, date_pairs[-1][0], date_pairs[-1][1], False
     if len(single_dates) >= 2 and single_dates[0] < single_dates[-1]:
-        return entity_name, single_dates[0], single_dates[-1]
+        return entity_name, single_dates[0], single_dates[-1], False
     if single_dates:
         end_d = single_dates[-1]
         start_y = end_d.year if end_d.month >= 4 else end_d.year - 1
-        return entity_name, date(start_y, 4, 1), date(start_y + 1, 3, 31)
-    return entity_name, None, None
+        return entity_name, date(start_y, 4, 1), date(start_y + 1, 3, 31), True
+    return entity_name, None, None, False
 
 
 @dataclass(frozen=True)
@@ -836,7 +836,7 @@ def _try_t_account_schema(
 
     header_start = band_rows[0].row_index
     header_end = band_rows[-1].row_index
-    entity_name, fy_start, fy_end = _extract_fy_and_entity(page.rows, header_start, header_end)
+    entity_name, fy_start, fy_end, fy_assumed = _extract_fy_and_entity(page.rows, header_start, header_end)
     sig = tuple(item.text for item, _ in items if item.text)
     return ColumnSchema(
         table_start=(page.page_number, page.rows[table_start_idx].row_index),
@@ -852,6 +852,7 @@ def _try_t_account_schema(
         fy_start=fy_start,
         fy_end=fy_end,
         header_rows=tuple((r.page_number, r.row_index) for r in band_rows),
+        metadata={"fy_assumed": True} if fy_assumed else {},
     )
 
 
@@ -1159,7 +1160,7 @@ def _try_single_table_schema(
 
     header_start = band_rows[0].row_index
     header_end = band_rows[-1].row_index
-    entity_name, fy_start, fy_end = _extract_fy_and_entity(page.rows, header_start, header_end)
+    entity_name, fy_start, fy_end, fy_assumed = _extract_fy_and_entity(page.rows, header_start, header_end)
     sig = tuple(item.text for item, _ in items if item.text)
     return ColumnSchema(
         table_start=(page.page_number, page.rows[table_start_idx].row_index),
@@ -1184,6 +1185,7 @@ def _try_single_table_schema(
         fy_start=fy_start,
         fy_end=fy_end,
         header_rows=tuple((r.page_number, r.row_index) for r in band_rows),
+        metadata={"fy_assumed": True} if fy_assumed else {},
     )
 
 
@@ -1498,7 +1500,8 @@ def _validate_llm_schema_payload(
 
     fy_start = _parse_iso_date_field(payload.get("fy_start"), "fy_start")
     fy_end = _parse_iso_date_field(payload.get("fy_end"), "fy_end")
-    det_entity, det_start, det_end = _extract_fy_and_entity(page.rows, start_pos, start_pos)
+    det_entity, det_start, det_end, det_assumed = _extract_fy_and_entity(page.rows, start_pos, start_pos)
+    fy_assumed = (fy_start is None or fy_end is None) and det_assumed
 
     schema = ColumnSchema(
         table_start=table_start,
@@ -1525,6 +1528,7 @@ def _validate_llm_schema_payload(
         fy_end=fy_end or det_end,
         header_rows=tuple(header_rows),
         cache_key=cache_key,
+        metadata={"fy_assumed": True} if fy_assumed else {},
     )
     return schema, None, payload
 

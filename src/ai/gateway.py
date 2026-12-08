@@ -74,6 +74,11 @@ class CallPolicy(Protocol):
 _call_policy: ContextVar[CallPolicy | None] = ContextVar("ai_call_policy", default=None)
 
 
+def active_call_policy() -> CallPolicy | None:
+    """Return the active ContextVar call policy, if any."""
+    return _call_policy.get()
+
+
 @contextmanager
 def use_call_policy(policy: CallPolicy):
     token = _call_policy.set(policy)
