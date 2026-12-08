@@ -33,3 +33,14 @@ class ClosureUI(unittest.TestCase):
  statement({sections:[],profit_and_loss:null,appropriation:node,final_ready_reasons:[],warnings:[]});
  assert.ok($('preview').children.some(e=>e.textContent==='P&L Appropriation Account'));
  ''')
+
+    def test_suggestion_rationale_scrubs_jargon_in_the_ledger_editor(self):
+        ui.ReviewEdgeCaseTests().run_ui(r'''
+ const name='F6 quarantine';tb={header:{},lines:[{account_name:name,current_year_debit:'1',current_year_credit:'0'}]};
+ $('adjustments').value='[]';$('partners').value='null';$('entity').value='proprietorship';
+ schemas={proprietorship:{heads:['Revenue'],sub_heads:['General']}};
+ suggestions=[{ledger_name:name,head:'Revenue',confidence:'0.9',rationale:'F6 deterministic compiler quarantine abnormal_contra_sign'}];
+ render();const cells=$('rows').children[0].children;
+ assert.ok(cells[0].children[0].textContent.startsWith(name+' · '));
+ assert.ok(!/F6|deterministic compiler|quarantine|abnormal_contra_sign/.test(cells[3].children[0].textContent));
+ ''')
