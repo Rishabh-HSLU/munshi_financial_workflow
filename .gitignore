@@ -5,3 +5,6 @@ __pycache__/
 
 /reports/
 /holdout_test/
+
+datasets/raw/
+datasets/synth/

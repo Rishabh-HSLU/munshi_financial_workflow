@@ -1,5 +1,17 @@
 # F11 client PDF backtest
 
+## Smoke fixtures (dev_corpus only)
+
+These lightweight fixtures are for fast offline testing. Full corpus runs use `MUNSHI_CORPUS_DIR`.
+
+| Filename | Manifest ID | Format | Scan/Digital | Entity Type | Size | SHA-256 |
+|----------|-------------|--------|--------------|-------------|------|---------|
+| TB014.pdf | TB014 | pdf | digital | Trust / Cultural NGO | 5.6K | `624b0c8250a9414e11ab85eba7bb46f90f068b1d54d72ba351ee82bf5744be57` |
+| TB020.pdf | TB020 | pdf | scanned | Educational Institute | 424K | `5d3e2c49fa531bb1971e70eaaec13e2609ea4c3aac890a3211e4af9bd607ff24` |
+| TB041.xlsx | TB041 | xlsx | digital | Jewellery Retail / SME (GST) | 5.7K | `14b409bf05d61b94b9fdec3daf5e7a3453d96ae2e5a76a3cd5e269a367750e2f` |
+
+**Note:** These are dev_corpus smoke fixtures only. Full corpus runs use `MUNSHI_CORPUS_DIR`.
+
 Run `./init.sh` for the full offline baseline. Run the corpus on its own from the project root with this command.
 
 ```bash
