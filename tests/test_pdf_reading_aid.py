@@ -55,3 +55,17 @@ class ReadingAidTests(unittest.TestCase):
                 with patch.object(pdf,'call_ai',side_effect=lambda messages,replies=replies,**kw: kw['validate_response'](json.dumps(next(replies)))), \
                      patch.object(pdf,'_extract_pages',return_value=['']),patch.object(pdf,'_render_page_images',return_value=[]):
                     existing.PdfTrialBalanceTests().read(scanned_tally_layout=layout)
+
+    def test_provider_view_trims_only_the_ocr_bounded_outer_margin(self):
+        sizes=[]
+        def guide(image):
+            view=image.copy();sizes.append(view.size)
+            view.info['reading_box']=(10,10,view.width-10,view.height-10)
+            view.putpixel((10,10),0)
+            return view
+        with patch.dict('os.environ',{'AI_PROVIDER':'live'}),patch.object(pdf,'_row_reading_view',side_effect=guide,create=True):
+            images=pdf._render_page_images(Path('tests/fixtures/multipage_trial_balance.pdf'),2,reading_view=True)
+        for part,(width,height) in zip(images,sizes,strict=True):
+            with Image.open(BytesIO(b64decode(part['image_url']['url'].split(',',1)[1]))) as image:
+                self.assertEqual(image.size,(width-20,height-20))
+                self.assertEqual(image.getpixel((0,0)),0)
