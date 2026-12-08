@@ -13,7 +13,7 @@ from src.ingest import pdf_trial_balance as pdf
 class ReadingAidTests(unittest.TestCase):
     def test_row_rules_separate_labels_and_closing_cells_without_hiding_ink(self):
         image=Image.new('L',(200,100),255)
-        image.putpixel((150,25),0);image.putpixel((150,65),0)
+        image.putpixel((150,25),0);image.putpixel((150,65),0);image.putpixel((199,46),0)
         before=image.tobytes()
         tsv=('block_num\tpar_num\tline_num\tleft\ttop\twidth\theight\ttext\n'
              '1\t1\t1\t10\t20\t50\t10\tFirst\n'
@@ -27,6 +27,7 @@ class ReadingAidTests(unittest.TestCase):
         self.assertEqual(result.size,image.size)
         self.assertEqual(result.getpixel((150,25)),0)
         self.assertEqual(result.getpixel((150,65)),0)
+        self.assertEqual(result.getpixel((199,46)),0)
         self.assertTrue(any(result.getpixel((100,y))<255 for y in range(33,60)))
 
     def test_missing_ocr_retains_original_scan(self):
