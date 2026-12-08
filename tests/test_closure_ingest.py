@@ -73,3 +73,23 @@ class ClosureIngest(unittest.TestCase):
             trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
                 financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
         self.assertEqual([r.account_name for r in trial.lines],['Bank','Debtors','Owner capital'])
+
+    def test_each_scanned_page_is_read_and_combined_before_reconciliation(self):
+        pages=[{'rows':[{'account_name':'Bank','debit':'10','credit':'0'}],'grand_total':None},
+               {'rows':[{'account_name':'Capital','debit':'0','credit':'10'}],
+                'grand_total':{'debit':'10','credit':'10'}}]
+        calls=[]
+        def gateway(messages,**kwargs):
+            images=[part for part in messages[0]['content'] if part['type']=='image_url']
+            self.assertEqual(len(images),1,'Read each page independently; never ignore later images')
+            kwargs['validate_response'](json.dumps(pages[len(calls)]));calls.append(images[0])
+        images=[{'type':'image_url','image_url':{'url':'page-one'}},
+                {'type':'image_url','image_url':{'url':'page-two'}}]
+        with patch('src.ingest.pdf_trial_balance._extract_pages',return_value=['','']), \
+             patch('src.ingest.pdf_trial_balance._render_page_images',return_value=images), \
+             patch('src.ingest.pdf_trial_balance._ocr_table_reference',return_value=''), \
+             patch('src.ingest.pdf_trial_balance.call_ai',side_effect=gateway):
+            trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
+                financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
+        self.assertEqual(len(calls),2)
+        self.assertEqual([r.account_name for r in trial.lines],['Bank','Capital'])
