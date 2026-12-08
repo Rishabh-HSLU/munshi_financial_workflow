@@ -186,7 +186,7 @@
     "name": "Hybrid Ingestion v2 Stage 3: Dedup, Grand Total & Decimal tie-out",
     "description": "Run INR 0 deterministic column projection, Opening Difference hard rejection, Grand Total-anchored table_end, bottom-up subtotal deduplication, exact Decimal tie-out, and Stage-4 flagged box emission per docs/references/hybrid_ingestion_v2.md. Stage 3 stays strictly AI/Cohere-free.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "ingest-v2-stage4",

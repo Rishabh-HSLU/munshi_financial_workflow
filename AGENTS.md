@@ -53,7 +53,8 @@ src/
 │   ├── excel_trial_balance.py
 │   ├── pdf_trial_balance.py
 │   ├── stage1_geometry.py
-│   └── stage2_schema.py
+│   ├── stage2_schema.py
+│   └── stage3_reconcile.py
 └── schema.py
 tests/
 └── fixtures/
