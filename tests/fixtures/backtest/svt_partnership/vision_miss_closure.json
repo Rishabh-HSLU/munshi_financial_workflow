@@ -1,0 +1,363 @@
+[
+  {
+    "rows": [
+      {
+        "account_name": "Capital Account",
+        "debit": "111162.00",
+        "credit": null
+      },
+      {
+        "account_name": "Reserves & Surplus",
+        "debit": "11162.00",
+        "credit": null
+      },
+      {
+        "account_name": "MANIKANDAN",
+        "debit": "5581.00",
+        "credit": null
+      },
+      {
+        "account_name": "RAMKUMAR",
+        "debit": "5581.00",
+        "credit": null
+      },
+      {
+        "account_name": "MANIKANDAN CAPITAL ACCOUNT",
+        "debit": "50000.00",
+        "credit": null
+      },
+      {
+        "account_name": "RAMKUMAR CAPITAL ACCOUNT",
+        "debit": "50000.00",
+        "credit": null
+      },
+      {
+        "account_name": "Current Liabilities",
+        "debit": "2132075.00",
+        "credit": null
+      },
+      {
+        "account_name": "Sundry Creditors",
+        "debit": "2099075.00",
+        "credit": null
+      },
+      {
+        "account_name": "OUTSTANDING EXP",
+        "debit": "29500.00",
+        "credit": null
+      },
+      {
+        "account_name": "RENT PAYABLE",
+        "debit": "3500.00",
+        "credit": null
+      },
+      {
+        "account_name": "Fixed Assets",
+        "debit": "8572.00",
+        "credit": null
+      },
+      {
+        "account_name": "COMPUTER",
+        "debit": "1904.00",
+        "credit": null
+      },
+      {
+        "account_name": "PRINTER",
+        "debit": "6668.00",
+        "credit": null
+      },
+      {
+        "account_name": "Current Assets",
+        "debit": "1773174.60",
+        "credit": null
+      },
+      {
+        "account_name": "Cash-in-hand",
+        "debit": "1581.00",
+        "credit": null
+      },
+      {
+        "account_name": "Bank Accounts",
+        "debit": "1741913.60",
+        "credit": null
+      },
+      {
+        "account_name": "RENTAL ADVANCE",
+        "debit": "25000.00",
+        "credit": null
+      },
+      {
+        "account_name": "TDS RECEIVABLES",
+        "debit": "4680.00",
+        "credit": null
+      },
+      {
+        "account_name": "Sales",
+        "debit": null,
+        "credit": "247500.00"
+      },
+      {
+        "account_name": "MOVEMENT CHARGES",
+        "debit": null,
+        "credit": "247500.00"
+      },
+      {
+        "account_name": "Purchase Accounts",
+        "debit": "247500.00",
+        "credit": null
+      },
+      {
+        "account_name": "MOVEMENT",
+        "debit": "247500.00",
+        "credit": null
+      },
+      {
+        "account_name": "Indirect Incomes",
+        "debit": null,
+        "credit": "977.00"
+      },
+      {
+        "account_name": "INTEREST FROM IT DEPARTMENT",
+        "debit": null,
+        "credit": "977.00"
+      },
+      {
+        "account_name": "INDIRECT EXPENSES",
+        "debit": "462467.40",
+        "credit": null
+      },
+      {
+        "account_name": "RENT",
+        "debit": "42000.00",
+        "credit": null
+      },
+      {
+        "account_name": "SALARY ACCOUNT",
+        "debit": "312000.00",
+        "credit": null
+      },
+      {
+        "account_name": "AUDIT FEES",
+        "debit": "29500.00",
+        "credit": null
+      },
+      {
+        "account_name": "BANK CHARGES",
+        "debit": "35.40",
+        "credit": null
+      },
+      {
+        "account_name": "BONUS",
+        "debit": "26000.00",
+        "credit": null
+      },
+      {
+        "account_name": "DEPRECIATION",
+        "debit": "2446.00",
+        "credit": null
+      },
+      {
+        "account_name": "EB CHARGES",
+        "debit": "20224.00",
+        "credit": null
+      },
+      {
+        "account_name": "Rates & Taxes",
+        "debit": "15040.00",
+        "credit": null
+      },
+      {
+        "account_name": "Telephone Allowance",
+        "debit": "15222.00",
+        "credit": null
+      },
+      {
+        "account_name": "Grand Total",
+        "debit": "2491714.00",
+        "credit": "2491714.00"
+      }
+    ],
+    "grand_total": {
+      "debit": "2491714.00",
+      "credit": "2491714.00"
+    }
+  },
+  {
+    "rows": [
+      {
+        "account_name": "Capital Account",
+        "debit": "111162.00",
+        "credit": null
+      },
+      {
+        "account_name": "Reserves & Surplus",
+        "debit": "11162.00",
+        "credit": null
+      },
+      {
+        "account_name": "MANIKANDAN",
+        "debit": "5581.00",
+        "credit": null
+      },
+      {
+        "account_name": "RAMKUMAR",
+        "debit": "5581.00",
+        "credit": null
+      },
+      {
+        "account_name": "MANIKANDAN CAPITAL ACCOUNT",
+        "debit": "50000.00",
+        "credit": null
+      },
+      {
+        "account_name": "RAMKUMAR CAPITAL ACCOUNT",
+        "debit": "50000.00",
+        "credit": null
+      },
+      {
+        "account_name": "Current Liabilities",
+        "debit": "2132075.00",
+        "credit": null
+      },
+      {
+        "account_name": "Sundry Creditors",
+        "debit": "2099075.00",
+        "credit": null
+      },
+      {
+        "account_name": "OUTSTANDING EXP",
+        "debit": "29500.00",
+        "credit": null
+      },
+      {
+        "account_name": "RENT PAYABLE",
+        "debit": "3500.00",
+        "credit": null
+      },
+      {
+        "account_name": "Fixed Assets",
+        "debit": "8572.00",
+        "credit": null
+      },
+      {
+        "account_name": "COMPUTER",
+        "debit": "1904.00",
+        "credit": null
+      },
+      {
+        "account_name": "PRINTER",
+        "debit": "6668.00",
+        "credit": null
+      },
+      {
+        "account_name": "Current Assets",
+        "debit": "1773174.60",
+        "credit": null
+      },
+      {
+        "account_name": "Cash-in-hand",
+        "debit": "1581.00",
+        "credit": null
+      },
+      {
+        "account_name": "Bank Accounts",
+        "debit": "1741913.60",
+        "credit": null
+      },
+      {
+        "account_name": "RENTAL ADVANCE",
+        "debit": "25000.00",
+        "credit": null
+      },
+      {
+        "account_name": "TDS RECEIVABLES",
+        "debit": "4680.00",
+        "credit": null
+      },
+      {
+        "account_name": "Sales",
+        "debit": "247500.00",
+        "credit": null
+      },
+      {
+        "account_name": "MOVEMENT CHARGES",
+        "debit": "247500.00",
+        "credit": null
+      },
+      {
+        "account_name": "Purchase Accounts",
+        "debit": "247500.00",
+        "credit": null
+      },
+      {
+        "account_name": "MOVEMENT",
+        "debit": "247500.00",
+        "credit": null
+      },
+      {
+        "account_name": "Indirect Incomes",
+        "debit": null,
+        "credit": "977.00"
+      },
+      {
+        "account_name": "INTEREST FROM IT DEPARTMENT",
+        "debit": null,
+        "credit": "977.00"
+      },
+      {
+        "account_name": "INDIRECT EXPENSES",
+        "debit": "462467.40",
+        "credit": null
+      },
+      {
+        "account_name": "RENT",
+        "debit": "42000.00",
+        "credit": null
+      },
+      {
+        "account_name": "SALARY ACCOUNT",
+        "debit": "312000.00",
+        "credit": null
+      },
+      {
+        "account_name": "AUDIT FEES",
+        "debit": "29500.00",
+        "credit": null
+      },
+      {
+        "account_name": "BANK CHARGES",
+        "debit": "35.40",
+        "credit": null
+      },
+      {
+        "account_name": "BONUS",
+        "debit": "26000.00",
+        "credit": null
+      },
+      {
+        "account_name": "DEPRECIATION",
+        "debit": "2446.00",
+        "credit": null
+      },
+      {
+        "account_name": "EB CHARGES",
+        "debit": "20224.00",
+        "credit": null
+      },
+      {
+        "account_name": "Rates & Taxes",
+        "debit": "15040.00",
+        "credit": null
+      },
+      {
+        "account_name": "Telephone Allowance",
+        "debit": "15222.00",
+        "credit": null
+      }
+    ],
+    "grand_total": {
+      "debit": "2491714.00",
+      "credit": "2491714.00"
+    }
+  }
+]

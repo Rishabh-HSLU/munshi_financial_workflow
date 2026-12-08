@@ -1,0 +1,222 @@
+[
+  {
+    "rows": [
+      {
+        "account_name": "Share Capital",
+        "depth": 1,
+        "closing": "7000000.00 Cr"
+      },
+      {
+        "account_name": "Current Liabilities",
+        "depth": 1,
+        "closing": "2180813.00 Cr"
+      },
+      {
+        "account_name": "Provisions",
+        "depth": 1,
+        "closing": "500000.00 Cr"
+      },
+      {
+        "account_name": "Provision for Auditor's Remuneration",
+        "depth": 2,
+        "closing": "70000.00 Cr"
+      },
+      {
+        "account_name": "Provision for Expenses",
+        "depth": 2,
+        "closing": "430000.00 Cr"
+      },
+      {
+        "account_name": "Provision for Legal & Professional Expenses",
+        "depth": 2,
+        "closing": "1574172.00 Cr"
+      },
+      {
+        "account_name": "Sundry Creditors",
+        "depth": 1,
+        "closing": "1574172.00 Cr"
+      },
+      {
+        "account_name": "INDE Corporate Services Pvt Ltd",
+        "depth": 2,
+        "closing": "1496822.00 Cr"
+      },
+      {
+        "account_name": "Sunil Kulshrestha & Associates",
+        "depth": 2,
+        "closing": "77350.00 Cr"
+      },
+      {
+        "account_name": "Legal and Professional Expense Payable",
+        "depth": 1,
+        "closing": "106641.00 Cr"
+      },
+      {
+        "account_name": "Withholding Tax Payable",
+        "depth": 1,
+        "closing": "7253554.00 Dr"
+      },
+      {
+        "account_name": "Current Assets",
+        "depth": 1,
+        "closing": "6997616.00 Dr"
+      },
+      {
+        "account_name": "Bank Accounts",
+        "depth": 2,
+        "closing": "6997616.00 Dr"
+      },
+      {
+        "account_name": "Deutsche Bank",
+        "depth": 3,
+        "closing": "6997616.00 Dr"
+      },
+      {
+        "account_name": "Input GST recoverable",
+        "depth": 2,
+        "closing": "255938.00 Dr"
+      },
+      {
+        "account_name": "Indirect Expenses",
+        "depth": 1,
+        "closing": "1408675.00 Dr"
+      },
+      {
+        "account_name": "Legal & Consultancy expenses",
+        "depth": 2,
+        "closing": "1335675.00 Dr"
+      },
+      {
+        "account_name": "Remuneration to Auditors-Audit Fees",
+        "depth": 2,
+        "closing": "50000.00 Dr"
+      },
+      {
+        "account_name": "Remuneration to Auditors-Taxation and Other Matters",
+        "depth": 2,
+        "closing": "20000.00 Dr"
+      },
+      {
+        "account_name": "ROC Filing Fees",
+        "depth": 2,
+        "closing": "3000.00 Dr"
+      },
+      {
+        "account_name": "Profit & Loss A/c",
+        "depth": 1,
+        "closing": "518584.00 Dr"
+      }
+    ],
+    "grand_total": null
+  },
+  {
+    "rows": [
+      {
+        "account_name": "Share Capital",
+        "depth": 1,
+        "closing": "7000000.00 Cr"
+      },
+      {
+        "account_name": "Current Liabilities",
+        "depth": 1,
+        "closing": "2180813.00 Cr"
+      },
+      {
+        "account_name": "Provisions",
+        "depth": 1,
+        "closing": "500000.00 Cr"
+      },
+      {
+        "account_name": "Provision for Auditor's Remuneration",
+        "depth": 2,
+        "closing": "70000.00 Cr"
+      },
+      {
+        "account_name": "Provision for Expenses",
+        "depth": 2,
+        "closing": "430000.00 Cr"
+      },
+      {
+        "account_name": "Provision for Legal & Professional Expenses",
+        "depth": 2,
+        "closing": "1574172.00 Cr"
+      },
+      {
+        "account_name": "Sundry Creditors",
+        "depth": 1,
+        "closing": "1574172.00 Cr"
+      },
+      {
+        "account_name": "INDE Corporate Services Pvt Ltd",
+        "depth": 2,
+        "closing": "1496822.00 Cr"
+      },
+      {
+        "account_name": "Sunil Kulshreshtha & Associates",
+        "depth": 2,
+        "closing": "77350.00 Cr"
+      },
+      {
+        "account_name": "Legal and Professional Expense Payable",
+        "depth": 1,
+        "closing": "106641.00 Cr"
+      },
+      {
+        "account_name": "Withholding Tax Payable",
+        "depth": 1,
+        "closing": "725354.00 Dr"
+      },
+      {
+        "account_name": "Current Assets",
+        "depth": 1,
+        "closing": "7253554.00 Dr"
+      },
+      {
+        "account_name": "Bank Accounts",
+        "depth": 2,
+        "closing": "6997616.00 Dr"
+      },
+      {
+        "account_name": "Deutsche Bank",
+        "depth": 3,
+        "closing": "6997616.00 Dr"
+      },
+      {
+        "account_name": "Input GST recoverable",
+        "depth": 2,
+        "closing": "255938.00 Dr"
+      },
+      {
+        "account_name": "Indirect Expenses",
+        "depth": 1,
+        "closing": "1408675.00 Dr"
+      },
+      {
+        "account_name": "Legal & Consultancy expenses",
+        "depth": 2,
+        "closing": "1335675.00 Dr"
+      },
+      {
+        "account_name": "Remuneration to Auditors-Audit Fees",
+        "depth": 2,
+        "closing": "50000.00 Dr"
+      },
+      {
+        "account_name": "Remuneration to Auditors-Taxation and Other Matters",
+        "depth": 2,
+        "closing": "20000.00 Dr"
+      },
+      {
+        "account_name": "ROC Filing Fees",
+        "depth": 2,
+        "closing": "3000.00 Dr"
+      },
+      {
+        "account_name": "Profit & Loss A/c",
+        "depth": 1,
+        "closing": "518584.00 Dr"
+      }
+    ],
+    "grand_total": null
+  }
+]
