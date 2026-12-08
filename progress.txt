@@ -1,11 +1,12 @@
 # Current State
 
-- Baseline `abbfe90`; closure loop authorized: separate harness/source commits, INR 150 maximum NEW Cohere spend, at most two live batches. Known cumulative F12 INR 106.336487500 before this loop; historical unpriced records remain preserved.
-- F1–F12, F14a/b, F15/a/b/audit/c, appropriation, cash-flow and Track 6 active. F13 parked; corpus-accounting hybrid pending three skips and live verification of three valid PDFs.
-- Mock baseline 6/8: missing MES continuation and unverified Apeejay mock scans are explicit fixture limitations. Latest full live 4/7 valid; pending SVT, Picard and Apeejay. Reference-image changes predate this loop and must remain untouched.
+- Baseline `abbfe90`; source audit closure `10516eb` verified offline. INR 150 maximum NEW Cohere spend, at most two live batches; existing F12 ledger and historical unpriced override preserved. Known cumulative before closure INR 106.336487500; new live INR 0 before batch 1.
+- F1–F12, F14a/b, F15/a/b/audit/c, appropriation, cash-flow and Track 6 active. F13 parked; corpus-accounting hybrid pending live verification and three catalog-gated tests (all three pass in preview).
+- Full gate reports/closure_init_4.log exited 0: 235 tests, three pending skips, 35/35 stress datasets, active statutory 14a/14b and all sensors green. Mock baseline 6/8: MES continuation and Apeejay verified mock rows remain explicit fixture limitations. Chrome reports/closure_chrome_pre_live.log: 39 checks, real expected /ingest 422 retained, zero unexpected errors; screenshots inspected.
+- Reference-image staging/deletions predate this loop and remain untouched. Static UI 393 lines/3 files; AGENTS 108 lines. Start live diagnosis from reports/backtest_latest.json and linked reports/debug traces.
 
 # Recent Milestones
 
-- Offline audit implementation: 14 focused regressions green; Chrome interactions green, expected ASGI 422 merge defect isolated in sensor; full baseline underway. INR 0 new live spend.
-- Closure harness preparation (2026-12-08): new audit regressions and strengthened Chrome evidence prepared before any source edit; execution evidence follows. INR 0 new live spend.
-- Prior live closeout: `abbfe90`, INR 30.728562500 new known, cumulative INR 106.336487500 known; no new unknown usage or outstanding reservations.
+- Offline verification (2026-12-08): source `10516eb` follows separate harness commits `8143bfd` through `3356e53`. Nineteen focused closure regressions pass, including 40 Hypothesis comparative examples; full init green, company convergence zero assertions and rendered pages inspected, corpus preview 3/3 green. Corrected mock whole-document replay duplication and separated cash-flow bold fonts from border rules during validation; no repeated unresolved blocker.
+- Audit closure implementation: exact comparative cash bridge, disjoint interest classification and non-cash disclosures, non-current tax and deferred-tax benefits; appropriation formula links/drawings labels/UI preview; scaled cash-flow casting warnings/bold totals; visible ledger row after Escape, CA wording with verbatim names, explicit journal types/unique IDs; time cells/wrapped adjusted Excel headers and scanned page coverage/empty-name retry/group deduplication.
+- Prior live closeout: `abbfe90`, INR 30.728562500 new known, cumulative INR 106.336487500 known; no new unknown usage or outstanding reservations. Current live targets: SVT, Picard, Apeejay; no new call before verified source commit.
