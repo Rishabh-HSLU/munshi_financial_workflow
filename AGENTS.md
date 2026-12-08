@@ -51,7 +51,8 @@ src/
 ├── ingest/
 │   ├── __init__.py
 │   ├── excel_trial_balance.py
-│   └── pdf_trial_balance.py
+│   ├── pdf_trial_balance.py
+│   └── stage1_geometry.py
 └── schema.py
 tests/
 └── fixtures/

@@ -172,7 +172,7 @@
     "name": "Hybrid Ingestion v2 Stage 1: Per-page (x, y) geometry",
     "description": "Extract INR 0 per-page (x, y) geometry (pymupdf digital with stamp/watermark removal, Poppler + Tesseract TSV scanned clustering, and Excel grid projection) emitting GeoRow bounding boxes and indent_x per docs/references/hybrid_ingestion_v2.md. Stage 1 stays strictly AI/Cohere-free.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "ingest-v2-stage2",
