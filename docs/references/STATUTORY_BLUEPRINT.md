@@ -34,9 +34,9 @@ Every derived or adjusted face figure references a numbered Note or Working Note
 - On the Statement of P&L or Income & Expenditure page, include the accompanying Notes integral-part line, double-underline the final Net Profit / (Loss) or Net Surplus / (Deficit) grand total, and provide both CA and management signature blocks.
 - Print “Page X of Y” in the footer of every page.
 
-## Pending P&L Appropriation and Cash Flow gates
+## Active P&L Appropriation and Cash Flow gates
 
-These are implementation contracts, parked until their catalog entries pass.
+These implementation contracts are active: both catalog entries pass.
 Preview with `uv run python -m checks.overnight_gate --strict pl-appropriation`
 or `--strict cash-flow`; `statutory_gate` also enforces activated entries.
 To preview the gated Hypothesis or corpus tests before activation, set

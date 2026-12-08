@@ -1,0 +1,62 @@
+"""Audit regressions for wrapped headers, time cells and scan retries."""
+from datetime import date, time
+from decimal import Decimal as D
+from io import BytesIO
+import json
+from pathlib import Path
+import unittest
+from unittest.mock import patch
+from fastapi.testclient import TestClient
+from openpyxl import Workbook
+from src.api.main import app
+from src.ingest.pdf_trial_balance import read_pdf_trial_balance, _deduplicate_tally_subtotals
+from src.engine.trial_balance import LedgerAccountLine
+from datetime import datetime, timezone
+
+
+class ClosureIngest(unittest.TestCase):
+    def test_time_serial_never_becomes_a_financial_year_date(self):
+        book=Workbook();sheet=book.active
+        sheet.append(['Trial Balance as at',date(2024,3,31)])
+        sheet.append(['Printed at',time(18,35)])
+        # Date/time combined formatting used by publisher exports, including serial < 1.
+        sheet['B2'].number_format='dd/mm/yyyy hh:mm'
+        sheet.append(['Account\nName','Closing\nDebit','Closing\nCredit'])
+        sheet.append(['Bank','100','0']);sheet.append(['Capital','0','100'])
+        data=BytesIO();book.save(data)
+        result=TestClient(app).post('/ingest',files={'file':('wrapped.xlsx',data.getvalue())})
+        self.assertEqual(result.status_code,200,result.text)
+        self.assertEqual(result.json()['header']['financial_year_end'],'2024-03-31')
+
+    def test_sales_group_with_one_child_is_removed_but_standalone_sales_kept(self):
+        now=datetime.now(timezone.utc)
+        rows=[LedgerAccountLine(n,D(dr),D(cr),'generated',now) for n,dr,cr in
+              [('Bank','100','0'),('Sales','0','100'),('Retail sales','0','100')]]
+        self.assertEqual([r.account_name for r in _deduplicate_tally_subtotals(rows,[0,0,1])],['Bank','Retail sales'])
+        self.assertEqual(len(_deduplicate_tally_subtotals(rows[:2],[0,0])),2)
+
+    def test_empty_scan_name_is_retried_with_structured_feedback(self):
+        valid={'rows':[{'account_name':'Bank','debit':'10','credit':'0'},
+                       {'account_name':'Capital','debit':'0','credit':'10'}]}
+        invalid={'rows':[{'account_name':'','debit':'10','credit':'0'}]}
+        calls=[]
+        def gateway(messages, **kwargs):
+            calls.append(messages[0]['content'][0]['text'])
+            kwargs['validate_response'](json.dumps(invalid if len(calls)==1 else valid))
+        with patch('src.ingest.pdf_trial_balance._extract_pages',return_value=['']), \
+             patch('src.ingest.pdf_trial_balance._render_page_images',return_value=[]), \
+             patch('src.ingest.pdf_trial_balance.call_ai',side_effect=gateway):
+            trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
+                financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
+        self.assertEqual(len(trial.lines),2)
+        self.assertEqual(len(calls),2)
+        self.assertIn('account_name',calls[1])
+
+    def test_multipage_text_table_repeated_headers_do_not_become_names(self):
+        pages=['Particulars  Closing Balance\nBank  10 Dr\nCarried Over  10 Dr',
+               'Generated business\nTrial Balance\nParticulars  Closing Balance\nCapital  10 Cr\nGrand Total  10']
+        with patch('src.ingest.pdf_trial_balance._extract_pages',return_value=pages), \
+             patch('src.ingest.pdf_trial_balance.call_ai',side_effect=AssertionError('text must stay offline')):
+            trial=read_pdf_trial_balance(Path('generated.pdf'),source_doc_id='scan',
+                financial_year_start=date(2025,4,1),financial_year_end=date(2026,3,31))
+        self.assertEqual([r.account_name for r in trial.lines],['Bank','Capital'])

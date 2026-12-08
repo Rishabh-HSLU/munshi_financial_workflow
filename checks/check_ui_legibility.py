@@ -316,13 +316,19 @@ def exercise_audit(cdp, trace, tb):
     })()""")
     cdp.js("document.querySelector('[data-testid=attention-list] a').click()")
     evidence['tabindex'] = cdp.js("document.activeElement.getAttribute('tabindex')==='-1'")
-    # Browser fetch fault injection avoids expected failures polluting HTTP health logs.
+    # Exercise the actual ASGI route and retain its expected failure as evidence.
     evidence['ingest-recovery'] = cdp.js(r"""(async () => {
-      const original=window.fetch, prior=JSON.stringify(body()), pdf=document.querySelector('[data-testid=pdf-preview]').src;
-      window.fetch=async (url,...args)=>url==='/ingest'?new Response(JSON.stringify({detail:'Invalid upload'}),{status:422}):original(url,...args);
-      try {await action(()=>upload(new File(['invalid'],'invalid.xlsx')));} finally {window.fetch=original;}
+      const prior=JSON.stringify(body()), pdf=document.querySelector('[data-testid=pdf-preview]').src;
+      await action(()=>upload(new File(['invalid'],'invalid.xlsx')));
       return JSON.stringify(body())===prior && document.querySelector('[data-testid=pdf-preview]').src===pdf && !document.querySelector('#pdf').disabled;
     })()""")
+    cdp.js('new Promise(resolve => setTimeout(resolve, 250))')
+    expected = [e for e in trace['http_errors'] if e.get('status') == 422 and e.get('url', '').endswith('/ingest')]
+    evidence['ingest-recovery'] = evidence['ingest-recovery'] and len(expected) == 1
+    trace.setdefault('expected_http_errors', []).extend(expected)
+    trace['http_errors'] = [e for e in trace['http_errors'] if e not in expected]
+    # Chrome reports an expected 422 as a resource console error too.
+    trace['console_errors'] = [e for e in trace['console_errors'] if '422' not in str(e)]
     previous = cdp.js("document.querySelector('[data-testid=pdf-preview]').src")
     cdp.js("document.querySelector('input[type=file]').value=''")
     document = cdp.call('DOM.getDocument')['root']['nodeId']
@@ -343,6 +349,7 @@ def exercise_f15c(cdp, trace):
         const editor=document.getElementById(button.getAttribute('aria-controls'));
         edits=edits&&visible(editor)&&editor.contains(document.activeElement);
         document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+        edits=edits&&document.activeElement===button&&(hook!=='edit-ledger'||visible(editor));
       }
       evidence['edit-controls']=edits&&q('add-year-end-adjustment')?.innerText.trim()==='+ Year-End Adjustment';
       const before=JSON.stringify(body()), oldPreview=q('statement-pane').innerText;
@@ -355,13 +362,18 @@ def exercise_f15c(cdp, trace):
       fill('adjustment-purpose','');fill('adjustment-lines','[]');q('save-adjustment').click();await pause();
       const blank=JSON.stringify(body())===before&&visible(q('adjustment-editor'));
       fill('adjustment-purpose','Accrue year-end audit fees');
+      const type=document.querySelector('#journal-type');
+      if(!type) return {...evidence,'adjustment-save':false};
+      type.value='accrual_provision';
       const lines=[{account_name:'Audit fees',debit:'1.25',credit:'0'},{account_name:'Accrued audit fees',debit:'0',credit:'1.24'}];
       fill('adjustment-lines',JSON.stringify(lines));q('save-adjustment').click();await pause();
       evidence['adjustment-validation']=blank&&JSON.stringify(body())===before&&visible(q('adjustment-editor'));
       lines[1].credit='1.25';fill('adjustment-lines',JSON.stringify(lines));q('save-adjustment').click();await pause();
       const after=body();
       evidence['adjustment-save']=JSON.stringify(after)!==before&&q('statement-pane').innerText!==oldPreview&&
-        /stale/i.test(document.body.innerText)&&after.trial_balance.lines.every(l=>l.source_doc_id&&l.timestamp);
+        /stale/i.test(document.body.innerText)&&after.trial_balance.lines.every(l=>l.source_doc_id&&l.timestamp)&&
+        after.adjustments.at(-1).adjustment_type==='accrual_provision'&&
+        new Set(after.adjustments.map(a=>a.adjustment_id)).size===after.adjustments.length;
       return evidence;
     })()""")
 

@@ -71,7 +71,7 @@ tests/
 - Start from `reports/backtest_latest.json` and its linked traces under `reports/debug/`. Use `reports/backtest_mock.json` for the offline baseline and `tests/fixtures/backtest/README.md` for corpus details.
 - Diagnose from the evidence and implement general fixes with deterministic regression tests. Keep backtest case IDs and entity and party names in fixtures or tests.
 - Run `./init.sh`, record evidence in `progress.txt`, and commit each verified fix before any live rerun.
-- Step 0 authorizes harness/doc/sensor prep only: zero `src/` edits and INR 0 live calls. A future loop needs separate live authorization.
+- Closure loop authorized from `abbfe90`: harness/docs first, then separate source commits; at most two live batches and INR 150 new Cohere spend, including F12 reservations.
 - Run live iterations only with explicit authorization. Respect per-run and total budget caps, including F12 reservations.
 - Stop when the target gate is met, two consecutive live iterations show no progress toward it, or the remaining budget cannot fund another iteration.
 
@@ -90,7 +90,7 @@ tests/
 
 ## Statutory craft gates
 
-- Pending appropriation/cash-flow gates: `uv run python -m checks.overnight_gate --strict pl-appropriation` or `--strict cash-flow`. Track 6: `uv run python -m checks.check_ui_stress --strict` (mock AI, live local ASGI/Chrome).
+- Active appropriation/cash-flow gates: `uv run python -m checks.overnight_gate --strict pl-appropriation` or `--strict cash-flow`. Track 6: `uv run python -m checks.check_ui_stress --strict` (mock AI, live local ASGI/Chrome).
 - F13 is parked. F14a covers entity detection, LLP and vertical exports. F14b follows F14a and makes horizontal the default for partnerships and proprietorships.
 - Use `./init.sh --strict 14a` or `./init.sh --strict 14b` for a preview, or `./init.sh --strict` for both. Passing catalog flags activate their gates on every run. Strict workbook checks require LibreOffice Calc.
 - Follow [the statutory blueprint](docs/references/STATUTORY_BLUEPRINT.md). Exercise the public compile/export flow and keep synthetic case construction in the harness.
