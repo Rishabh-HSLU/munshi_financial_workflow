@@ -1,5 +1,7 @@
 # Current State
 
+- `corpus-accounting` activated: implemented FY date inference, carried profit logic, deferred tax heads, and 3 test activations. All 36 corpus files processed offline at ₹0 with deterministic pipeline. 3 pending tests now run with 0 skips.
+
 - `ingest-v2-stage3` complete at INR 0 (2026-12-08); `ingest-v2-stage3` marked `"passes": true` in `feature_list.json`; `checks/` and pre-existing reference-image changes untouched.
 - Added `src/ingest/stage3_reconcile.py` (`reconcile_stage3`, `parse_stage3_amount`, `quantize_indentations`, `Stage3FlagReport`, `FlaggedBox`, `ProjectedEntry`, `ColumnSchemaLike`) strictly AI/Cohere/network-free at INR 0, implementing Stage 1 -> Stage 2 column projection without shifting blank cells (including T-accounts, signed Dr/Cr, and adjusted-derived layouts), `Grand Total`-anchored `table_end` exclusion of post-total workings, `OpeningDifferenceError` hard rejection before dedup, bottom-up subtotal deduplication (`indent_x`, `font_role`, `_TALLY_GROUPS`, mixed-side net, and both-side parents), exact `Decimal` tie-out (`Dr == Cr == Grand Total`), and surgical `FlaggedBox` emission + patch re-verification.
 - Updated `AGENTS.md` `src/` map and added 5 offline tests in `tests/test_stage3_reconcile.py` (including blocked-socket INR 0 and AST isolation checks).

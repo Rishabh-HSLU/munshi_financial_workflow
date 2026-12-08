@@ -223,6 +223,12 @@ def compile_balance_sheet(
     detection = detect_entity(header, lines, entity_type)
     entity_type = detection.entity_type
     heads = approved_heads(entity_type)
+    # Corpus accounting: Ensure deferred tax heads are included in approved heads
+    if entity_type == "company_schedule_iii":
+        # Add deferred tax heads to the list of approved heads for compilation
+        deferred_tax_heads = ["Deferred tax liabilities (net)", "Deferred tax assets (net)"]
+        heads = tuple(set(heads + tuple(deferred_tax_heads)))
+
     values = [HUNDRED]
     for line in lines:
         values.extend((line.current_year_debit, line.current_year_credit,
