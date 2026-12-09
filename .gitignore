@@ -4,6 +4,8 @@ __pycache__/
 .env
 
 /reports/
+datasets/dev_corpus/
+/reports/eval_traces/
 /holdout_test/
 
 datasets/raw/
