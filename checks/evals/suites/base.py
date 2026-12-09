@@ -7,10 +7,11 @@ methods for loading test cases and executing them.
 
 from __future__ import annotations
 
-from typing import Dict, List, Any, Optional
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi.testclient import TestClient
 
@@ -24,56 +25,41 @@ class BaseSuite:
     - run(self, test_case: Dict[str, Any], mode: str, test_client: Optional[TestClient]) -> Dict[str, Any]
     """
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.name = ""
         self.description = ""
 
     @property
     def test_data_dir(self) -> Path:
-        """Default directory for test data"""
+        """Default directory for test data."""
         return Path("datasets/dev_corpus")
 
     def load_test_cases(self, mode: str) -> List[Dict[str, Any]]:
-        """Load test cases for the suite.
-
-        Args:
-            mode: Test mode (mock/live)
-
-        Returns:
-            List of test case dictionaries
-        """
+        """Load test cases for the suite."""
         raise NotImplementedError("Subclasses must implement load_test_cases")
 
-    def run(self, test_case: Dict[str, Any], mode: str, test_client: Optional[TestClient]) -> Dict[str, Any]:
-        """Run a single test case.
-
-        Args:
-            test_case: Test case configuration
-            mode: Test mode (mock/live)
-            test_client: FastAPI TestClient instance for live mode
-
-        Returns:
-            Test result dictionary
-        """
+    def run(
+        self,
+        test_case: Dict[str, Any],
+        mode: str,
+        test_client: Optional[TestClient] = None,
+    ) -> Dict[str, Any]:
+        """Run a single test case."""
         raise NotImplementedError("Subclasses must implement run")
 
     def _load_pdf_content(self, pdf_path: Path) -> Dict[str, Any]:
-        """Load PDF content and compute hash.
-
-        Returns:
-            Dictionary with content, hash, and metadata
-        """
+        """Load PDF bytes and compute SHA-256 digest."""
         try:
-            content = pdf_path.read_text(encoding="utf-8")
-        except Exception as e:
-            content = f""
-            print(f"Error reading {pdf_path}: {e}")
-        hash_digest = hashlib.sha256(content.encode()).hexdigest()
+            raw = pdf_path.read_bytes()
+        except Exception as exc:
+            raw = b""
+            print(f"Error reading {pdf_path}: {exc}")
+        hash_digest = hashlib.sha256(raw).hexdigest()
         return {
-            "content": content,
+            "bytes": raw,
             "hash": hash_digest,
             "path": str(pdf_path),
-            "size": len(content),
+            "size": len(raw),
         }
 
     def _make_request(
@@ -81,27 +67,56 @@ class BaseSuite:
         test_client: TestClient,
         method: str,
         path: str,
-        data: Dict[str, Any] = None,
+        data: Optional[Dict[str, Any]] = None,
+        *,
+        params: Optional[Dict[str, Any]] = None,
+        files: Optional[Dict[str, Any]] = None,
+        form_data: Optional[Dict[str, Any]] = None,
         expected_status: Optional[int] = None,
     ) -> Dict[str, Any]:
-        """Make HTTP request through TestClient.
+        """Make HTTP request through FastAPI TestClient safely for JSON and binary responses."""
+        del expected_status
+        kwargs: Dict[str, Any] = {}
+        if params is not None:
+            kwargs["params"] = params
+        if files is not None:
+            kwargs["files"] = files
+            if form_data is not None:
+                kwargs["data"] = form_data
+        elif form_data is not None:
+            kwargs["data"] = form_data
+        elif data is not None:
+            kwargs["json"] = data
 
-        Returns:
-            Response dictionary with status, content, and metadata
-        """
         try:
-            response = getattr(test_client, method.lower())(path, json=data)
-            return {
+            response = test_client.request(method.upper(), path, **kwargs)
+            content_type = response.headers.get("content-type", "")
+            parsed_content: Any = None
+            raw_bytes: Optional[bytes] = None
+            if response.status_code != 204:
+                if "application/json" in content_type:
+                    try:
+                        parsed_content = response.json()
+                    except json.JSONDecodeError:
+                        parsed_content = {"raw_text": response.text[:1000]}
+                elif content_type.startswith("text/"):
+                    parsed_content = response.text
+                else:
+                    raw_bytes = response.content
+            result: Dict[str, Any] = {
                 "status": response.status_code,
-                "content": response.json() if response.status_code != 204 else None,
+                "content": parsed_content,
                 "headers": dict(response.headers),
-                "request_data": data,
             }
-        except Exception as e:
+            if raw_bytes is not None:
+                result["raw_bytes"] = raw_bytes
+            return result
+        except Exception as exc:
             return {
                 "status": 500,
-                "error": str(e),
-                "request_data": data,
+                "error": str(exc),
+                "content": None,
+                "headers": {},
             }
 
     def _grade_response(
@@ -109,28 +124,22 @@ class BaseSuite:
         test_case: Dict[str, Any],
         response: Dict[str, Any],
     ) -> Tuple[bool, List[str], Dict[str, Any]]:
-        """Grade a single API response.
-
-        Returns:
-            Tuple of (passed, error_messages, grading_details)
-        """
+        """Grade a single API response."""
+        del test_case
         passed = True
-        errors = []
-        details = {
+        errors: List[str] = []
+        details: Dict[str, Any] = {
             "checks": {},
             "raw_response": response,
         }
-
-        # Default checks for all responses
         if "status" not in response:
             passed = False
             errors.append("Missing status code in response")
         else:
             details["checks"]["has_status"] = True
-
         return passed, errors, details
 
     def _generate_trace_id(self, test_id: str) -> str:
         """Generate a unique trace ID for the test case."""
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S_%f")
         return f"{test_id}_{timestamp}"

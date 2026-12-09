@@ -8,7 +8,7 @@ logic for a specific type of evaluation.
 
 import importlib
 import pkgutil
-from typing import Dict, List, Any
+from typing import Dict
 
 from .base import BaseSuite
 
@@ -16,24 +16,24 @@ from .base import BaseSuite
 suites: Dict[str, BaseSuite] = {}
 
 
-def register_suite(suite_cls: type, quiet: bool = False) -> None:
+def register_suite(suite_cls: type, quiet: bool = True) -> None:
     """Register a suite class in the global registry."""
-    if not issubclass(suite_cls, BaseSuite):
+    if not isinstance(suite_cls, type) or not issubclass(suite_cls, BaseSuite):
         raise ValueError("Suite class must inherit from BaseSuite")
     suite = suite_cls()
     suites[suite.name] = suite
-    print(f"Registered suite: {suite.name}")
+    if not quiet:
+        print(f"Registered suite: {suite.name}")
 
 
 def get_suite(name: str) -> BaseSuite:
     """Retrieve a suite by name from the registry."""
     if name not in suites:
-        # Attempt to auto-load from suites package
         try:
             module_name = f".{name}"
             module = importlib.import_module(module_name, package=__package__)
             if hasattr(module, "suite_cls"):
-                register_suite(module.suite_cls)
+                register_suite(module.suite_cls, quiet=True)
                 return suites[name]
         except Exception:
             pass
@@ -43,13 +43,27 @@ def get_suite(name: str) -> BaseSuite:
 
 def discover_suites() -> None:
     """Auto-discover suite modules in this package."""
-    package = __import__(__name__)
     for _, name, is_pkg in pkgutil.iter_modules(__path__):
-        if not is_pkg:
-            module_path = f"{__name__}.{name}"
-            try:
-                module = importlib.import_module(module_path)
-                if hasattr(module, "suite_cls"):
-                    register_suite(module.suite_cls)
-            except Exception as e:
-                print(f"Failed to load suite module {name}: {e}")
+        if is_pkg or name == "base":
+            continue
+        module_path = f"{__name__}.{name}"
+        try:
+            module = importlib.import_module(module_path)
+            if hasattr(module, "suite_cls"):
+                register_suite(module.suite_cls, quiet=True)
+        except Exception as exc:
+            print(f"Failed to load suite module {name}: {exc}")
+
+
+from .pdf_e2e import PDF_E2E_Suite
+
+register_suite(PDF_E2E_Suite, quiet=True)
+
+__all__ = [
+    "BaseSuite",
+    "PDF_E2E_Suite",
+    "discover_suites",
+    "get_suite",
+    "register_suite",
+    "suites",
+]

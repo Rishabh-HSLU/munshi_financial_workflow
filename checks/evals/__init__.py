@@ -13,10 +13,20 @@ comprehensive tests against the FastAPI application. It includes:
 The main entry point is through `python -m checks.evals.runner`.
 """
 
-from .runner import main as runner_main
-from .suites import get_suite, register_suite
-from .suites.pdf_e2e import PDF_E2E_Suite
-from .graders.pdf_e2e import PDF_E2E_Grader
+from typing import List, Optional
+
+from .graders import PDF_E2E_Grader
+from .suites import PDF_E2E_Suite, discover_suites, get_suite, register_suite
+
+discover_suites()
+
+
+def runner_main(argv: Optional[List[str]] = None) -> int:
+    """Lazily import and invoke the evaluation runner CLI."""
+    from .runner import main
+
+    return main(argv)
+
 
 __all__ = [
     "runner_main",
@@ -25,8 +35,3 @@ __all__ = [
     "PDF_E2E_Suite",
     "PDF_E2E_Grader",
 ]
-
-# Auto-discover suites when imported
-from .suites import discover_suites
-
-discover_suites()
