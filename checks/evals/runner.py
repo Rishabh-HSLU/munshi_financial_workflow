@@ -11,11 +11,12 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from decimal import Decimal, InvalidOperation
+import inspect
 import os
 from pathlib import Path
 import sys
 import traceback
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from fastapi.testclient import TestClient
 
@@ -24,7 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from checks.evals.graders import PDF_E2E_Grader
-from checks.evals.graders.pdf_e2e import compute_task_pass_k, render_pass_k_plot
+from checks.evals.graders.pdf_e2e import compute_task_pass_k, compute_task_pass_pow_k, render_pass_k_plot
 from checks.evals.suites import get_suite
 
 REPORTS_DIR = Path("reports")
@@ -39,6 +40,18 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     parser.add_argument("--k", type=int, default=1, help="Number of trials per case and pass@k metric (k>=1)")
     parser.add_argument("--budget", type=float, default=50.0, help="F12 INR spend cap for live mode")
     parser.add_argument("--limit", type=int, default=None, help="Limit number of test cases")
+    parser.add_argument(
+        "--case",
+        action="append",
+        default=[],
+        metavar="CASE_ID",
+        help="Filter to matching case ID(s); repeat or comma-separate",
+    )
+    parser.add_argument(
+        "--no-ocr-cache",
+        action="store_true",
+        help="Disable Stage-1 SHA-256 OCR cache under reports/ocr_cache/",
+    )
     parser.add_argument("--workers", type=int, default=None, help="Parallel worker count for mock mode")
     parser.add_argument("--output", help="Output file for results JSON")
     return parser.parse_args(argv)
@@ -56,16 +69,89 @@ def load_test_cases(suite_name: str, mode: str) -> List[Dict[str, Any]]:
     return suite.load_test_cases(mode)
 
 
+def filter_test_cases(
+    test_cases: List[Dict[str, Any]],
+    cases: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Filter loaded test cases by exact or stem-normalized --case IDs."""
+    if not cases:
+        return test_cases
+    requested: List[str] = []
+    for item in cases:
+        for part in str(item).split(","):
+            cleaned = part.strip()
+            if cleaned:
+                requested.append(cleaned)
+    if not requested:
+        return test_cases
+
+    by_norm: Dict[str, Dict[str, Any]] = {}
+    for tc in test_cases:
+        cid = str(tc.get("id") or "")
+        by_norm[cid.casefold()] = tc
+        if tc.get("path"):
+            stem = Path(str(tc["path"])).stem.replace("-", "_")
+            by_norm.setdefault(stem.casefold(), tc)
+
+    selected: List[Dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    unknown: List[str] = []
+    for req in requested:
+        norm = req.casefold()
+        if norm.endswith(".pdf"):
+            norm = norm[:-4]
+        norm = norm.replace("-", "_")
+        match = by_norm.get(norm)
+        if match is None:
+            unknown.append(req)
+            continue
+        cid = str(match.get("id") or "")
+        if cid not in seen_ids:
+            seen_ids.add(cid)
+            selected.append(match)
+
+    if unknown:
+        sample = ", ".join(str(tc.get("id")) for tc in test_cases[:8])
+        raise ValueError(f"Unknown --case ID(s): {', '.join(unknown)} (available e.g.: {sample}, ...)")
+    return selected
+
+
+def _invoke_suite_run(
+    suite: Any,
+    test_case: Dict[str, Any],
+    mode: str,
+    test_client: Optional[TestClient],
+    *,
+    trial_index: int,
+    ocr_cache: bool,
+) -> Dict[str, Any]:
+    params = inspect.signature(suite.run).parameters
+    kwargs: Dict[str, Any] = {}
+    if "trial_index" in params:
+        kwargs["trial_index"] = trial_index
+    if "ocr_cache" in params:
+        kwargs["ocr_cache"] = ocr_cache
+    return suite.run(test_case, mode, test_client, **kwargs)
+
+
 def _run_trial_worker(
     suite_name: str,
     test_case: Dict[str, Any],
     mode: str,
     trial_index: int,
+    ocr_cache: bool = True,
 ) -> Dict[str, Any]:
     """Execute one isolated trial inside a worker process."""
     suite = get_suite(suite_name)
     try:
-        return suite.run(test_case, mode, None, trial_index=trial_index)
+        return _invoke_suite_run(
+            suite,
+            test_case,
+            mode,
+            None,
+            trial_index=trial_index,
+            ocr_cache=ocr_cache,
+        )
     except Exception as exc:
         return {
             "id": test_case.get("id"),
@@ -91,12 +177,14 @@ def run_suite(
     k: int = 1,
     budget: Optional[float] = None,
     workers: Optional[int] = None,
+    cases: Optional[Sequence[str]] = None,
+    ocr_cache: bool = True,
     test_client: Optional[TestClient] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Run an evaluation suite across k independent fresh-state trials per case."""
     initialize_reports()
     suite = get_suite(suite_name)
-    test_cases = suite.load_test_cases(mode)
+    test_cases = filter_test_cases(suite.load_test_cases(mode), cases)
     if limit is not None:
         test_cases = test_cases[:limit]
 
@@ -120,15 +208,14 @@ def run_suite(
     budget_cap = Decimal(str(budget)) if (mode == "live" and budget is not None) else None
 
     if workers > 1 and total_jobs > 1:
-        def _job_priority(item: Tuple[int, Dict[str, Any], int]) -> int:
+        def _job_priority(item: Tuple[int, Dict[str, Any], int]) -> Tuple[int, int]:
             path_str = item[1].get("path")
-            if path_str and Path(path_str).is_file():
-                return -Path(path_str).stat().st_size
-            return 0
+            size_prio = -Path(path_str).stat().st_size if (path_str and Path(path_str).is_file()) else 0
+            return (item[2], size_prio)
 
         with ProcessPoolExecutor(max_workers=workers) as pool:
             future_map = {
-                pool.submit(_run_trial_worker, suite_name, tc, mode, t_idx): (job_idx, tc, t_idx)
+                pool.submit(_run_trial_worker, suite_name, tc, mode, t_idx, ocr_cache): (job_idx, tc, t_idx)
                 for job_idx, tc, t_idx in sorted(jobs, key=_job_priority)
             }
             completed = 0
@@ -165,7 +252,14 @@ def run_suite(
                 break
             print(f"[{job_idx + 1}/{total_jobs}] Running: {tc.get('id', 'unknown')} (t{t_idx}/{k})", flush=True)
             try:
-                res = suite.run(tc, mode, test_client, trial_index=t_idx)
+                res = _invoke_suite_run(
+                    suite,
+                    tc,
+                    mode,
+                    test_client,
+                    trial_index=t_idx,
+                    ocr_cache=ocr_cache,
+                )
             except Exception as exc:
                 res = {
                     "id": tc.get("id"),
@@ -207,16 +301,34 @@ def compute_pass_k(results: List[Dict[str, Any]], k: int) -> Tuple[float, List[f
     return compute_task_pass_k(results, k)
 
 
-def save_pass_k_plot(pass_k_curve: List[float], suite_name: str, k: int) -> None:
-    """Save pass@k curve plot using Pillow/matplotlib."""
-    if not pass_k_curve or k <= 1:
+def compute_pass_pow_k(results: List[Dict[str, Any]], k: int) -> Tuple[float, List[float]]:
+    """Compute unbiased per-task pass^k metric in [0.0, 1.0]."""
+    return compute_task_pass_pow_k(results, k)
+
+
+def save_pass_k_plot(
+    pass_k_curve: List[float],
+    suite_name: str,
+    k: int,
+    *,
+    pass_k_data: Optional[Dict[int, Dict[str, Any]]] = None,
+    pass_pow_k_data: Optional[Dict[int, Dict[str, Any]]] = None,
+) -> None:
+    """Save pass@k and pass^k curve plot to reports/eval_pass_k.png when k > 1."""
+    if k <= 1 or (not pass_k_curve and not pass_k_data):
         return
-    output_path = REPORTS_DIR / f"eval_pass_k_{suite_name}_{k}.png"
-    render_pass_k_plot({k: {"curve": pass_k_curve}}, output_path, f"Pass@{k} Learning Curve - {suite_name}")
+    output_path = REPORTS_DIR / "eval_pass_k.png"
+    data = pass_k_data or {k: {"curve": pass_k_curve}}
+    render_pass_k_plot(
+        data,
+        output_path,
+        f"pass@k vs. pass^k - {suite_name} (k={k})",
+        pass_pow_k_data=pass_pow_k_data,
+    )
 
 
 def generate_decision_deck(results: List[Dict[str, Any]], suite_name: str) -> Dict[str, Any]:
-    """Generate 4-panel decision deck structure from raw results."""
+    """Generate 5-panel decision deck structure from raw results."""
     grader = PDF_E2E_Grader()
     grader.grade(results)
     return grader.generate_decision_deck(suite_name=suite_name)
@@ -243,6 +355,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             k=k,
             budget=budget,
             workers=args.workers,
+            cases=args.case,
+            ocr_cache=not args.no_ocr_cache,
         )
 
         suite_obj = get_suite(suite_name)
@@ -259,7 +373,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         )
 
         pass_k_score = float(graded_results.get("pass_k_score", 0.0))
+        pass_pow_k_score = float(graded_results.get("pass_pow_k_score", 0.0))
         pass_k_display = f"{pass_k_score:.2%}" if suite_results["total_tests"] > 0 else "N/A"
+        pass_pow_k_display = f"{pass_pow_k_score:.2%}" if suite_results["total_tests"] > 0 else "N/A"
 
         print("\n=== Evaluation Complete ===")
         print(f"Suite: {suite_name}")
@@ -269,6 +385,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Passed Trials: {graded_results.get('passed_tests', 0)}")
         print(f"Average Score: {graded_results.get('average_score', 0.0):.2f} / 5.00")
         print(f"Pass@{k}: {pass_k_display}")
+        print(f"Pass^{k}: {pass_pow_k_display}")
+        if k > 1:
+            print(f"Pass@k plot saved to: {REPORTS_DIR / 'eval_pass_k.png'}")
         print(f"Total AI Spend: INR {graded_results.get('total_cost_inr', '0')}")
         print(f"Results saved to: {output_file}")
         print(f"Deck saved to: {deck_file}")

@@ -4,6 +4,7 @@ __pycache__/
 .env
 
 /reports/
+/reports/ocr_cache/
 datasets/dev_corpus/
 /reports/eval_traces/
 /holdout_test/

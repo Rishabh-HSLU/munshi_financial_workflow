@@ -25,10 +25,28 @@ SUFFIXES = {'.pdf', '.xlsx', '.xls'}
 
 
 def datasets(root=ROOT):
+    tracked = set(
+        subprocess.run(['git', 'ls-files', '--cached', '-z'],
+                       cwd=root, check=True, capture_output=True, text=True).stdout.split('\0')
+    )
     result = subprocess.run(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
                             cwd=root, check=True, capture_output=True, text=True)
-    return sorted({root / p for p in result.stdout.split('\0')
-                   if p and Path(p).suffix.lower() in SUFFIXES and (root / p).is_file()})
+    paths = []
+    for p in result.stdout.split('\0'):
+        if not p:
+            continue
+        rel = Path(p)
+        if rel.suffix.lower() not in SUFFIXES or not (root / rel).is_file():
+            continue
+        # Untracked dev_corpus smoke copies under tests/fixtures/backtest/ are verified by evals, not Track 6.
+        if (
+            p not in tracked
+            and rel.parent == Path('tests/fixtures/backtest')
+            and re.fullmatch(r'TB\d+\.(?:pdf|xlsx|xls)', rel.name, re.I)
+        ):
+            continue
+        paths.append(root / rel)
+    return sorted(set(paths))
 
 
 def tie_out(statement):

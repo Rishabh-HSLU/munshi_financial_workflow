@@ -1,0 +1,429 @@
+#!/usr/bin/env bash
+# Automated ratchet loop: runs fresh `opencode run` iterations on a dedicated
+# branch under a 2.5h wall-clock cap and 2-flat-iteration stop cap.
+# Keeps a commit ONLY if `./init.sh` passes 100% and Decision Deck score improves;
+# otherwise runs `git reset --hard` and logs the attempt to `progress.txt`.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export PATH="$PATH:$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.npm-global/bin"
+
+SUITE="pdf_e2e"
+MODE="mock"
+EVAL_K="1"
+MAX_SECONDS="${RATCHET_MAX_SECONDS:-9000}"  # 2.5 hours = 9000s
+MAX_FLAT="${RATCHET_MAX_FLAT:-2}"
+MAX_ITERS="${RATCHET_MAX_ITERS:-0}"         # 0 = unlimited until time/flat cap
+BRANCH=""
+DRY_RUN="0"
+OPENCODE_BIN="${OPENCODE_BIN:-opencode}"
+
+usage() {
+    cat <<'EOF'
+Usage: checks/run_ratchet_loop.sh [options]
+
+Options:
+  --branch NAME        Git branch to run on (default: current non-main branch, or new ratchet/run-* branch)
+  --suite NAME         Eval suite name (default: pdf_e2e)
+  --mode mock|live     Eval mode (default: mock)
+  --k N                Trials per case for eval harness (default: 1)
+  --max-seconds N      Wall-clock cap in seconds (default: 9000 = 2.5h)
+  --max-flat N         Stop after N consecutive non-improving iterations (default: 2)
+  --max-iters N        Optional hard iteration cap (default: 0 = unlimited)
+  --dry-run            Validate preconditions, run baseline eval score check, and exit
+  -h, --help           Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --branch)
+            BRANCH="${2:?missing value for --branch}"
+            shift 2
+            ;;
+        --suite)
+            SUITE="${2:?missing value for --suite}"
+            shift 2
+            ;;
+        --mode)
+            MODE="${2:?missing value for --mode}"
+            shift 2
+            ;;
+        --k)
+            EVAL_K="${2:?missing value for --k}"
+            shift 2
+            ;;
+        --max-seconds)
+            MAX_SECONDS="${2:?missing value for --max-seconds}"
+            shift 2
+            ;;
+        --max-flat)
+            MAX_FLAT="${2:?missing value for --max-flat}"
+            shift 2
+            ;;
+        --max-iters)
+            MAX_ITERS="${2:?missing value for --max-iters}"
+            shift 2
+            ;;
+        --dry-run)
+            DRY_RUN="1"
+            shift
+            ;;
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        *)
+            echo "Unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+mkdir -p "$ROOT/reports"
+
+if ! git diff --quiet || ! git diff --cached --quiet; then
+    echo "Error: tracked files have uncommitted changes. Commit or stash before running ratchet loop." >&2
+    exit 1
+fi
+
+CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+if [[ -n "$BRANCH" ]]; then
+    if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
+        git checkout "$BRANCH"
+    else
+        git checkout -b "$BRANCH"
+    fi
+elif [[ "$CURRENT_BRANCH" == "main" || "$CURRENT_BRANCH" == "master" || "$CURRENT_BRANCH" == "HEAD" ]]; then
+    BRANCH="ratchet/run-$(date -u +%Y%m%d-%H%M%S)"
+    git checkout -b "$BRANCH"
+else
+    BRANCH="$CURRENT_BRANCH"
+fi
+
+if [[ "$DRY_RUN" != "1" ]] && ! command -v "$OPENCODE_BIN" >/dev/null 2>&1; then
+    echo "Error: '$OPENCODE_BIN' not found on PATH. Install opencode or set OPENCODE_BIN." >&2
+    exit 1
+fi
+
+HISTORY_FILE="$ROOT/reports/ratchet_history.jsonl"
+DECK_FILE="$ROOT/reports/eval_deck_latest.md"
+RESULTS_FILE="$ROOT/reports/eval_results_${SUITE}_${MODE}_${EVAL_K}.json"
+BEST_DECK_SNAPSHOT="$ROOT/reports/ratchet_best_deck.md"
+UNTRACKED_BASELINE_FILE="$ROOT/reports/ratchet_untracked_baseline.txt"
+
+git ls-files --others --exclude-standard > "$UNTRACKED_BASELINE_FILE"
+
+read_deck_score() {
+    uv run python - "$DECK_FILE" "$RESULTS_FILE" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+deck_path = Path(sys.argv[1])
+results_path = Path(sys.argv[2])
+if not deck_path.is_file():
+    raise SystemExit("Missing Decision Deck: " + str(deck_path))
+
+text = deck_path.read_text(encoding="utf-8")
+passed_m = re.search(r"Passed:\s*`(\d+)/(\d+)`", text)
+avg_m = re.search(r"Avg Score:\s*`([0-9]+(?:\.[0-9]+))/5\.00`", text)
+if not passed_m or not avg_m:
+    raise SystemExit("Cannot parse Passed / Avg Score from " + str(deck_path))
+
+passed = int(passed_m.group(1))
+total = int(passed_m.group(2))
+deck_avg = float(avg_m.group(1))
+precise_avg = deck_avg
+if results_path.is_file():
+    try:
+        metrics = json.loads(results_path.read_text(encoding="utf-8")).get("metrics") or {}
+        if "average_score" in metrics:
+            precise_avg = float(metrics["average_score"])
+    except Exception:
+        pass
+print(f"{passed} {total} {deck_avg:.2f} {precise_avg:.6f}")
+PY
+}
+
+score_improved() {
+    uv run python - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+
+best_passed = int(sys.argv[1])
+best_avg = float(sys.argv[2])
+new_passed = int(sys.argv[3])
+new_avg = float(sys.argv[4])
+
+improved = (new_passed >= best_passed) and (
+    new_passed > best_passed or new_avg > best_avg + 1e-6
+)
+raise SystemExit(0 if improved else 1)
+PY
+}
+
+record_progress_log() {
+    local status="$1"
+    local iter="$2"
+    local summary="$3"
+    local timestamp
+    timestamp="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+    uv run python - "$ROOT/progress.txt" "$HISTORY_FILE" "$timestamp" "$iter" "$status" "$summary" <<'PY'
+from datetime import datetime
+import json
+from pathlib import Path
+import sys
+
+progress_path = Path(sys.argv[1])
+history_path = Path(sys.argv[2])
+ts, iter_num, status, summary = sys.argv[3], int(sys.argv[4]), sys.argv[5], sys.argv[6]
+
+entry = {"timestamp": ts, "iter": iter_num, "status": status, "summary": summary}
+with history_path.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(entry) + "\n")
+
+lines = progress_path.read_text(encoding="utf-8").splitlines() if progress_path.is_file() else []
+kept_header = []
+for line in lines:
+    if line.strip() == "# Ratchet Loop":
+        break
+    kept_header.append(line)
+
+while kept_header and not kept_header[-1].strip():
+    kept_header.pop()
+
+history_rows = [json.loads(l) for l in history_path.read_text(encoding="utf-8").splitlines() if l.strip()]
+recent_rows = history_rows[-4:]
+ratchet_block = ["", "# Ratchet Loop"] + [
+    f"- [iter {r['iter']} {r['status']}] {r['summary']} ({r['timestamp']})"
+    for r in recent_rows
+]
+
+max_header_lines = max(1, 44 - len(ratchet_block))
+if len(kept_header) > max_header_lines:
+    kept_header = kept_header[:max_header_lines]
+
+final_lines = kept_header + ratchet_block
+assert len(final_lines) < 45
+progress_path.write_text("\n".join(final_lines) + "\n", encoding="utf-8")
+PY
+}
+
+reset_to_base() {
+    local base_commit="$1"
+    git reset --hard "$base_commit" >/dev/null
+    uv run python - "$ROOT" "$UNTRACKED_BASELINE_FILE" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+baseline_file = Path(sys.argv[2])
+baseline = set(baseline_file.read_text(encoding="utf-8").splitlines()) if baseline_file.is_file() else set()
+current = subprocess.run(
+    ["git", "ls-files", "--others", "--exclude-standard"],
+    cwd=root,
+    check=True,
+    capture_output=True,
+    text=True,
+).stdout.splitlines()
+
+for rel in current:
+    if not rel or rel in baseline:
+        continue
+    if rel.startswith(("datasets/", "reports/")):
+        continue
+    target = root / rel
+    if target.is_file() or target.is_symlink():
+        target.unlink()
+PY
+}
+
+run_eval_deck() {
+    local eval_provider="mock"
+    if [[ "$MODE" == "live" ]]; then
+        eval_provider="live"
+    fi
+    AI_PROVIDER="$eval_provider" USD_TO_INR_RATE=85.00 \
+        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K"
+}
+
+echo "=== Ratchet Loop Start ==="
+echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K"
+echo "Caps: max_seconds=${MAX_SECONDS}s (2.5h=9000s), max_flat=${MAX_FLAT}"
+
+echo "[baseline] Running initial Decision Deck evaluation..."
+run_eval_deck
+read -r BEST_PASSED TOTAL_TRIALS BEST_DECK_AVG BEST_AVG < <(read_deck_score)
+cp "$DECK_FILE" "$BEST_DECK_SNAPSHOT"
+ITER_BASE_COMMIT="$(git rev-parse HEAD)"
+
+echo "[baseline] commit=$(git rev-parse --short "$ITER_BASE_COMMIT") passed=${BEST_PASSED}/${TOTAL_TRIALS} avg=${BEST_AVG}"
+
+if [[ "$DRY_RUN" == "1" ]]; then
+    echo "Dry run complete; exiting without invoking opencode."
+    exit 0
+fi
+
+START_EPOCH="$(date +%s)"
+FLAT_ITERS=0
+ITER=0
+
+while true; do
+    NOW_EPOCH="$(date +%s)"
+    ELAPSED=$((NOW_EPOCH - START_EPOCH))
+    REMAINING=$((MAX_SECONDS - ELAPSED))
+
+    if [[ "$REMAINING" -le 0 ]]; then
+        echo "Stopping: 2.5h wall-clock cap reached (${ELAPSED}s >= ${MAX_SECONDS}s)."
+        break
+    fi
+    if [[ "$FLAT_ITERS" -ge "$MAX_FLAT" ]]; then
+        echo "Stopping: ${FLAT_ITERS} consecutive flat/non-improving iterations (cap=${MAX_FLAT})."
+        break
+    fi
+    if [[ "$MAX_ITERS" -gt 0 && "$ITER" -ge "$MAX_ITERS" ]]; then
+        echo "Stopping: max-iters=${MAX_ITERS} reached."
+        break
+    fi
+
+    ITER=$((ITER + 1))
+    echo ""
+    echo "=== Ratchet Iteration $ITER (elapsed=${ELAPSED}s, remaining=${REMAINING}s, flat=${FLAT_ITERS}/${MAX_FLAT}) ==="
+
+    PROMPT=$(cat <<EOF
+You are running iteration $ITER of an automated ingestion improvement ratchet loop on branch $BRANCH.
+Current baseline: commit $(git rev-parse --short "$ITER_BASE_COMMIT"), Decision Deck Passed=${BEST_PASSED}/${TOTAL_TRIALS}, Avg Score=${BEST_DECK_AVG}/5.00.
+
+Instructions:
+1. Read AGENTS.md, docs/references/hybrid_ingestion_v2.md, progress.txt, and reports/eval_deck_latest.md.
+2. Inspect the top failure class in Panel 3 (Ranked Fix Queue) of reports/eval_deck_latest.md and read its linked trace(s) under reports/eval_traces/.
+3. Implement ONE general deterministic/schema/repair fix in src/ with deterministic unit tests in tests/.
+   - DO NOT modify checks/ or docs/references/STATUTORY_BLUEPRINT.md (Sensor-Immutability Guard).
+   - Keep Stage 1 and Stage 3 strictly AI/Cohere/network-free and ./init.sh 100% offline.
+   - Never hardcode case IDs, filenames, or party/entity names in src/.
+4. Verify your fix with:
+   uv run python -m checks.evals --suite $SUITE --mode $MODE --case <affected_case_ids>
+   and ./init.sh.
+EOF
+)
+
+    AGENT_LOG="$ROOT/reports/ratchet_agent_iter_${ITER}.log"
+    set +e
+    timeout "${REMAINING}" "$OPENCODE_BIN" run "$PROMPT" > "$AGENT_LOG" 2>&1
+    AGENT_EXIT=$?
+    set -e
+
+    if [[ "$AGENT_EXIT" -eq 124 ]]; then
+        echo "[iter $ITER] opencode timed out at remaining wall-clock budget (${REMAINING}s)."
+        reset_to_base "$ITER_BASE_COMMIT"
+        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        record_progress_log "reset" "$ITER" "opencode timed out at ${REMAINING}s; reverted"
+        break
+    fi
+
+    NEW_HEAD="$(git rev-parse HEAD)"
+    HAS_CHANGES="0"
+    if [[ "$NEW_HEAD" != "$ITER_BASE_COMMIT" ]] || ! git diff --quiet -- ':!progress.txt' || ! git diff --cached --quiet -- ':!progress.txt'; then
+        HAS_CHANGES="1"
+    else
+        # Check for new untracked files under src/ or tests/
+        if uv run python - "$ROOT" "$UNTRACKED_BASELINE_FILE" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+baseline = set(Path(sys.argv[2]).read_text(encoding="utf-8").splitlines())
+untracked = subprocess.run(
+    ["git", "ls-files", "--others", "--exclude-standard"],
+    cwd=root,
+    check=True,
+    capture_output=True,
+    text=True,
+).stdout.splitlines()
+new_code = [p for p in untracked if p and p not in baseline and not p.startswith(("datasets/", "reports/"))]
+raise SystemExit(0 if new_code else 1)
+PY
+        then
+            HAS_CHANGES="1"
+        fi
+    fi
+
+    if [[ "$HAS_CHANGES" != "1" ]]; then
+        FLAT_ITERS=$((FLAT_ITERS + 1))
+        echo "[iter $ITER] No repository changes produced (agent_exit=$AGENT_EXIT). flat=${FLAT_ITERS}/${MAX_FLAT}."
+        record_progress_log "flat" "$ITER" "no changes produced (exit=$AGENT_EXIT)"
+        continue
+    fi
+
+    # Guard against modifying harness sensors/evals or statutory blueprint during ratchet fixes
+    if ! git diff --quiet "$ITER_BASE_COMMIT" -- checks/ docs/references/STATUTORY_BLUEPRINT.md \
+        || [[ -n "$(git ls-files --others --exclude-standard -- checks/)" ]]; then
+        FLAT_ITERS=$((FLAT_ITERS + 1))
+        echo "[iter $ITER] Protected harness files (checks/ or STATUTORY_BLUEPRINT.md) modified -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        reset_to_base "$ITER_BASE_COMMIT"
+        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        record_progress_log "reset" "$ITER" "protected harness modified; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
+        continue
+    fi
+
+    INIT_LOG="$ROOT/reports/ratchet_init_iter_${ITER}.log"
+    echo "[iter $ITER] Running ./init.sh..."
+    if ! ./init.sh > "$INIT_LOG" 2>&1; then
+        FLAT_ITERS=$((FLAT_ITERS + 1))
+        echo "[iter $ITER] ./init.sh FAILED -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        reset_to_base "$ITER_BASE_COMMIT"
+        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        record_progress_log "reset" "$ITER" "init.sh failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
+        continue
+    fi
+
+    echo "[iter $ITER] ./init.sh PASSED 100%. Running Decision Deck eval..."
+    if ! run_eval_deck > "$ROOT/reports/ratchet_eval_iter_${ITER}.log" 2>&1; then
+        FLAT_ITERS=$((FLAT_ITERS + 1))
+        echo "[iter $ITER] Eval runner failed -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        reset_to_base "$ITER_BASE_COMMIT"
+        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        record_progress_log "reset" "$ITER" "eval runner failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
+        continue
+    fi
+
+    read -r NEW_PASSED NEW_TOTAL NEW_DECK_AVG NEW_AVG < <(read_deck_score)
+    echo "[iter $ITER] Decision Deck: Passed=${NEW_PASSED}/${NEW_TOTAL} (was ${BEST_PASSED}/${TOTAL_TRIALS}), Avg=${NEW_AVG} (was ${BEST_AVG})"
+
+    if score_improved "$BEST_PASSED" "$BEST_AVG" "$NEW_PASSED" "$NEW_AVG"; then
+        FLAT_ITERS=0
+        record_progress_log "keep" "$ITER" "passed ${BEST_PASSED}->${NEW_PASSED}/${NEW_TOTAL}, avg ${BEST_AVG}->${NEW_AVG}"
+        if [[ "$(git rev-parse HEAD)" == "$ITER_BASE_COMMIT" ]]; then
+            git add -A -- ':!datasets/' ':!reports/'
+            git commit -m "Ratchet iter ${ITER}: passed ${NEW_PASSED}/${NEW_TOTAL}, avg ${NEW_DECK_AVG}/5.00"
+        elif ! git diff --quiet || ! git diff --cached --quiet; then
+            git add -A -- ':!datasets/' ':!reports/'
+            git commit --amend --no-edit
+        fi
+        ITER_BASE_COMMIT="$(git rev-parse HEAD)"
+        BEST_PASSED="$NEW_PASSED"
+        TOTAL_TRIALS="$NEW_TOTAL"
+        BEST_DECK_AVG="$NEW_DECK_AVG"
+        BEST_AVG="$NEW_AVG"
+        cp "$DECK_FILE" "$BEST_DECK_SNAPSHOT"
+        echo "[iter $ITER] KEPT commit $(git rev-parse --short "$ITER_BASE_COMMIT")."
+    else
+        FLAT_ITERS=$((FLAT_ITERS + 1))
+        echo "[iter $ITER] No score improvement -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        reset_to_base "$ITER_BASE_COMMIT"
+        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        record_progress_log "flat" "$ITER" "no improvement (${NEW_PASSED}/${NEW_TOTAL}, avg=${NEW_AVG}); reverted"
+    fi
+done
+
+echo ""
+echo "=== Ratchet Loop Finished ==="
+echo "Branch: $BRANCH | Final commit: $(git rev-parse --short "$ITER_BASE_COMMIT")"
+echo "Best score: Passed=${BEST_PASSED}/${TOTAL_TRIALS}, Avg=${BEST_DECK_AVG}/5.00 (${BEST_AVG})"

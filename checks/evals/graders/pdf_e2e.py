@@ -1,9 +1,9 @@
 # checks/evals/graders/pdf_e2e.py
 """PDF E2E test grader.
 
-Computes unbiased per-task pass@k metrics, partial-credit summary statistics,
-4-panel Decision Decks, and PNG learning curves without external plotting
-dependencies.
+Computes unbiased per-task pass@k and pass^k metrics, partial-credit summary
+statistics, 5-panel Decision Decks, and PNG learning curves without external
+plotting dependencies.
 """
 
 from __future__ import annotations
@@ -20,6 +20,17 @@ from PIL import Image, ImageDraw
 from checks.evals.suites.base import BaseSuite
 
 ZERO = Decimal("0")
+
+STAGE_LABELS: Tuple[Tuple[str, str], ...] = (
+    ("stage1_geometry", "Stage 1: Geometry & OCR"),
+    ("stage2_schema", "Stage 2: Schema Mapping"),
+    ("stage3_reconcile", "Stage 3: Reconcile & Dedup"),
+    ("stage4_repair", "Stage 4: Surgical Vision Repair"),
+    ("detect_entity", "Detect Entity (/detect-entity)"),
+    ("suggest_mappings", "Suggest Mappings (/suggest-mappings F6)"),
+    ("compile", "Compile (/compile)"),
+    ("export_pdf", "Export PDF (/export/pdf)"),
+)
 
 
 def compute_task_pass_k(results: List[Dict[str, Any]], k: int) -> Tuple[float, List[float]]:
@@ -52,32 +63,221 @@ def compute_task_pass_k(results: List[Dict[str, Any]], k: int) -> Tuple[float, L
     return curve[-1], curve
 
 
-def render_pass_k_plot(pass_k_data: Dict[int, Dict[str, Any]], output_path: Path, title: str) -> None:
-    """Render pass@k curves to PNG using matplotlib if installed, else Pillow."""
+def compute_task_pass_pow_k(results: List[Dict[str, Any]], k: int) -> Tuple[float, List[float]]:
+    """Compute unbiased per-task pass^k (all k sampled trials succeed) in [0.0, 1.0].
+
+    Groups trials by test case `id`, computes `comb(c, m) / comb(n, m)` per case
+    (with `m = min(k, n)` when `n < k`), and returns `(overall_pass_pow_k, curve)`.
+    """
+    if k < 1 or not results:
+        return 0.0, []
+
+    grouped: Dict[str, List[Dict[str, Any]]] = {}
+    for row in results:
+        test_id = str(row.get("id") or "unknown")
+        grouped.setdefault(test_id, []).append(row)
+
+    curve: List[float] = []
+    running_sum = 0.0
+    for idx, trials in enumerate(grouped.values(), 1):
+        n = len(trials)
+        c = sum(1 for r in trials if r.get("passed", False))
+        m = min(k, n)
+        task_pass_pow = math.comb(c, m) / math.comb(n, m)
+        running_sum += task_pass_pow
+        curve.append(running_sum / idx)
+
+    return curve[-1], curve
+
+
+def _draw_dashed_polyline(
+    draw: ImageDraw.ImageDraw,
+    coords: List[Tuple[int, int]],
+    *,
+    fill: Tuple[int, int, int],
+    width: int = 2,
+    dash_len: int = 10,
+    gap_len: int = 6,
+) -> None:
+    """Draw a dashed polyline between coordinate pairs."""
+    for (x0, y0), (x1, y1) in zip(coords[:-1], coords[1:], strict=True):
+        dx = x1 - x0
+        dy = y1 - y0
+        dist = math.hypot(dx, dy)
+        if dist <= 0:
+            continue
+        ux, uy = dx / dist, dy / dist
+        pos = 0.0
+        step = dash_len + gap_len
+        while pos < dist:
+            end = min(dist, pos + dash_len)
+            sx = int(round(x0 + ux * pos))
+            sy = int(round(y0 + uy * pos))
+            ex = int(round(x0 + ux * end))
+            ey = int(round(y0 + uy * end))
+            draw.line((sx, sy, ex, ey), fill=fill, width=width)
+            pos += step
+
+
+def render_pass_k_plot(
+    pass_k_data: Dict[int, Dict[str, Any]],
+    output_path: Path,
+    title: str,
+    *,
+    pass_pow_k_data: Optional[Dict[int, Dict[str, Any]]] = None,
+) -> None:
+    """Render pass@k and pass^k curves across k to PNG using matplotlib or Pillow."""
     if not pass_k_data:
         return
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        import matplotlib.pyplot as plt  # type: ignore[import-not-found]
 
-        plt.figure(figsize=(10, 6))
-        for k_val, data in sorted(pass_k_data.items()):
-            curve = data.get("curve") or []
-            if curve:
-                plt.plot(range(1, len(curve) + 1), curve, marker="o", linewidth=2, label=f"Pass@{k_val}")
-        plt.title(title)
-        plt.xlabel("Number of Cases")
-        plt.ylabel("Pass@k")
-        plt.ylim(0.0, 1.05)
-        plt.legend()
-        plt.grid(True, alpha=0.3)
-        plt.tight_layout()
-        plt.savefig(output_path)
-        plt.close()
+    k_values = sorted(pass_k_data)
+    use_k_axis = len(k_values) >= 2 or pass_pow_k_data is not None or all(
+        "score" in pass_k_data[k_val] for k_val in k_values
+    )
+
+    if use_k_axis:
+        pass_k_pts = [
+            (k_val, float(pass_k_data[k_val].get("score", (pass_k_data[k_val].get("curve") or [0.0])[-1])))
+            for k_val in k_values
+        ]
+        pass_pow_pts: List[Tuple[int, float]] = []
+        if pass_pow_k_data:
+            pass_pow_pts = [
+                (
+                    k_val,
+                    float(
+                        pass_pow_k_data[k_val].get(
+                            "score", (pass_pow_k_data[k_val].get("curve") or [0.0])[-1]
+                        )
+                    ),
+                )
+                for k_val in sorted(pass_pow_k_data)
+            ]
+        try:
+            import matplotlib.pyplot as plt  # type: ignore[import-not-found]
+
+            plt.figure(figsize=(10, 6))
+            plt.plot(
+                [p[0] for p in pass_k_pts],
+                [p[1] for p in pass_k_pts],
+                marker="o",
+                linewidth=2.5,
+                color="#2563eb",
+                label="pass@k (>=1 of k)",
+            )
+            if pass_pow_pts:
+                plt.plot(
+                    [p[0] for p in pass_pow_pts],
+                    [p[1] for p in pass_pow_pts],
+                    marker="s",
+                    linewidth=2.5,
+                    color="#dc2626",
+                    label="pass^k (all k of k)",
+                )
+            plt.title(title)
+            plt.xlabel("k (trials per case)")
+            plt.ylabel("Rate")
+            plt.xticks(k_values)
+            plt.ylim(0.0, 1.05)
+            plt.legend()
+            plt.grid(True, alpha=0.3)
+            plt.tight_layout()
+            plt.savefig(output_path)
+            plt.close()
+            return
+        except ImportError:
+            pass
+
+        width, height = 880, 520
+        pad_l, pad_r, pad_t, pad_b = 72, 48, 84, 68
+        img = Image.new("RGB", (width, height), (255, 255, 255))
+        draw = ImageDraw.Draw(img)
+
+        draw.text((pad_l, 16), title, fill=(17, 24, 39))
+        # Legend header bar cleanly above the plot frame
+        blue = (37, 99, 235)
+        red = (220, 38, 38)
+        draw.line((pad_l, 48, pad_l + 24, 48), fill=blue, width=3)
+        draw.ellipse((pad_l + 8, 44, pad_l + 16, 52), fill=blue)
+        draw.text((pad_l + 32, 42), "pass@k (>= 1 of k trials passes)", fill=(31, 41, 55))
+
+        if pass_pow_pts:
+            leg_x = pad_l + 280
+            _draw_dashed_polyline(draw, [(leg_x, 48), (leg_x + 26, 48)], fill=red, width=3, dash_len=7, gap_len=4)
+            draw.rectangle((leg_x + 9, 44, leg_x + 17, 52), outline=red, width=2)
+            draw.text((leg_x + 34, 42), "pass^k (all k trials pass)", fill=(31, 41, 55))
+
+        plot_w = width - pad_l - pad_r
+        plot_h = height - pad_t - pad_b
+        draw.rectangle((pad_l, pad_t, pad_l + plot_w, pad_t + plot_h), outline=(156, 163, 175), width=1)
+
+        for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+            y = int(pad_t + plot_h * (1.0 - frac))
+            draw.line((pad_l, y, pad_l + plot_w, y), fill=(229, 231, 235), width=1)
+            draw.text((18, y - 6), f"{int(frac * 100)}%", fill=(75, 85, 99))
+
+        n_k = len(k_values)
+        inner_pad = min(70, plot_w // 6) if n_k > 1 else plot_w // 2
+        span_w = max(1, plot_w - 2 * inner_pad)
+
+        def _x_for_idx(i: int) -> int:
+            if n_k <= 1:
+                return pad_l + plot_w // 2
+            return pad_l + inner_pad + int(i * span_w / (n_k - 1))
+
+        def _y_for_val(val: float) -> int:
+            clamped = max(0.0, min(1.0, float(val)))
+            return int(pad_t + plot_h * (1.0 - clamped))
+
+        for i, k_val in enumerate(k_values):
+            x = _x_for_idx(i)
+            draw.line((x, pad_t, x, pad_t + plot_h), fill=(243, 244, 246), width=1)
+            draw.text((x - 10, pad_t + plot_h + 10), f"k={k_val}", fill=(55, 65, 81))
+        draw.text((pad_l + plot_w // 2 - 72, height - 26), "k (trials per case)", fill=(55, 65, 81))
+
+        pow_by_k = dict(pass_pow_pts)
+        k_by_k = dict(pass_k_pts)
+
+        k_coords = [(_x_for_idx(i), _y_for_val(v)) for i, (_, v) in enumerate(pass_k_pts)]
+        if len(k_coords) >= 2:
+            draw.line(k_coords, fill=blue, width=3)
+        for x, y in k_coords:
+            draw.ellipse((x - 5, y - 5, x + 5, y + 5), fill=blue)
+
+        if pass_pow_pts:
+            pow_coords = [(_x_for_idx(i), _y_for_val(v)) for i, (_, v) in enumerate(pass_pow_pts)]
+            if len(pow_coords) >= 2:
+                _draw_dashed_polyline(draw, pow_coords, fill=red, width=3)
+            for x, y in pow_coords:
+                draw.rectangle((x - 7, y - 7, x + 7, y + 7), outline=red, width=2)
+
+        # Place data labels without collisions
+        for i, k_val in enumerate(k_values):
+            x = _x_for_idx(i)
+            kv = k_by_k[k_val]
+            ky = _y_for_val(kv)
+            k_label = f"{kv:.1%}"
+            pv = pow_by_k.get(k_val)
+            if pv is None:
+                ly = max(pad_t + 4, ky - 18) if ky > pad_t + 24 else ky + 10
+                draw.text((x - 16, ly), k_label, fill=blue)
+                continue
+            py = _y_for_val(pv)
+            p_label = f"{pv:.1%}"
+            if abs(ky - py) < 22:
+                k_ly = max(pad_t + 4, min(ky, py) - 18)
+                p_ly = min(pad_t + plot_h - 14, max(ky, py) + 10)
+            else:
+                k_ly = max(pad_t + 4, ky - 18) if ky <= py else min(pad_t + plot_h - 14, ky + 10)
+                p_ly = min(pad_t + plot_h - 14, py + 10) if py >= ky else max(pad_t + 4, py - 18)
+            draw.text((x - 16, k_ly), k_label, fill=blue)
+            draw.text((x - 16, p_ly), p_label, fill=red)
+
+        img.save(output_path, format="PNG")
         return
-    except ImportError:
-        pass
 
+    # Fallback: legacy single-k case curve
     width, height = 800, 460
     pad_l, pad_r, pad_t, pad_b = 64, 32, 48, 56
     img = Image.new("RGB", (width, height), (255, 255, 255))
@@ -140,11 +340,15 @@ class PDF_E2E_Grader:
 
         max_k = max(1, min(20, max((len(t) for t in by_case.values()), default=1), max(1, k)))
         pass_k_report: Dict[int, Dict[str, Any]] = {}
+        pass_pow_k_report: Dict[int, Dict[str, Any]] = {}
         for k_val in range(1, max_k + 1):
             score, curve = compute_task_pass_k(self.results, k_val)
             pass_k_report[k_val] = {"score": score, "curve": curve}
+            pow_score, pow_curve = compute_task_pass_pow_k(self.results, k_val)
+            pass_pow_k_report[k_val] = {"score": pow_score, "curve": pow_curve}
 
         target_pass_k, _ = compute_task_pass_k(self.results, max(1, k))
+        target_pass_pow_k, _ = compute_task_pass_pow_k(self.results, max(1, k))
 
         grade_report: Dict[str, Any] = {
             "total_cases": len(unique_ids),
@@ -159,19 +363,23 @@ class PDF_E2E_Grader:
             ),
             "pass_k_target": max(1, k),
             "pass_k_score": target_pass_k,
+            "pass_pow_k_score": target_pass_pow_k,
             "total_cost_inr": str(total_cost),
             "score_distribution": self._compute_score_distribution(self.results),
             "pass_k": pass_k_report,
+            "pass_pow_k": pass_pow_k_report,
             "detailed_analysis": self._generate_detailed_analysis(self.results),
             "generated_at": datetime.now(timezone.utc).isoformat(),
         }
 
         if k > 1 and pass_k_report:
             suite_name = self.suite.name if self.suite else "pdf_e2e"
+            plot_title = f"pass@k vs. pass^k - {suite_name} ({len(unique_ids)} cases, k={k})"
             render_pass_k_plot(
                 pass_k_report,
-                Path("reports") / f"eval_pass_k_{suite_name}_{k}.png",
-                f"Pass@{k} Learning Curve - {suite_name}",
+                Path("reports") / "eval_pass_k.png",
+                plot_title,
+                pass_pow_k_data=pass_pow_k_report,
             )
 
         self.metrics = grade_report
@@ -244,6 +452,7 @@ class PDF_E2E_Grader:
         passed_trials = sum(1 for r in self.results if r.get("passed", False))
         avg_score = sum(float(r.get("score", 0.0)) for r in self.results) / max(total_trials, 1)
         pass_k_val, _ = compute_task_pass_k(self.results, target_k)
+        pass_pow_k_val, _ = compute_task_pass_pow_k(self.results, target_k)
         total_cost = ZERO
         for row in self.results:
             try:
@@ -268,12 +477,14 @@ class PDF_E2E_Grader:
                 "passed_trials": passed_trials,
                 "failed_trials": total_trials - passed_trials,
                 "pass_k": pass_k_val,
+                "pass_pow_k": pass_pow_k_val,
                 "average_score": avg_score,
                 "cost_inr": str(total_cost),
             },
             "stage_funnel": {},
             "fix_queue": [],
             "traces": [],
+            "ai_deterministic_split": self._summarize_ai_deterministic_split(total_cost),
         }
 
         for result in self.results:
@@ -324,6 +535,114 @@ class PDF_E2E_Grader:
 
         return deck
 
+    def _summarize_ai_deterministic_split(self, total_cost: Decimal) -> Dict[str, Any]:
+        """Aggregate per-stage deterministic vs. AI execution counts and exact INR cost."""
+        buckets: Dict[str, Dict[str, Any]] = {
+            key: {
+                "stage": key,
+                "label": label,
+                "deterministic": 0,
+                "ai": 0,
+                "ai_calls": 0,
+                "cost_inr": ZERO,
+            }
+            for key, label in STAGE_LABELS
+        }
+        ingest_det = 0
+        ingest_ai = 0
+        ingest_total = 0
+
+        for result in self.results:
+            usage = result.get("stage_usage")
+            if isinstance(usage, dict) and usage:
+                has_ingest = any(
+                    k in usage for k in ("stage1_geometry", "stage2_schema", "stage3_reconcile", "stage4_repair")
+                )
+                if has_ingest:
+                    ingest_total += 1
+                    used_ai_ingest = any(
+                        usage.get(k, {}).get("mode") == "ai" or int(usage.get(k, {}).get("ai_calls", 0)) > 0
+                        for k in ("stage2_schema", "stage4_repair")
+                    )
+                    if used_ai_ingest:
+                        ingest_ai += 1
+                    else:
+                        ingest_det += 1
+
+                for key, _label in STAGE_LABELS:
+                    entry = usage.get(key)
+                    if not isinstance(entry, dict):
+                        continue
+                    bucket = buckets[key]
+                    if entry.get("mode") == "ai":
+                        bucket["ai"] += 1
+                    else:
+                        bucket["deterministic"] += 1
+                    bucket["ai_calls"] += int(entry.get("ai_calls", 0) or 0)
+                    try:
+                        bucket["cost_inr"] += Decimal(str(entry.get("cost_inr", "0")))
+                    except InvalidOperation:
+                        pass
+                continue
+
+            # Fallback inference when raw results lack stage_usage telemetry
+            steps = result.get("steps") or {}
+            ftype = str(result.get("failure_type") or "")
+            if "ingest" in steps:
+                ingest_total += 1
+                buckets["stage1_geometry"]["deterministic"] += 1
+                buckets["stage2_schema"]["ai" if ftype == "stage2_schema_ai_required" else "deterministic"] += 1
+                if ftype not in ("stage2_schema_ai_required", "stage2_non_tb_rejected"):
+                    buckets["stage3_reconcile"]["deterministic"] += 1
+                if ftype in ("stage4_crop_limit_exceeded", "stage4_repair_rejected"):
+                    buckets["stage4_repair"]["ai" if ftype == "stage4_repair_rejected" else "deterministic"] += 1
+                if ftype in ("stage2_schema_ai_required", "stage4_repair_rejected"):
+                    ingest_ai += 1
+                else:
+                    ingest_det += 1
+            if "detect_entity" in steps:
+                buckets["detect_entity"]["deterministic"] += 1
+            if "suggest_mappings" in steps:
+                buckets["suggest_mappings"]["ai"] += 1
+                buckets["suggest_mappings"]["ai_calls"] += 1
+            if "compile" in steps:
+                buckets["compile"]["deterministic"] += 1
+            if "export_pdf" in steps:
+                buckets["export_pdf"]["deterministic"] += 1
+
+        rows: List[Dict[str, Any]] = []
+        tot_det = 0
+        tot_ai = 0
+        tot_calls = 0
+        tot_stage_cost = ZERO
+        for key, _label in STAGE_LABELS:
+            b = buckets[key]
+            tot_det += b["deterministic"]
+            tot_ai += b["ai"]
+            tot_calls += b["ai_calls"]
+            tot_stage_cost += b["cost_inr"]
+            rows.append(
+                {
+                    "stage": b["stage"],
+                    "label": b["label"],
+                    "deterministic": b["deterministic"],
+                    "ai": b["ai"],
+                    "ai_calls": b["ai_calls"],
+                    "cost_inr": str(b["cost_inr"]),
+                }
+            )
+
+        return {
+            "ingest_deterministic_trials": ingest_det,
+            "ingest_ai_trials": ingest_ai,
+            "ingest_total_trials": ingest_total,
+            "total_deterministic": tot_det,
+            "total_ai": tot_ai,
+            "total_ai_calls": tot_calls,
+            "total_cost_inr": str(total_cost if total_cost > tot_stage_cost else tot_stage_cost),
+            "stages": rows,
+        }
+
     def save_reports(
         self,
         output_dir: Optional[Path] = None,
@@ -333,7 +652,7 @@ class PDF_E2E_Grader:
         mode: Optional[str] = None,
         k: Optional[int] = None,
     ) -> Tuple[Path, Path]:
-        """Save evaluation results JSON and 4-panel Decision Deck markdown."""
+        """Save evaluation results JSON and 5-panel Decision Deck markdown."""
         output_dir = output_dir or Path("reports")
         output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -348,16 +667,17 @@ class PDF_E2E_Grader:
         return target_results, deck_path
 
     def _generate_deck_markdown(self, deck: Dict[str, Any]) -> str:
-        """Render the 4-panel Decision Deck markdown."""
+        """Render the 5-panel Decision Deck markdown."""
         s = deck.get("summary") or {}
         target_k = s.get("k", 1)
+        pass_pow_str = f" | Pass^{target_k}: `{s.get('pass_pow_k', 0.0):.2%}`" if "pass_pow_k" in s else ""
         lines = [
             f"# {deck['headline']}",
             "",
             "## 1. Headline Summary",
             f"- Suite: `{s.get('suite', 'pdf_e2e')}` | Mode: `{s.get('mode', 'mock')}` | k: `{target_k}` | AI Spend: `INR {s.get('cost_inr', '0')}`",
             f"- Cases: `{s.get('total_cases', 0)}` ({s.get('real_cases', 0)} dev_corpus PDFs + {s.get('negative_cases', 0)} negative 422) | Trials: `{s.get('total_trials', 0)}`",
-            f"- Passed: `{s.get('passed_trials', 0)}/{s.get('total_trials', 0)}` | Pass@{target_k}: `{s.get('pass_k', 0.0):.2%}` | Avg Score: `{s.get('average_score', 0.0):.2f}/5.00`",
+            f"- Passed: `{s.get('passed_trials', 0)}/{s.get('total_trials', 0)}` | Pass@{target_k}: `{s.get('pass_k', 0.0):.2%}`{pass_pow_str} | Avg Score: `{s.get('average_score', 0.0):.2f}/5.00`",
             "",
             "## 2. Stage Funnel",
         ]
@@ -389,5 +709,28 @@ class PDF_E2E_Grader:
                 )
         else:
             lines.append("- No failure traces recorded.")
+
+        split = deck.get("ai_deterministic_split") or {}
+        lines.extend(["", "## 5. AI vs. Deterministic Split & Cost"])
+        lines.append(
+            f"- Ingest Split: `{split.get('ingest_deterministic_trials', 0)}` deterministic (0 AI calls) vs "
+            f"`{split.get('ingest_ai_trials', 0)}` AI-assisted (`{split.get('ingest_total_trials', 0)}` ingest trials) | "
+            f"Total AI Spend: `INR {split.get('total_cost_inr', s.get('cost_inr', '0'))}`"
+        )
+        stages = split.get("stages") or []
+        if stages:
+            lines.extend([
+                "",
+                "| Stage | Deterministic | AI | AI Calls | Cost (INR) |",
+                "| --- | ---: | ---: | ---: | ---: |",
+            ])
+            for row in stages:
+                lines.append(
+                    f"| {row['label']} | {row['deterministic']} | {row['ai']} | {row['ai_calls']} | INR {row['cost_inr']} |"
+                )
+            lines.append(
+                f"| **Total** | **{split.get('total_deterministic', 0)}** | **{split.get('total_ai', 0)}** | "
+                f"**{split.get('total_ai_calls', 0)}** | **INR {split.get('total_cost_inr', '0')}** |"
+            )
 
         return "\n".join(lines) + "\n"

@@ -21,11 +21,13 @@ import subprocess
 from tempfile import TemporaryDirectory
 import traceback
 from typing import Any, Dict, List, Optional, Tuple
+from unittest.mock import patch
 import uuid
 
 from fastapi.testclient import TestClient
 import pymupdf
 
+from checks.evals.ocr_cache import use_stage1_ocr_cache
 from checks.evals.suites.base import BaseSuite
 
 ZERO = Decimal("0")
@@ -286,6 +288,7 @@ class PDF_E2E_Suite(BaseSuite):
         test_client: Optional[TestClient] = None,
         *,
         trial_index: int = 1,
+        ocr_cache: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run a single PDF E2E trial with fresh state and 0-5 partial-credit grading."""
         trace_id = f"pdf_e2e_{test_case['id']}_t{trial_index}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:6]}"
@@ -304,6 +307,7 @@ class PDF_E2E_Suite(BaseSuite):
             "score": 0.0,
             "credit_breakdown": {},
             "steps": {},
+            "stage_usage": {},
             "errors": [],
             "cost_inr": "0",
             "trace_id": trace_id,
@@ -327,6 +331,18 @@ class PDF_E2E_Suite(BaseSuite):
         saved_env = {k: os.environ.get(k) for k in env_keys}
         usage_ledger_path = trace_dir / "usage.jsonl"
 
+        stage_stats: Dict[str, Any] = {
+            "stage1_ran": False,
+            "stage2_ran": False,
+            "stage2_source": None,
+            "stage3_ran": False,
+            "stage4_ran": False,
+        }
+        use_cache = (
+            (os.getenv("EVAL_OCR_CACHE", "1").strip() != "0" if ocr_cache is None else ocr_cache)
+            and test_case.get("type") == "real"
+        )
+
         try:
             with TemporaryDirectory() as trial_tmp, ExitStack() as stack:
                 tmp_path = Path(trial_tmp)
@@ -340,6 +356,38 @@ class PDF_E2E_Suite(BaseSuite):
                     os.environ["USD_TO_INR_RATE"] = "85.00"
                 else:
                     os.environ["AI_PROVIDER"] = "live"
+
+                stack.enter_context(use_stage1_ocr_cache(enabled=use_cache))
+
+                from src.ingest import stage4_repair
+
+                orig_stage1 = stage4_repair.extract_document_geometry
+                orig_stage2 = stage4_repair.map_column_schema
+                orig_stage3 = stage4_repair.reconcile_stage3
+                orig_stage4 = stage4_repair.repair_stage4
+
+                def _tracked_stage1(*args: Any, **kwargs: Any) -> Any:
+                    stage_stats["stage1_ran"] = True
+                    return orig_stage1(*args, **kwargs)
+
+                def _tracked_stage2(*args: Any, **kwargs: Any) -> Any:
+                    stage_stats["stage2_ran"] = True
+                    schema = orig_stage2(*args, **kwargs)
+                    stage_stats["stage2_source"] = getattr(schema, "schema_source", None)
+                    return schema
+
+                def _tracked_stage3(*args: Any, **kwargs: Any) -> Any:
+                    stage_stats["stage3_ran"] = True
+                    return orig_stage3(*args, **kwargs)
+
+                def _tracked_stage4(*args: Any, **kwargs: Any) -> Any:
+                    stage_stats["stage4_ran"] = True
+                    return orig_stage4(*args, **kwargs)
+
+                stack.enter_context(patch.object(stage4_repair, "extract_document_geometry", _tracked_stage1))
+                stack.enter_context(patch.object(stage4_repair, "map_column_schema", _tracked_stage2))
+                stack.enter_context(patch.object(stage4_repair, "reconcile_stage3", _tracked_stage3))
+                stack.enter_context(patch.object(stage4_repair, "repair_stage4", _tracked_stage4))
 
                 if test_client is None:
                     from src.api.main import app
@@ -537,16 +585,64 @@ class PDF_E2E_Suite(BaseSuite):
             result["errors"].append(f"Exception: {exc}")
             result["traceback"] = traceback.format_exc()
         finally:
+            by_feature_calls: Dict[str, int] = {}
+            by_feature_cost: Dict[str, Decimal] = {}
+            total_inr = ZERO
             if usage_ledger_path.is_file():
-                total_inr = ZERO
                 for line in usage_ledger_path.read_text(encoding="utf-8").splitlines():
                     if not line.strip():
                         continue
                     try:
-                        total_inr += Decimal(str(json.loads(line).get("inr_cost", "0")))
+                        entry = json.loads(line)
+                        feat = str(entry.get("feature") or "unknown")
+                        cost = Decimal(str(entry.get("inr_cost", "0")))
+                        by_feature_calls[feat] = by_feature_calls.get(feat, 0) + 1
+                        by_feature_cost[feat] = by_feature_cost.get(feat, ZERO) + cost
+                        total_inr += cost
                     except Exception:
                         pass
-                result["cost_inr"] = str(total_inr)
+            result["cost_inr"] = str(total_inr)
+
+            s2_calls = by_feature_calls.get("stage2_schema", 0)
+            s2_cost = by_feature_cost.get("stage2_schema", ZERO)
+            s2_ai = s2_calls > 0 or stage_stats.get("stage2_source") in ("command_a_cached", "command_a_live")
+            s4_calls = by_feature_calls.get("F3", 0)
+            s4_cost = by_feature_cost.get("F3", ZERO)
+            s4_ran = bool(stage_stats.get("stage4_ran") or s4_calls > 0)
+            f6_calls = by_feature_calls.get("F6", 0)
+            f6_cost = by_feature_cost.get("F6", ZERO)
+
+            stage_usage: Dict[str, Dict[str, Any]] = {}
+            if stage_stats.get("stage1_ran"):
+                stage_usage["stage1_geometry"] = {"mode": "deterministic", "ai_calls": 0, "cost_inr": "0"}
+            if stage_stats.get("stage2_ran"):
+                stage_usage["stage2_schema"] = {
+                    "mode": "ai" if s2_ai else "deterministic",
+                    "ai_calls": s2_calls,
+                    "cost_inr": str(s2_cost),
+                }
+            if stage_stats.get("stage3_ran"):
+                stage_usage["stage3_reconcile"] = {"mode": "deterministic", "ai_calls": 0, "cost_inr": "0"}
+            if s4_ran:
+                stage_usage["stage4_repair"] = {
+                    "mode": "ai" if s4_calls > 0 else "deterministic",
+                    "ai_calls": s4_calls,
+                    "cost_inr": str(s4_cost),
+                }
+            if detect_res is not None:
+                stage_usage["detect_entity"] = {"mode": "deterministic", "ai_calls": 0, "cost_inr": "0"}
+            if mappings_res is not None or f6_calls > 0:
+                stage_usage["suggest_mappings"] = {
+                    "mode": "ai",
+                    "ai_calls": f6_calls,
+                    "cost_inr": str(f6_cost),
+                }
+            if compile_res is not None:
+                stage_usage["compile"] = {"mode": "deterministic", "ai_calls": 0, "cost_inr": "0"}
+            if export_res is not None:
+                stage_usage["export_pdf"] = {"mode": "deterministic", "ai_calls": 0, "cost_inr": "0"}
+            result["stage_usage"] = stage_usage
+
             for key, val in saved_env.items():
                 if val is None:
                     os.environ.pop(key, None)
