@@ -81,6 +81,17 @@ _HEADER_WORD_RE = re.compile(
     r"(?:opening|closing)\s+balance|transactions?\s+(?:debit|credit))$",
     re.I,
 )
+# Generic vocabulary of words that appear in Trial Balance column headers. A row with no
+# monetary cell whose every word is in this set is treated as a repeated header/footer band
+# (e.g. "Head Code | Head Name | Opening Balance | Closing Balance" on continuation pages).
+_HEADER_VOCAB = frozenset({
+    "particulars", "particular", "name", "account", "accounts", "head", "heads", "code",
+    "no", "sl", "sr", "s", "of", "the", "for", "during", "period", "year", "years",
+    "opening", "closing", "net", "balance", "balances", "bal", "transaction", "transactions",
+    "tx", "debit", "credits", "credit", "debits", "dr", "cr", "amount", "amt", "total",
+    "unadjusted", "adjusted", "adjustment", "adjustments", "folio", "ref", "reference",
+    "schedule", "iii", "group", "sub", "as", "at", "on", "to", "from", "and",
+})
 _AUX_OR_SECTION_LABEL_RE = re.compile(r"^[\d\W_]+$")
 
 # Predefined Tally groups, including legacy display variants.
@@ -614,6 +625,17 @@ def _join_spans_text(spans: Sequence[_ProjectedCellSpan]) -> str:
     return _normalize_text(" ".join(s.text for s in spans if s.text.strip()))
 
 
+def _cell_is_headerish(text: str, sig_norm: set[str]) -> bool:
+    """Return True when a no-amount cell is composed only of column-header vocabulary."""
+    t = _normalize_text(text)
+    if not t:
+        return True
+    if _HEADER_WORD_RE.fullmatch(t) or t.casefold() in sig_norm or _UNIT_CELL_RE.fullmatch(t):
+        return True
+    words = [w for w in re.findall(r"[a-z]+", t.casefold()) if w]
+    return bool(words) and all(w in _HEADER_VOCAB for w in words)
+
+
 def _is_repeated_header_row(
     row: GeoRow,
     by_col: dict[str, list[_ProjectedCellSpan]],
@@ -640,8 +662,11 @@ def _is_repeated_header_row(
     if row.page_number > schema.table_start[0]:
         row_words = {w for t in row_norm for w in t.split() if len(w) >= 2}
         if sig_words and len(row_words & sig_words) >= max(2, len(sig_words) // 2) and all(
-            _HEADER_WORD_RE.fullmatch(t) or t in sig_norm or _UNIT_CELL_RE.fullmatch(t) for t in texts
+            _cell_is_headerish(t, sig_norm) for t in texts
         ):
+            return True
+        # Repeated header/footer bands on continuation pages (e.g. "Head Code | Head Name | Closing Balance").
+        if len(texts) >= 2 and all(_cell_is_headerish(t, sig_norm) for t in texts):
             return True
     return False
 

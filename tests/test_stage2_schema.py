@@ -316,6 +316,61 @@ class Stage2SchemaTests(unittest.TestCase):
 
         self.assertFalse(self.ledger.exists())
 
+    def test_fast_path_real_erp_headers_and_implicit_particulars(self):
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            # Real Kerala LSG ERP header: "Head Name" (not "Account Name"), "Actuals"/"Net Balance".
+            head_pdf = Path(self.temp.name) / "head_name.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=595, height=842)
+                page.insert_text((40, 80), "Head Code", fontsize=9, fontname="hebo")
+                page.insert_text((150, 80), "Head Name", fontsize=9, fontname="hebo")
+                page.insert_text((250, 80), "Opening Balance", fontsize=9, fontname="hebo")
+                page.insert_text((360, 80), "Actuals", fontsize=9, fontname="hebo")
+                page.insert_text((470, 80), "Net Balance", fontsize=9, fontname="hebo")
+                for x, label in ((250, "Debit"), (300, "Credit"), (360, "Debit"), (410, "Credit"), (470, "Debit"), (520, "Credit")):
+                    page.insert_text((x, 95), label, fontsize=9, fontname="hebo")
+                page.insert_text((40, 115), "1100101", fontsize=9, fontname="helv")
+                page.insert_text((150, 115), "Property Tax", fontsize=9, fontname="helv")
+                for x, val in ((250, "0.00"), (300, "0.00"), (360, "0.00"), (410, "32887630.00"), (470, "0.00"), (520, "32887630.00")):
+                    page.insert_text((x, 115), val, fontsize=9, fontname="helv")
+                doc.save(head_pdf)
+            _, head_schema = infer_schema_from_file(head_pdf)
+            self.assertEqual(head_schema.layout, "closing_pair")
+            self.assertEqual(
+                set(head_schema.columns.keys()),
+                {"particulars", "opening_dr", "opening_cr", "tx_dr", "tx_cr", "closing_dr", "closing_cr"},
+            )
+            self.assertGreater(head_schema.particulars[0], 100.0)
+
+            # Tally export with a blank ledger-name header: synthesize the Particulars column.
+            implicit_pdf = Path(self.temp.name) / "implicit.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=595, height=842)
+                page.insert_text((300, 80), "Opening", fontsize=9, fontname="hebo")
+                page.insert_text((360, 80), "Transactions", fontsize=9, fontname="hebo")
+                page.insert_text((460, 80), "Closing", fontsize=9, fontname="hebo")
+                page.insert_text((300, 95), "Balance", fontsize=9, fontname="hebo")
+                page.insert_text((360, 95), "Debit", fontsize=9, fontname="hebo")
+                page.insert_text((400, 95), "Credit", fontsize=9, fontname="hebo")
+                page.insert_text((460, 95), "Balance", fontsize=9, fontname="hebo")
+                page.insert_text((40, 115), "Capital Fund", fontsize=9, fontname="helv")
+                page.insert_text((300, 115), "3,71,366.00 Cr", fontsize=9, fontname="helv")
+                page.insert_text((460, 115), "3,71,366.00 Cr", fontsize=9, fontname="helv")
+                page.insert_text((40, 130), "Sundry Creditors", fontsize=9, fontname="helv")
+                page.insert_text((360, 130), "6,31,365.00", fontsize=9, fontname="helv")
+                page.insert_text((400, 130), "5,49,625.00", fontsize=9, fontname="helv")
+                page.insert_text((460, 130), "81,740.00 Dr", fontsize=9, fontname="helv")
+                doc.save(implicit_pdf)
+            _, implicit_schema = infer_schema_from_file(implicit_pdf)
+            self.assertEqual(implicit_schema.layout, "signed_closing")
+            self.assertEqual(
+                set(implicit_schema.columns.keys()),
+                {"particulars", "opening_signed", "tx_dr", "tx_cr", "closing_signed"},
+            )
+            self.assertLess(implicit_schema.particulars[0], implicit_schema.opening_signed[0])
+
+        self.assertFalse(self.ledger.exists())
+
     def test_metadata_sheets_and_empty_documents_reject_at_zero_cost(self):
         cases = [
             (

@@ -240,6 +240,32 @@ class Stage1GeometryTests(unittest.TestCase):
             self.assertEqual(bank_row.cells[1].column_band, numeric_bands[0].band_index)
             self.assertEqual(wrapped_row.cells[1].column_band, numeric_bands[1].band_index)
 
+    def test_rotated_digital_page_reads_vertical_content_as_horizontal_rows(self):
+        # Landscape TBs are stored with vertical text runs plus a page /Rotate of 90.
+        # PyMuPDF returns the text in the unrotated frame with a rotated dir vector; Stage 1
+        # must transform boxes into the displayed page frame instead of falling back to OCR.
+        with TemporaryDirectory() as temp:
+            pdf_path = Path(temp) / "rotated.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=595, height=842)
+                page.insert_text((80, 120), "Particulars  Debit  Credit", fontsize=11, fontname="hebo", rotate=90)
+                page.insert_text((110, 120), "Cash in Hand  1,00,000.00", fontsize=11, fontname="helv", rotate=90)
+                page.set_rotation(90)
+                doc.save(pdf_path)
+
+            geom = extract_document_geometry(pdf_path)
+            self.assertEqual(len(geom.pages), 1)
+            page = geom.pages[0]
+            self.assertEqual(page.source_kind, "digital")
+            self.assertIsNone(page.dpi)
+            self.assertAlmostEqual(page.width, 842.0, delta=1.0)
+            _assert_bbox_invariants(self, page)
+            all_text = "\n".join(row.text for row in page.rows)
+            self.assertIn("Particulars", all_text)
+            self.assertIn("Cash in Hand", all_text)
+            header_row = next(r for r in page.rows if "Particulars" in r.text)
+            self.assertGreater(header_row.bbox[2] - header_row.bbox[0], header_row.bbox[3] - header_row.bbox[1])
+
     def test_digital_fixtures_preserve_indentation_roles_and_blank_cells(self):
         multi = extract_document_geometry(FIXTURES / "multipage_trial_balance.pdf")
         self.assertEqual([p.source_kind for p in multi.pages], ["digital", "digital"])

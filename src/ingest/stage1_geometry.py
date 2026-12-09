@@ -285,8 +285,16 @@ def _page_image_coverage(page: pymupdf.Page) -> tuple[float, float]:
 
 
 def _collect_digital_spans(page: pymupdf.Page) -> tuple[list[dict], int, int]:
-    """Return horizontal visible spans after watermark/stamp filtering, plus visible/invisible char counts."""
+    """Return horizontal visible spans after watermark/stamp filtering, plus visible/invisible char counts.
+
+    Text extracted from a page with a non-zero ``/Rotate`` is returned by PyMuPDF in the
+    *unrotated* media-box frame with a rotated ``dir`` vector. Transform span/char boxes into
+    the displayed page frame (``page.rotation_matrix``) so rotated landscape TBs are read as
+    normal horizontal tables instead of being misclassified as scanned images.
+    """
     raw = page.get_text("rawdict")
+    rotation = page.rotation % 360
+    matrix = page.rotation_matrix if rotation else None
     raw_spans: list[dict] = []
     invisible_chars = 0
     for block in raw.get("blocks", ()):
@@ -295,7 +303,13 @@ def _collect_digital_spans(page: pymupdf.Page) -> tuple[list[dict], int, int]:
         for line in block.get("lines", ()):
             dx, dy = line.get("dir", (1.0, 0.0))
             wmode = line.get("wmode", 0)
-            horizontal = wmode == 0 and abs(float(dx) - 1.0) <= 0.05 and abs(float(dy)) <= 0.05
+            if matrix is not None:
+                origin = pymupdf.Point(0.0, 0.0) * matrix
+                vec = pymupdf.Point(float(dx), float(dy)) * matrix
+                ddx, ddy = vec.x - origin.x, vec.y - origin.y
+            else:
+                ddx, ddy = float(dx), float(dy)
+            horizontal = wmode == 0 and abs(ddx) >= 0.95 and abs(ddy) <= 0.05
             for span in line.get("spans", ()):
                 chars = span.get("chars") or []
                 text = "".join(ch.get("c", "") for ch in chars) if chars else str(span.get("text", ""))
@@ -310,14 +324,40 @@ def _collect_digital_spans(page: pymupdf.Page) -> tuple[list[dict], int, int]:
                 if not horizontal:
                     # Rotated/diagonal spans are watermarks/stamps, not table content.
                     continue
+                bbox = tuple(float(v) for v in span["bbox"])
+                if matrix is not None:
+                    rect = pymupdf.Rect(bbox) * matrix
+                    page_rect = page.rect
+                    bbox = (
+                        min(max(rect.x0, page_rect.x0), page_rect.x1),
+                        min(max(rect.y0, page_rect.y0), page_rect.y1),
+                        min(max(rect.x1, page_rect.x0), page_rect.x1),
+                        min(max(rect.y1, page_rect.y0), page_rect.y1),
+                    )
+                    if chars:
+                        page_x0, page_y0, page_x1, page_y1 = page_rect
+                        transformed_chars = []
+                        for ch in chars:
+                            c_rect = pymupdf.Rect(ch["bbox"]) * matrix
+                            transformed_chars.append({
+                                **ch,
+                                "bbox": (
+                                    min(max(c_rect.x0, page_x0), page_x1),
+                                    min(max(c_rect.y0, page_y0), page_y1),
+                                    min(max(c_rect.x1, page_x0), page_x1),
+                                    min(max(c_rect.y1, page_y0), page_y1),
+                                ),
+                            })
+                        chars = transformed_chars
                 raw_spans.append({
                     "span": span,
                     "text": text,
                     "non_ws": non_ws,
-                    "bbox": tuple(float(v) for v in span["bbox"]),
+                    "bbox": bbox,
                     "size": size,
                     "alpha": alpha,
                     "color": int(span.get("color", 0)),
+                    "chars": chars,
                 })
 
     if not raw_spans:
@@ -388,7 +428,10 @@ def _tokens_from_digital_spans(spans: list[dict]) -> list[GeoToken]:
         is_bold, is_italic = _span_font_flags(span)
         font_name = str(span.get("font", ""))
         font_size = float(span.get("size", 0.0))
-        chars = span.get("chars") or []
+        # Prefer char boxes already transformed into the displayed page frame (rotated pages).
+        chars = item.get("chars")
+        if chars is None:
+            chars = span.get("chars") or []
         if chars:
             word_chars: list[dict] = []
             for ch in chars:

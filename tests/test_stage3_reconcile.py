@@ -36,6 +36,9 @@ from src.ingest.stage3_reconcile import (
     AmountParseError,
     FlaggedBox,
     Stage3FlagReport,
+    _is_repeated_header_row,
+    _project_row,
+    _schema_columns,
     parse_stage3_amount,
     reconcile_stage3,
 )
@@ -664,6 +667,60 @@ class Stage3ReconcileTests(unittest.TestCase):
         self.assertIsInstance(svt_report, Stage3FlagReport)
         assert isinstance(svt_report, Stage3FlagReport)
         self.assertEqual(svt_report.flagged_boxes[0].kind, "grand_total")
+
+    def test_continuation_page_header_bands_are_skipped_not_flagged(self):
+        # Multi-page ERP exports repeat the column header band on every page. A continuation-page
+        # header row whose cells are split header words (not exact signature tokens) must be
+        # recognised and skipped instead of being projected as an unparseable data row.
+        def _mk_cell(text: str, x0: float, x1: float, band: int) -> GeoCell:
+            tok = GeoToken(text, x0, 60.0, x1, 72.0, 100.0, "digital")
+            return GeoCell(text, x0, 60.0, x1, 72.0, 100.0, column_band=band, tokens=(tok,))
+
+        header_row = GeoRow(
+            2,
+            0,
+            (40.0, 60.0, 520.0, 72.0),
+            (
+                _mk_cell("Head Code", 40.0, 120.0, 0),
+                _mk_cell("Head Name", 130.0, 260.0, 0),
+                _mk_cell("Opening Balance", 330.0, 410.0, 1),
+                _mk_cell("Closing Balance", 430.0, 520.0, 2),
+            ),
+            40.0,
+        )
+        schema = ColumnSchema(
+            table_start=(1, 1),
+            header_signature=(
+                "Head Name",
+                "Opening Balance Debit",
+                "Opening Balance Credit",
+                "Closing Balance Debit",
+                "Closing Balance Credit",
+            ),
+            layout="closing_pair",
+            schema_source="deterministic_fast_path",
+            particulars=(40.0, 320.0),
+            closing_dr=(330.0, 410.0),
+            closing_cr=(430.0, 520.0),
+        )
+        columns = _schema_columns(schema)
+        by_col, _ = _project_row(header_row, columns, 595.0, "digital")
+        self.assertTrue(_is_repeated_header_row(header_row, by_col, schema))
+
+        # A genuine continuation-page data row is still kept.
+        data_row = GeoRow(
+            2,
+            1,
+            (40.0, 80.0, 520.0, 92.0),
+            (
+                _mk_cell("Cash in Hand", 40.0, 200.0, 0),
+                _mk_cell("1,000.00", 330.0, 410.0, 1),
+                _mk_cell("0.00", 430.0, 520.0, 2),
+            ),
+            40.0,
+        )
+        by_col2, _ = _project_row(data_row, columns, 595.0, "digital")
+        self.assertFalse(_is_repeated_header_row(data_row, by_col2, schema))
 
     def test_blocked_socket_zero_rupee_execution_and_strict_ai_isolation(self):
         # Verify AST isolation on src/ingest/stage3_reconcile.py

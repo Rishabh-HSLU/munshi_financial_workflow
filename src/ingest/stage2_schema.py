@@ -144,7 +144,8 @@ _AUX_GROUP_RE = re.compile(r"^(?:schedule\s+iii\s+heading|group|sub\s*-?\s*group
 _PARTICULARS_EXACT_RE = re.compile(
     r"^(?:particulars?|name\s+of\s+(?:the\s+)?account|account\s+name|ledger\s+name|"
     r"ledger\s*/\s*account|ledger\s+account|account\s*/\s*ledger|account\s+head|"
-    r"head\s+of\s+account|account\s+title|account\s+description|accounts?|ledger|"
+    r"head\s+of\s+account|account\s+head\s+name|head\s+name|name\s+of\s+(?:the\s+)?head|"
+    r"account\s+title|account\s+description|accounts?|ledger|"
     r"head|particulars?\s*/\s*head\s+of\s+account|"
     r"(?:debit|dr\.?|credit|cr\.?)\s+particulars?|"
     r"assets?(?:\s*/\s*expenses?)?|liabilities?(?:\s*/\s*incomes?)?)$",
@@ -155,8 +156,8 @@ _PARTICULARS_SOFT_RE = re.compile(r"^(?:description|items?|account\s+particulars
 _SIDE_DR_RE = re.compile(r"\b(?:debits?|dr)\b", re.I)
 _SIDE_CR_RE = re.compile(r"\b(?:credits?|cr)\b", re.I)
 _OPENING_PREFIX_RE = re.compile(r"\b(?:opening|op\.?|b\s*/\s*f|brought\s+forward)\b", re.I)
-_TX_PREFIX_RE = re.compile(r"\b(?:transactions?|tx|movements?|turnover|during\s+(?:the\s+)?(?:year|period))\b", re.I)
-_CLOSING_PREFIX_RE = re.compile(r"\b(?:closing|cl\.?|ending)\b", re.I)
+_TX_PREFIX_RE = re.compile(r"\b(?:transactions?|tx|movements?|turnover|actuals?|during\s+(?:the\s+)?(?:year|period))\b", re.I)
+_CLOSING_PREFIX_RE = re.compile(r"\b(?:closing|cl\.?|ending|net\s+balance|net\s+bal\.?)\b", re.I)
 _UNADJUSTED_PREFIX_RE = re.compile(r"\bunadjusted\b", re.I)
 _ADJUSTMENT_PREFIX_RE = re.compile(r"\badjustments?\b|\badj\.?\b", re.I)
 _ADJUSTED_PREFIX_RE = re.compile(r"\badjusted\b", re.I)
@@ -955,15 +956,34 @@ def _try_single_table_schema(
     table_start_idx: int,
 ) -> ColumnSchema | None:
     part_candidates = [(i, item, role) for i, (item, role) in enumerate(items) if role in {"particulars", "particulars_soft"}]
-    if not part_candidates:
-        return None
-    # Prefer exact Particulars/Account Name over soft or group labels.
-    part_idx, part_item, part_role = max(part_candidates, key=lambda t: (t[2] == "particulars", t[0]))
-    if part_role == "particulars_soft" and not any(
-        role in {"closing_dr", "closing_cr", "closing_signed", "opening_signed", "opening_dr", "tx_dr", "unadjusted_dr"}
-        for _, role in items
-    ):
-        return None
+    if part_candidates:
+        # Prefer exact Particulars/Account Name over soft or group labels.
+        part_idx, part_item, part_role = max(part_candidates, key=lambda t: (t[2] == "particulars", t[0]))
+        if part_role == "particulars_soft" and not any(
+            role in {"closing_dr", "closing_cr", "closing_signed", "opening_signed", "opening_dr", "tx_dr", "unadjusted_dr"}
+            for _, role in items
+        ):
+            return None
+    else:
+        # Many Tally/ERP exports leave the ledger-name column header blank. Synthesize an
+        # implicit Particulars column spanning the left region when money columns exist and
+        # no non-auxiliary header already occupies that left region (otherwise the band is a
+        # description/group row, not a genuine missing-particulars header).
+        money_items = [
+            item for item, role in items
+            if role is not None and role in _VALID_COLUMN_ROLES and not role.startswith("aux_")
+        ]
+        if not money_items:
+            return None
+        first_money_item_x = min(item.x0 for item in money_items)
+        if any(
+            role is not None and not role.startswith("aux_") and item.x0 < first_money_item_x - 1.0
+            for item, role in items
+        ):
+            return None
+        part_idx = -1
+        part_item = None
+        part_role = "particulars"
 
     # Reject unknown or comparative headers on columns to the right of particulars.
     post_items = items[part_idx + 1 :]
@@ -1007,6 +1027,12 @@ def _try_single_table_schema(
             aux_intervals.append((item.x0, item.x1))
             continue
         if idx < part_idx:
+            if role == "particulars":
+                # Split auxiliary code columns (e.g. "Account" stacked over "Code") can be
+                # misclassified as particulars; only the rightmost particulars label is the
+                # real ledger-name column, so treat left-hand ones as auxiliary.
+                aux_intervals.append((item.x0, item.x1))
+                continue
             # Unexpected numeric role left of particulars -> uncertain.
             return None
         role_items.setdefault(role, []).append(item)
@@ -1071,7 +1097,11 @@ def _try_single_table_schema(
         for role, item_list in role_items.items():
             if role in _VALID_COLUMN_ROLES:
                 intervals[role] = (item_list[0].x0, item_list[0].x1)
-        part_iv = (part_item.x0, part_item.x1)
+        if part_item is not None:
+            part_iv = (part_item.x0, part_item.x1)
+        else:
+            first_money_x = min((iv[0] for iv in intervals.values()), default=page.width)
+            part_iv = (0.0, first_money_x)
     else:
         mapped_numeric_bands: set[int] = set()
         for role, item_list in role_items.items():
@@ -1093,20 +1123,25 @@ def _try_single_table_schema(
                 intervals[role] = (item.x0, item.x1)
 
         # Reject if an unexplained numeric band sits to the right of the rightmost mapped column.
-        max_mapped_x = max((iv[1] for iv in intervals.values()), default=part_item.x1)
+        max_mapped_x = max((iv[1] for iv in intervals.values()), default=part_item.x1 if part_item is not None else 0.0)
         for band in num_bands:
             if band.band_index not in mapped_numeric_bands and band.x_min > max_mapped_x + tol:
                 return None
 
         # Compute full Particulars interval up to first numeric column without overlapping auxiliary left columns.
-        left_bound = max((iv[1] for iv in aux_intervals if iv[1] <= part_item.x0 + 2.0), default=0.0)
+        if part_item is not None:
+            left_bound = max((iv[1] for iv in aux_intervals if iv[1] <= part_item.x0 + 2.0), default=0.0)
+        else:
+            left_bound = max((iv[1] for iv in aux_intervals), default=0.0)
         first_money_x = min((iv[0] for iv in intervals.values()), default=page.width)
         label_cells = [
             c for r in data_rows for c in r.cells
             if c.x0 >= left_bound - 1.0 and c.x1 <= first_money_x + 1.0 and not _looks_like_amount_value(c.text)
         ]
-        p_min = min([part_item.x0, *(c.x0 for c in label_cells)], default=part_item.x0)
-        p_max = max([part_item.x1, *(c.x1 for c in label_cells)], default=part_item.x1)
+        anchor_x0 = part_item.x0 if part_item is not None else left_bound
+        anchor_x1 = part_item.x1 if part_item is not None else left_bound
+        p_min = min([anchor_x0, *(c.x0 for c in label_cells)], default=anchor_x0)
+        p_max = max([anchor_x1, *(c.x1 for c in label_cells)], default=anchor_x1)
         p_min = max(p_min, left_bound)
         p_max = min(p_max, first_money_x)
         if p_min >= p_max:
