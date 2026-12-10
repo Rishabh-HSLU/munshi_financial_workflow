@@ -14,11 +14,15 @@ SUITE="pdf_e2e"
 SUITE_EXPLICIT="0"
 MODE="mock"
 EVAL_K="1"
-EVAL_WORKERS=""
-BUDGET="${RATCHET_BUDGET:-50}"
+EVAL_WORKERS="${RATCHET_WORKERS:-2}"
+BUDGET="${RATCHET_BUDGET:-40}"
+TARGET_PASS_RATE="${RATCHET_TARGET_PASS_RATE:-0.90}"
+CASES="${RATCHET_CASES:-}"
+CASES_EXPLICIT="0"
+DEFAULT_LIVE_CASES="TB005,TB003,TB001,TB004,TB029clean,TB039,TB042,TB047,negative_422_blank,negative_422_opening_diff"
 MAX_SECONDS="${RATCHET_MAX_SECONDS:-9000}"  # 2.5 hours = 9000s
 MAX_FLAT="${RATCHET_MAX_FLAT:-2}"
-MAX_ITERS="${RATCHET_MAX_ITERS:-0}"         # 0 = unlimited until time/flat cap
+MAX_ITERS="${RATCHET_MAX_ITERS:-5}"
 BRANCH=""
 DRY_RUN="0"
 OBJECTIVE_QUEUE="0"
@@ -29,20 +33,22 @@ usage() {
 Usage: checks/run_ratchet_loop.sh [options]
 
 Options:
-  --branch NAME        Git branch to run on (default: current non-main branch, or new ratchet/run-* branch)
-  --suite NAME         Eval suite name (default: pdf_e2e; any_file_e2e is supported)
-  --mode mock|live     Eval mode (default: mock)
-  --k N                Trials per case for eval harness (default: 1)
-  --workers N          Parallel eval workers (mock: processes; live: threads; default: runner default)
-  --budget INR         Explicit F12 spend cap passed to the eval runner (default: 50)
-  --objective-queue    Accept a commit when ./init.sh is green and either the eval score
-                       improves OR a Phase 3 feature_list.json objective flips green
-                       without regressing the eval score (defaults the suite to any_file_e2e)
-  --max-seconds N      Wall-clock cap in seconds (default: 9000 = 2.5h)
-  --max-flat N         Stop after N consecutive non-improving iterations (default: 2)
-  --max-iters N        Optional hard iteration cap (default: 0 = unlimited)
-  --dry-run            Validate preconditions, run baseline eval score check, and exit
-  -h, --help           Show this help message
+  --branch NAME          Git branch to run on (default: current non-main branch, or new ratchet/run-* branch)
+  --suite NAME           Eval suite name (default: pdf_e2e in mock, any_file_e2e in live or --objective-queue)
+  --mode mock|live       Eval mode (default: mock)
+  --cases CSV            Comma-separated case IDs (in --mode live when unset, defaults to 10-case slice)
+  --k N                  Trials per case for eval harness (default: 1)
+  --workers N            Parallel eval workers (mock: processes; live: threads; default: 2)
+  --budget INR           Explicit F12 spend cap passed to the eval runner (default: 40)
+  --target-pass-rate R   Stop early once pass rate >= R in [0, 1] (default: 0.90)
+  --objective-queue      Accept a commit when ./init.sh is green and either the eval score
+                         improves OR a Phase 3 feature_list.json objective flips green
+                         without regressing the eval score (mock mode only; defaults suite to any_file_e2e)
+  --max-seconds N        Wall-clock cap in seconds (default: 9000 = 2.5h)
+  --max-flat N           Stop after N consecutive non-improving iterations (default: 2)
+  --max-iters N          Maximum iterations; 0 = unlimited (default: 5)
+  --dry-run              Validate preconditions, run baseline eval score check, and exit
+  -h, --help             Show this help message
 EOF
 }
 
@@ -61,6 +67,16 @@ while [[ $# -gt 0 ]]; do
             MODE="${2:?missing value for --mode}"
             shift 2
             ;;
+        --cases)
+            val="${2:?missing value for --cases}"
+            if [[ "$CASES_EXPLICIT" == "1" && -n "$CASES" ]]; then
+                CASES="${CASES},${val}"
+            else
+                CASES="$val"
+            fi
+            CASES_EXPLICIT="1"
+            shift 2
+            ;;
         --k)
             EVAL_K="${2:?missing value for --k}"
             shift 2
@@ -71,6 +87,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --budget)
             BUDGET="${2:?missing value for --budget}"
+            shift 2
+            ;;
+        --target-pass-rate)
+            TARGET_PASS_RATE="${2:?missing value for --target-pass-rate}"
             shift 2
             ;;
         --objective-queue)
@@ -107,8 +127,42 @@ done
 
 mkdir -p "$ROOT/reports"
 
-if [[ "$OBJECTIVE_QUEUE" == "1" && "$SUITE_EXPLICIT" != "1" ]]; then
-    SUITE="any_file_e2e"
+if [[ "$MODE" != "mock" && "$MODE" != "live" ]]; then
+    echo "Error: --mode must be 'mock' or 'live' (got '$MODE')." >&2
+    exit 2
+fi
+
+if [[ "$MODE" == "live" ]]; then
+    if [[ -f "$ROOT/.env" ]]; then
+        set -a
+        # shellcheck disable=SC1091
+        source "$ROOT/.env"
+        set +a
+    fi
+    export USD_TO_INR_RATE="${USD_TO_INR_RATE:-86}"
+    if [[ "$CASES_EXPLICIT" != "1" && -z "$CASES" ]]; then
+        CASES="$DEFAULT_LIVE_CASES"
+    fi
+fi
+
+if [[ "$SUITE_EXPLICIT" != "1" ]]; then
+    if [[ "$OBJECTIVE_QUEUE" == "1" || "$MODE" == "live" ]]; then
+        SUITE="any_file_e2e"
+    elif [[ -n "$CASES" ]]; then
+        if ! uv run python - "$CASES" <<'PY'
+import sys
+from checks.evals.runner import filter_test_cases, load_test_cases
+
+try:
+    cases = load_test_cases("pdf_e2e", "mock")
+    filter_test_cases(cases, [sys.argv[1]])
+except Exception:
+    raise SystemExit(1)
+PY
+        then
+            SUITE="any_file_e2e"
+        fi
+    fi
 fi
 
 if ! uv run python - "$BUDGET" <<'PY'
@@ -126,8 +180,33 @@ then
     exit 2
 fi
 
+if ! uv run python - "$TARGET_PASS_RATE" <<'PY'
+from decimal import Decimal, InvalidOperation
+import sys
+
+try:
+    value = Decimal(sys.argv[1])
+except InvalidOperation:
+    raise SystemExit(1)
+raise SystemExit(0 if value.is_finite() and Decimal("0") <= value <= Decimal("1") else 1)
+PY
+then
+    echo "Error: --target-pass-rate must be a decimal between 0 and 1 (got '$TARGET_PASS_RATE')." >&2
+    exit 2
+fi
+
+if [[ ! "$EVAL_K" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: --k must be a positive integer (got '$EVAL_K')." >&2
+    exit 2
+fi
+
 if [[ -n "$EVAL_WORKERS" && ! "$EVAL_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
     echo "Error: --workers must be a positive integer (got '$EVAL_WORKERS')." >&2
+    exit 2
+fi
+
+if [[ ! "$MAX_ITERS" =~ ^[0-9]+$ ]]; then
+    echo "Error: --max-iters must be a non-negative integer (got '$MAX_ITERS')." >&2
     exit 2
 fi
 
@@ -159,11 +238,30 @@ HISTORY_FILE="$ROOT/reports/ratchet_history.jsonl"
 DECK_FILE="$ROOT/reports/eval_deck_latest.md"
 RESULTS_FILE="$ROOT/reports/eval_results_${SUITE}_${MODE}_${EVAL_K}.json"
 BEST_DECK_SNAPSHOT="$ROOT/reports/ratchet_best_deck.md"
+BEST_RESULTS_SNAPSHOT="$ROOT/reports/ratchet_best_results.json"
 UNTRACKED_BASELINE_FILE="$ROOT/reports/ratchet_untracked_baseline.txt"
 OBJECTIVES_BEFORE_FILE="$ROOT/reports/ratchet_objectives_before.json"
 OBJECTIVES_AFTER_FILE="$ROOT/reports/ratchet_objectives_after.json"
 
 git ls-files --others --exclude-standard > "$UNTRACKED_BASELINE_FILE"
+
+save_best_snapshots() {
+    if [[ -f "$DECK_FILE" ]]; then
+        cp "$DECK_FILE" "$BEST_DECK_SNAPSHOT"
+    fi
+    if [[ -f "$RESULTS_FILE" ]]; then
+        cp "$RESULTS_FILE" "$BEST_RESULTS_SNAPSHOT"
+    fi
+}
+
+restore_best_snapshots() {
+    if [[ -f "$BEST_DECK_SNAPSHOT" ]]; then
+        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+    fi
+    if [[ -f "$BEST_RESULTS_SNAPSHOT" ]]; then
+        cp "$BEST_RESULTS_SNAPSHOT" "$RESULTS_FILE"
+    fi
+}
 
 read_deck_score() {
     uv run python - "$DECK_FILE" "$RESULTS_FILE" <<'PY'
@@ -194,37 +292,247 @@ if results_path.is_file():
             precise_avg = float(metrics["average_score"])
     except Exception:
         pass
-print(f"{passed} {total} {deck_avg:.2f} {precise_avg:.6f}")
+pass_rate = (passed / total) if total > 0 else 0.0
+print(f"{passed} {total} {deck_avg:.2f} {precise_avg:.6f} {pass_rate:.6f}")
+PY
+}
+
+pass_rate_ge_target() {
+    uv run python - "$1" "$2" "$3" <<'PY'
+from decimal import Decimal
+import sys
+
+passed = int(sys.argv[1])
+total = int(sys.argv[2])
+target = Decimal(sys.argv[3])
+
+if total <= 0:
+    raise SystemExit(1)
+rate = Decimal(passed) / Decimal(total)
+raise SystemExit(0 if rate >= target else 1)
 PY
 }
 
 score_improved() {
-    uv run python - "$1" "$2" "$3" "$4" <<'PY'
+    uv run python - "$1" "$2" "$3" "$4" "$5" "$6" <<'PY'
 import sys
 
 best_passed = int(sys.argv[1])
-best_avg = float(sys.argv[2])
-new_passed = int(sys.argv[3])
-new_avg = float(sys.argv[4])
+best_total = int(sys.argv[2])
+best_avg = float(sys.argv[3])
+new_passed = int(sys.argv[4])
+new_total = int(sys.argv[5])
+new_avg = float(sys.argv[6])
 
-improved = (new_passed >= best_passed) and (
-    new_passed > best_passed or new_avg > best_avg + 1e-6
-)
+if best_total <= 0 or new_total <= 0 or new_total < best_total:
+    raise SystemExit(1)
+
+rate_ge = (new_passed * best_total) >= (best_passed * new_total)
+rate_gt = (new_passed * best_total) > (best_passed * new_total)
+improved = rate_ge and (rate_gt or new_avg > best_avg + 1e-6)
 raise SystemExit(0 if improved else 1)
 PY
 }
 
 score_not_regressed() {
-    uv run python - "$1" "$2" "$3" "$4" <<'PY'
+    uv run python - "$1" "$2" "$3" "$4" "$5" "$6" <<'PY'
 import sys
 
 best_passed = int(sys.argv[1])
-best_avg = float(sys.argv[2])
-new_passed = int(sys.argv[3])
-new_avg = float(sys.argv[4])
+best_total = int(sys.argv[2])
+best_avg = float(sys.argv[3])
+new_passed = int(sys.argv[4])
+new_total = int(sys.argv[5])
+new_avg = float(sys.argv[6])
 
-ok = new_passed >= best_passed and new_avg + 1e-6 >= best_avg
+if best_total <= 0 or new_total <= 0 or new_total < best_total:
+    raise SystemExit(1)
+
+rate_ge = (new_passed * best_total) >= (best_passed * new_total)
+ok = rate_ge and (new_avg + 1e-6 >= best_avg)
 raise SystemExit(0 if ok else 1)
+PY
+}
+
+build_iteration_prompt() {
+    local prompt_out="$1"
+    local iter_num="$2"
+    local base_short="$3"
+    local objective_note="$4"
+    uv run python - "$ROOT" "$DECK_FILE" "$RESULTS_FILE" "$prompt_out" \
+        "$iter_num" "$BRANCH" "$base_short" \
+        "$BEST_PASSED" "$TOTAL_TRIALS" "$BEST_PASS_RATE" "$BEST_DECK_AVG" \
+        "$TARGET_PASS_RATE" "$SUITE" "$MODE" "$CASES" "$BUDGET" "$EVAL_WORKERS" \
+        "$objective_note" <<'PY'
+import json
+from pathlib import Path
+import re
+import sys
+
+root = Path(sys.argv[1])
+deck_path = Path(sys.argv[2])
+results_path = Path(sys.argv[3])
+prompt_out = Path(sys.argv[4])
+iter_num = sys.argv[5]
+branch = sys.argv[6]
+base_short = sys.argv[7]
+best_passed = sys.argv[8]
+total_trials = sys.argv[9]
+best_pass_rate = sys.argv[10]
+best_deck_avg = sys.argv[11]
+target_pass_rate = sys.argv[12]
+suite = sys.argv[13]
+mode = sys.argv[14]
+cases = sys.argv[15]
+budget = sys.argv[16]
+workers = sys.argv[17]
+objective_note = sys.argv[18]
+
+deck_text = deck_path.read_text(encoding="utf-8").strip() if deck_path.is_file() else "(missing eval_deck_latest.md)"
+
+
+def find_top_trace_summary(text: str, res_path: Path, repo_root: Path) -> tuple[str | None, str]:
+    top_stage = None
+    top_ftype = None
+    top_samples: list[str] = []
+    q_match = re.search(
+        r"(?m)^1\.\s+\[([^\]/]+?)\s*/\s*([^\]]+?)\]\s+\d+\s+instances?\s+\(impact:\s*[0-9.]+\s+pts;\s*e\.g\.\s*([^)]+)\)",
+        text,
+    )
+    if q_match:
+        top_stage = q_match.group(1).strip()
+        top_ftype = q_match.group(2).strip()
+        top_samples = [s.strip() for s in q_match.group(3).split(",") if s.strip()]
+
+    panel4_entries: list[tuple[str, str, str, Path]] = []
+    for m in re.finditer(
+        r"(?m)^-\s+(\S+)\s+\(([^/]+?)\s*/\s*([^,]+?),\s*[0-9.]+/5\.0\):\s+`([^`]+)`",
+        text,
+    ):
+        raw = m.group(4).strip()
+        cand = Path(raw)
+        if not cand.is_absolute():
+            cand = repo_root / cand
+        if cand.is_dir():
+            cand = cand / "trace_summary.json"
+        if cand.is_file():
+            panel4_entries.append((m.group(1).strip(), m.group(2).strip(), m.group(3).strip(), cand))
+
+    def _stage_ok(entry_stage: str) -> bool:
+        return top_stage is None or entry_stage == top_stage or top_stage == "negative_422"
+
+    chosen: Path | None = None
+    for sample in top_samples:
+        for cid, stg, ft, path in panel4_entries:
+            if cid == sample and ft == top_ftype and _stage_ok(stg):
+                chosen = path
+                break
+        if chosen is not None:
+            break
+
+    if chosen is None and top_ftype is not None:
+        for _cid, stg, ft, path in panel4_entries:
+            if ft == top_ftype and _stage_ok(stg):
+                chosen = path
+                break
+
+    if chosen is None:
+        for sample in top_samples:
+            for cid, _stg, _ft, path in panel4_entries:
+                if cid == sample:
+                    chosen = path
+                    break
+            if chosen is not None:
+                break
+
+    if chosen is None and panel4_entries:
+        chosen = panel4_entries[0][3]
+
+    if chosen is None and res_path.is_file():
+        try:
+            payload = json.loads(res_path.read_text(encoding="utf-8"))
+            failures = [r for r in (payload.get("results") or []) if not r.get("passed", False)]
+            grouped: dict[tuple[str, str], dict] = {}
+            for row in failures:
+                stg = "negative_422" if row.get("type") == "negative" else str(row.get("stage", "unknown"))
+                ft = str(row.get("failure_type") or "unknown")
+                impact = max(0.0, 5.0 - float(row.get("score", 0.0)))
+                bucket = grouped.setdefault(
+                    (stg, ft),
+                    {"stage": stg, "failure_type": ft, "count": 0, "impact": 0.0, "rows": []},
+                )
+                bucket["count"] += 1
+                bucket["impact"] += impact
+                bucket["rows"].append(row)
+            ranked = sorted(
+                grouped.values(),
+                key=lambda item: (-item["impact"], -item["count"], item["stage"], item["failure_type"]),
+            )
+            for bucket in ranked:
+                for row in bucket["rows"]:
+                    tid = str(row.get("trace_id") or "")
+                    if not tid:
+                        continue
+                    cand = repo_root / "reports" / "eval_traces" / tid / "trace_summary.json"
+                    if cand.is_file():
+                        chosen = cand
+                        break
+                if chosen is not None:
+                    break
+        except Exception:
+            pass
+
+    if chosen is None or not chosen.is_file():
+        return None, "(no failure trace_summary.json available)"
+
+    try:
+        rel = chosen.relative_to(repo_root).as_posix()
+    except ValueError:
+        rel = str(chosen)
+    return rel, chosen.read_text(encoding="utf-8").strip()
+
+
+trace_rel, trace_body = find_top_trace_summary(deck_text, results_path, root)
+trace_label = trace_rel or "none"
+cases_line = f"Cases filter: {cases}" if cases else "Cases filter: (full suite)"
+worker_flag = f" --workers {workers}" if workers else ""
+
+sections = [
+    f"You are running iteration {iter_num} of an automated ingestion improvement ratchet loop on branch {branch}.",
+    (
+        f"Current baseline: commit {base_short}, Decision Deck Passed={best_passed}/{total_trials} "
+        f"(pass_rate={best_pass_rate}, target={target_pass_rate}), Avg Score={best_deck_avg}/5.00."
+    ),
+    f"Suite: {suite} | Mode: {mode} | Budget cap: INR {budget} | {cases_line}",
+    "",
+    "Instructions:",
+    "1. Read AGENTS.md, docs/references/hybrid_ingestion_v2.md, and progress.txt.",
+    "2. Use the Decision Deck and Top Ranked Failure trace_summary.json provided below (and inspect sibling files in that trace directory under reports/eval_traces/ if deeper evidence is needed).",
+    "3. Implement ONE general fix in src/ with deterministic unit tests in tests/.",
+    "   - DO NOT modify checks/ or docs/references/STATUTORY_BLUEPRINT.md (lint_sensor_immutability.py).",
+    "   - Keep Stage 1 and Stage 3 strictly AI/Cohere/network-free and ./init.sh 100% offline.",
+    "   - Never hardcode case IDs, filenames, or party/entity names in src/.",
+    "4. Verify your fix before finishing with:",
+    "   - uv run python checks/lint_sensor_immutability.py",
+    "   - ./init.sh",
+    f"   - uv run python -m checks.evals --suite {suite} --mode {mode} --budget {budget}{worker_flag} --case <affected_case_ids>",
+]
+if objective_note.strip():
+    sections.extend(["", objective_note.strip()])
+
+sections.extend([
+    "",
+    "=== BEGIN reports/eval_deck_latest.md ===",
+    deck_text,
+    "=== END reports/eval_deck_latest.md ===",
+    "",
+    f"=== BEGIN top ranked failure trace_summary.json ({trace_label}) ===",
+    trace_body,
+    f"=== END top ranked failure trace_summary.json ({trace_label}) ===",
+])
+
+prompt_out.write_text("\n".join(sections) + "\n", encoding="utf-8")
+print(trace_label)
 PY
 }
 
@@ -352,28 +660,33 @@ PY
 
 run_eval_deck() {
     local eval_provider="mock"
+    local rate="${USD_TO_INR_RATE:-85.00}"
     if [[ "$MODE" == "live" ]]; then
         eval_provider="live"
+        rate="${USD_TO_INR_RATE:-86}"
     fi
-    local worker_args=()
+    local extra_args=()
     if [[ -n "$EVAL_WORKERS" ]]; then
-        worker_args=(--workers "$EVAL_WORKERS")
+        extra_args+=(--workers "$EVAL_WORKERS")
     fi
-    AI_PROVIDER="$eval_provider" USD_TO_INR_RATE=85.00 \
-        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K" --budget "$BUDGET" "${worker_args[@]}"
+    if [[ -n "$CASES" ]]; then
+        extra_args+=(--case "$CASES")
+    fi
+    AI_PROVIDER="$eval_provider" USD_TO_INR_RATE="$rate" \
+        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K" --budget "$BUDGET" "${extra_args[@]}"
 }
 
 echo "=== Ratchet Loop Start ==="
-echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K | Budget: INR $BUDGET | Workers: ${EVAL_WORKERS:-auto}"
-echo "Objective queue: $OBJECTIVE_QUEUE | Caps: max_seconds=${MAX_SECONDS}s (2.5h=9000s), max_flat=${MAX_FLAT}"
+echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K | Budget: INR $BUDGET | Workers: ${EVAL_WORKERS:-auto} | Target pass rate: $TARGET_PASS_RATE"
+echo "Cases: ${CASES:-<all>} | Objective queue: $OBJECTIVE_QUEUE | Caps: max_iters=${MAX_ITERS}, max_seconds=${MAX_SECONDS}s, max_flat=${MAX_FLAT}"
 
 echo "[baseline] Running initial Decision Deck evaluation..."
 run_eval_deck
-read -r BEST_PASSED TOTAL_TRIALS BEST_DECK_AVG BEST_AVG < <(read_deck_score)
-cp "$DECK_FILE" "$BEST_DECK_SNAPSHOT"
+read -r BEST_PASSED TOTAL_TRIALS BEST_DECK_AVG BEST_AVG BEST_PASS_RATE < <(read_deck_score)
+save_best_snapshots
 ITER_BASE_COMMIT="$(git rev-parse HEAD)"
 
-echo "[baseline] commit=$(git rev-parse --short "$ITER_BASE_COMMIT") passed=${BEST_PASSED}/${TOTAL_TRIALS} avg=${BEST_AVG}"
+echo "[baseline] commit=$(git rev-parse --short "$ITER_BASE_COMMIT") passed=${BEST_PASSED}/${TOTAL_TRIALS} (rate=${BEST_PASS_RATE}) avg=${BEST_AVG}"
 
 if [[ "$DRY_RUN" == "1" ]]; then
     echo "Dry run complete; exiting without invoking opencode."
@@ -385,6 +698,11 @@ FLAT_ITERS=0
 ITER=0
 
 while true; do
+    if pass_rate_ge_target "$BEST_PASSED" "$TOTAL_TRIALS" "$TARGET_PASS_RATE"; then
+        echo "Stopping: pass rate ${BEST_PASS_RATE} (${BEST_PASSED}/${TOTAL_TRIALS}) >= target ${TARGET_PASS_RATE}."
+        break
+    fi
+
     NOW_EPOCH="$(date +%s)"
     ELAPSED=$((NOW_EPOCH - START_EPOCH))
     REMAINING=$((MAX_SECONDS - ELAPSED))
@@ -409,9 +727,8 @@ while true; do
     snapshot_objectives "$OBJECTIVES_BEFORE_FILE"
 
     OBJECTIVE_NOTE=""
-    if [[ "$OBJECTIVE_QUEUE" == "1" ]]; then
+    if [[ "$OBJECTIVE_QUEUE" == "1" && "$MODE" != "live" ]]; then
         OBJECTIVE_NOTE=$(cat <<'NOTE'
-
 Objective-queue mode: prefer a change that flips one pending Phase 3 objective in
 feature_list.json (phase3-f6-batching, phase3-stage2-output-cap,
 phase3-multitab-excel-e2e, phase3-functional-ui) from false to true. You MAY edit
@@ -422,23 +739,10 @@ NOTE
 )
     fi
 
-    PROMPT=$(cat <<EOF
-You are running iteration $ITER of an automated ingestion improvement ratchet loop on branch $BRANCH.
-Current baseline: commit $(git rev-parse --short "$ITER_BASE_COMMIT"), Decision Deck Passed=${BEST_PASSED}/${TOTAL_TRIALS}, Avg Score=${BEST_DECK_AVG}/5.00.
-
-Instructions:
-1. Read AGENTS.md, docs/references/hybrid_ingestion_v2.md, progress.txt, and reports/eval_deck_latest.md.
-2. Inspect the top failure class in Panel 3 (Ranked Fix Queue) of reports/eval_deck_latest.md and read its linked trace(s) under reports/eval_traces/.
-3. Implement ONE general deterministic/schema/repair fix in src/ with deterministic unit tests in tests/.
-   - DO NOT modify checks/ or docs/references/STATUTORY_BLUEPRINT.md (Sensor-Immutability Guard).
-   - Keep Stage 1 and Stage 3 strictly AI/Cohere/network-free and ./init.sh 100% offline.
-   - Never hardcode case IDs, filenames, or party/entity names in src/.
-4. Verify your fix with:
-   uv run python -m checks.evals --suite $SUITE --mode $MODE --case <affected_case_ids>
-   and ./init.sh.
-$OBJECTIVE_NOTE
-EOF
-)
+    PROMPT_FILE="$ROOT/reports/ratchet_prompt_iter_${ITER}.txt"
+    TRACE_SUMMARY_USED="$(build_iteration_prompt "$PROMPT_FILE" "$ITER" "$(git rev-parse --short "$ITER_BASE_COMMIT")" "$OBJECTIVE_NOTE")"
+    echo "[iter $ITER] Prompt prepared (eval_deck_latest.md + trace_summary: $TRACE_SUMMARY_USED)"
+    PROMPT="$(<"$PROMPT_FILE")"
 
     AGENT_LOG="$ROOT/reports/ratchet_agent_iter_${ITER}.log"
     set +e
@@ -449,7 +753,7 @@ EOF
     if [[ "$AGENT_EXIT" -eq 124 ]]; then
         echo "[iter $ITER] opencode timed out at remaining wall-clock budget (${REMAINING}s)."
         reset_to_base "$ITER_BASE_COMMIT"
-        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        restore_best_snapshots
         record_progress_log "reset" "$ITER" "opencode timed out at ${REMAINING}s; reverted"
         break
     fi
@@ -485,6 +789,8 @@ PY
     if [[ "$HAS_CHANGES" != "1" ]]; then
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] No repository changes produced (agent_exit=$AGENT_EXIT). flat=${FLAT_ITERS}/${MAX_FLAT}."
+        reset_to_base "$ITER_BASE_COMMIT"
+        restore_best_snapshots
         record_progress_log "flat" "$ITER" "no changes produced (exit=$AGENT_EXIT)"
         continue
     fi
@@ -495,8 +801,19 @@ PY
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] Protected harness files (checks/ or STATUTORY_BLUEPRINT.md) modified -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
-        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        restore_best_snapshots
         record_progress_log "reset" "$ITER" "protected harness modified; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
+        continue
+    fi
+
+    SENSOR_LOG="$ROOT/reports/ratchet_sensor_iter_${ITER}.log"
+    echo "[iter $ITER] Running checks/lint_sensor_immutability.py..."
+    if ! uv run python checks/lint_sensor_immutability.py > "$SENSOR_LOG" 2>&1; then
+        FLAT_ITERS=$((FLAT_ITERS + 1))
+        echo "[iter $ITER] lint_sensor_immutability.py FAILED -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        reset_to_base "$ITER_BASE_COMMIT"
+        restore_best_snapshots
+        record_progress_log "reset" "$ITER" "lint_sensor_immutability.py failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
         continue
     fi
 
@@ -506,7 +823,7 @@ PY
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] ./init.sh FAILED -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
-        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        restore_best_snapshots
         record_progress_log "reset" "$ITER" "init.sh failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
         continue
     fi
@@ -516,24 +833,27 @@ PY
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] Eval runner failed -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
-        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
+        restore_best_snapshots
         record_progress_log "reset" "$ITER" "eval runner failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
         continue
     fi
 
-    read -r NEW_PASSED NEW_TOTAL NEW_DECK_AVG NEW_AVG < <(read_deck_score)
+    read -r NEW_PASSED NEW_TOTAL NEW_DECK_AVG NEW_AVG NEW_PASS_RATE < <(read_deck_score)
     snapshot_objectives "$OBJECTIVES_AFTER_FILE"
-    echo "[iter $ITER] Decision Deck: Passed=${NEW_PASSED}/${NEW_TOTAL} (was ${BEST_PASSED}/${TOTAL_TRIALS}), Avg=${NEW_AVG} (was ${BEST_AVG})"
+    echo "[iter $ITER] Decision Deck: Passed=${NEW_PASSED}/${NEW_TOTAL} rate=${NEW_PASS_RATE} (was ${BEST_PASSED}/${TOTAL_TRIALS} rate=${BEST_PASS_RATE}), Avg=${NEW_AVG} (was ${BEST_AVG})"
+    if [[ "$NEW_TOTAL" -lt "$TOTAL_TRIALS" ]]; then
+        echo "[iter $ITER] Warning: incomplete eval (${NEW_TOTAL}/${TOTAL_TRIALS} trials completed); cannot beat baseline."
+    fi
 
     ACCEPT="0"
     ACCEPT_REASON=""
     FLIPPED=""
-    if score_improved "$BEST_PASSED" "$BEST_AVG" "$NEW_PASSED" "$NEW_AVG"; then
+    if score_improved "$BEST_PASSED" "$TOTAL_TRIALS" "$BEST_AVG" "$NEW_PASSED" "$NEW_TOTAL" "$NEW_AVG"; then
         ACCEPT="1"
-        ACCEPT_REASON="passed ${BEST_PASSED}->${NEW_PASSED}/${NEW_TOTAL}, avg ${BEST_AVG}->${NEW_AVG}"
-    elif [[ "$OBJECTIVE_QUEUE" == "1" ]]; then
+        ACCEPT_REASON="passed ${BEST_PASSED}/${TOTAL_TRIALS}->${NEW_PASSED}/${NEW_TOTAL} (rate ${BEST_PASS_RATE}->${NEW_PASS_RATE}), avg ${BEST_AVG}->${NEW_AVG}"
+    elif [[ "$MODE" != "live" && "$OBJECTIVE_QUEUE" == "1" ]]; then
         if FLIPPED="$(objective_flipped "$OBJECTIVES_BEFORE_FILE" "$OBJECTIVES_AFTER_FILE")" \
-            && score_not_regressed "$BEST_PASSED" "$BEST_AVG" "$NEW_PASSED" "$NEW_AVG"; then
+            && score_not_regressed "$BEST_PASSED" "$TOTAL_TRIALS" "$BEST_AVG" "$NEW_PASSED" "$NEW_TOTAL" "$NEW_AVG"; then
             ACCEPT="1"
             ACCEPT_REASON="objective(s) [${FLIPPED}] flipped green; score ${BEST_AVG}->${NEW_AVG} not regressed"
         fi
@@ -545,7 +865,8 @@ PY
         if [[ "$(git rev-parse HEAD)" == "$ITER_BASE_COMMIT" ]]; then
             stage_accepted_changes
             git commit -m "Ratchet iter ${ITER}: ${ACCEPT_REASON}"
-        elif ! git diff --quiet || ! git diff --cached --quiet; then
+        elif ! git diff --quiet || ! git diff --cached --quiet \
+            || [[ -n "$(git ls-files --others --exclude-standard -- ':!datasets/' ':!reports/')" ]]; then
             stage_accepted_changes
             git commit --amend --no-edit
         fi
@@ -554,18 +875,19 @@ PY
         TOTAL_TRIALS="$NEW_TOTAL"
         BEST_DECK_AVG="$NEW_DECK_AVG"
         BEST_AVG="$NEW_AVG"
-        cp "$DECK_FILE" "$BEST_DECK_SNAPSHOT"
+        BEST_PASS_RATE="$NEW_PASS_RATE"
+        save_best_snapshots
         echo "[iter $ITER] KEPT commit $(git rev-parse --short "$ITER_BASE_COMMIT"): ${ACCEPT_REASON}."
     else
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] No accepted improvement -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
-        cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
-        record_progress_log "flat" "$ITER" "no improvement (${NEW_PASSED}/${NEW_TOTAL}, avg=${NEW_AVG}); reverted"
+        restore_best_snapshots
+        record_progress_log "flat" "$ITER" "no improvement (${NEW_PASSED}/${NEW_TOTAL} rate=${NEW_PASS_RATE}, avg=${NEW_AVG}); reverted"
     fi
 done
 
 echo ""
 echo "=== Ratchet Loop Finished ==="
 echo "Branch: $BRANCH | Final commit: $(git rev-parse --short "$ITER_BASE_COMMIT")"
-echo "Best score: Passed=${BEST_PASSED}/${TOTAL_TRIALS}, Avg=${BEST_DECK_AVG}/5.00 (${BEST_AVG})"
+echo "Best score: Passed=${BEST_PASSED}/${TOTAL_TRIALS} (rate=${BEST_PASS_RATE}), Avg=${BEST_DECK_AVG}/5.00 (${BEST_AVG})"
