@@ -21,6 +21,27 @@ _NS = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
        "p": "http://schemas.openxmlformats.org/package/2006/relationships"}
 _FOOTER = re.compile(r"(?:^\s*total(?:\s+(?:debit|credit))?\s*$|\bgrand\s+total\b|\bcarried\s+forward\b|\bbrought\s+forward\b|\bpage\s+\d+\b)", re.I)
+_SCIENTIFIC_NUMBER_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?[eE][+-]?\d+$")
+
+
+def _canonical_number_text(raw: str) -> str:
+    """Render a native spreadsheet number as plain decimal text (never scientific notation).
+
+    Spreadsheet XML stores numeric cells verbatim, so large or scaled values such as
+    ``1.31E7`` reach downstream stages in scientific notation. Native numbers are exact
+    Decimals, so normalizing them keeps the strict Stage 2/3 "no scientific notation in
+    amounts" rule for OCR text while reading workbook numbers correctly.
+    """
+    cleaned = raw.strip()
+    if not _SCIENTIFIC_NUMBER_RE.fullmatch(cleaned):
+        return raw
+    try:
+        number = Decimal(cleaned)
+    except InvalidOperation:
+        return raw
+    if not number.is_finite():
+        return raw
+    return format(number, "f")
 
 
 def _column_index(reference: str) -> int:
@@ -58,7 +79,7 @@ def _workbook_rows(path: Path, sheet_index: int = 0) -> list[list[object]]:
                     value = (xlrd.xldate_as_datetime(value, book.datemode).time() if 0 <= value < 1
                              else xlrd.xldate_as_datetime(value, book.datemode).date())
                 elif cell.ctype == xlrd.XL_CELL_NUMBER:
-                    value = str(value)
+                    value = _canonical_number_text(str(value))
                 row.append(value)
             rows.append(row)
         book.release_resources()
@@ -115,6 +136,8 @@ def _workbook_rows(path: Path, sheet_index: int = 0) -> list[list[object]]:
                             days += 1  # Excel's fictitious 1900 leap day.
                         value = (time() if 0 <= serial < 1 else
                                  (date(1904, 1, 1) if mac_dates else date(1899, 12, 30)) + timedelta(days=days))
+                    elif raw and kind in (None, "n"):
+                        value = _canonical_number_text(raw)
                 cells[index] = value
             rows.append(cells)
         return rows

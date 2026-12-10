@@ -16,8 +16,10 @@ import urllib.request
 
 from openpyxl import Workbook
 import pymupdf
+from zipfile import ZipFile
 
 from src.ai.gateway import _call_provider, resolve_model_name
+from src.ingest.excel_trial_balance import _workbook_rows
 from src.ingest.stage1_geometry import (
     ColumnBand,
     DocumentGeometry,
@@ -54,6 +56,56 @@ def _excel_bytes(rows: list[list[object]], sheet_title: str = "Sheet1") -> bytes
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _write_minimal_xlsx(path: Path, sheet_data_xml: str) -> None:
+    """Write a minimal .xlsx archive so raw numeric cell XML (e.g. 1.31E7) can be tested."""
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>'
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        'Target="worksheets/sheet1.xml"/>'
+        '</Relationships>'
+    )
+    sheet1_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{sheet_data_xml}</sheetData>'
+        '</worksheet>'
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", root_rels)
+        archive.writestr("xl/workbook.xml", workbook_xml)
+        archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        archive.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
 
 
 def _make_hindi_tb_geometry(*, row_count: int = 28) -> DocumentGeometry:
@@ -369,6 +421,82 @@ class Stage2SchemaTests(unittest.TestCase):
             )
             self.assertLess(implicit_schema.particulars[0], implicit_schema.opening_signed[0])
 
+        self.assertFalse(self.ledger.exists())
+
+    def test_fast_path_comparative_aux_and_signed_amount_headers(self):
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            # CY/PY comparative workbook with Schedule III head, derived net and status columns.
+            cy_py_path = Path(self.temp.name) / "cy_py_tb.xlsx"
+            cy_py_path.write_bytes(
+                _excel_bytes([
+                    ["Trial balance"],
+                    [
+                        "Ledger", "Schedule III head", "CY Debit", "CY Credit",
+                        "PY Debit", "PY Credit", "CY net (Dr - Cr)", "PY net (Dr - Cr)", "Mapped?",
+                    ],
+                    ["Equity share capital", "Share capital", None, "5000000", None, "5000000", "-5000000", "-5000000", "Yes"],
+                    ["Plant and machinery", "Property, plant and equipment", "3000000", None, "2800000", None, "3000000", "2800000", "Yes"],
+                    ["Term loan", "Long-term borrowings", None, "2000000", None, "2200000", "-2000000", "-2200000", "Yes"],
+                    ["Cash", "Cash and cash equivalents", "4000000", None, "3000000", None, "4000000", "3000000", "Yes"],
+                ])
+            )
+            _, cy_py = infer_schema_from_file(cy_py_path)
+            self.assertEqual(cy_py.schema_source, "deterministic_fast_path")
+            self.assertEqual(cy_py.layout, "closing_pair")
+            self.assertEqual(cy_py.closing_dr, (2.0, 3.0))
+            self.assertEqual(cy_py.closing_cr, (3.0, 4.0))
+            self.assertEqual(set(cy_py.columns.keys()), {"particulars", "closing_dr", "closing_cr"})
+
+            # Single signed amount column annotated "Dr + / Cr -" with auxiliary text columns.
+            signed_path = Path(self.temp.name) / "signed_amount_tb.xlsx"
+            signed_path.write_bytes(
+                _excel_bytes([
+                    ["Ledger", "Group in books", "Shown under", "Amount ₹ (Dr + / Cr -)"],
+                    ["Capital - Partner A", "Capital Account", "Capital account", "-500000"],
+                    ["Plant and Machinery", "Fixed Assets", "Fixed assets (net of depreciation)", "600000"],
+                    ["Sales", "Sales Accounts", "Revenue from operations", "-3000000"],
+                    ["Purchases", "Purchase Accounts", "Purchases", "2900000"],
+                ])
+            )
+            _, signed = infer_schema_from_file(signed_path)
+            self.assertEqual(signed.schema_source, "deterministic_fast_path")
+            self.assertEqual(signed.layout, "signed_closing")
+            self.assertEqual(signed.closing_signed, (3.0, 4.0))
+            self.assertEqual(set(signed.columns.keys()), {"particulars", "closing_signed"})
+
+        self.assertFalse(self.ledger.exists())
+
+    def test_excel_scientific_notation_numbers_are_canonicalized(self):
+        path = Path(self.temp.name) / "scientific_notation.xlsx"
+        _write_minimal_xlsx(
+            path,
+            (
+                '<row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>Ledger</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Debit</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>Credit</t></is></c>'
+                '</row>'
+                '<row r="2"><c r="A2" t="inlineStr"><is><t>Capital</t></is></c>'
+                '<c r="C2"><v>1.31E7</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>Purchases</t></is></c>'
+                '<c r="B3"><v>3.772792646E7</v></c></row>'
+                '<row r="4"><c r="A4" t="inlineStr"><is><t>Sales</t></is></c>'
+                '<c r="C4"><v>2.462792646E7</v></c></row>'
+            ),
+        )
+        # Native spreadsheet numbers are exact Decimals and must never reach Stage 2/3 as
+        # scientific-notation text, which is rejected as OCR noise.
+        rows = _workbook_rows(path)
+        self.assertEqual(rows[1][2], "13100000")
+        self.assertEqual(rows[2][1], "37727926.46")
+        self.assertEqual(rows[3][2], "24627926.46")
+
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            _, schema = infer_schema_from_file(path)
+        self.assertEqual(schema.schema_source, "deterministic_fast_path")
+        self.assertEqual(schema.layout, "closing_pair")
+        self.assertEqual(schema.closing_dr, (1.0, 2.0))
+        self.assertEqual(schema.closing_cr, (2.0, 3.0))
         self.assertFalse(self.ledger.exists())
 
     def test_metadata_sheets_and_empty_documents_reject_at_zero_cost(self):

@@ -139,7 +139,17 @@ _METADATA_KEY_RE = re.compile(
 _AUX_SL_NO_RE = re.compile(r"^(?:s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|serial\s*(?:no\.?|number)|#)$", re.I)
 _AUX_CODE_RE = re.compile(r"^(?:account\s*code|acc\.?\s*code|a/c\s*code|gl\s*code|ledger\s*code|acct\.?\s*code|code)$", re.I)
 _AUX_FOLIO_RE = re.compile(r"^(?:l\.?\s*f\.?|folio|ledger\s*folio|ref\.?|reference|schedule(?:\s*no\.?)?|note(?:\s*no\.?)?|goes\s+to.*)$", re.I)
-_AUX_GROUP_RE = re.compile(r"^(?:schedule\s+iii\s+heading|group|sub\s*-?\s*group|category)$", re.I)
+_AUX_GROUP_RE = re.compile(
+    r"^(?:schedule\s+iii\s+(?:heading|head)|group(?:\s+in\s+books)?|sub\s*-?\s*group|category|shown\s+under)$",
+    re.I,
+)
+_AUX_STATUS_RE = re.compile(r"^(?:mapped|reviewed|approved|verified|checked|complete|status)\??$", re.I)
+_CURRENT_YEAR_PREFIX_RE = re.compile(r"^(?:cy|current(?:\s+year)?)\b[\s:._/-]*", re.I)
+_PRIOR_YEAR_PREFIX_RE = re.compile(
+    r"^(?:py|previous(?:\s+year)?|prior(?:\s+year)?|comparative)\b[\s:._/-]*",
+    re.I,
+)
+_NET_COLUMN_RE = re.compile(r"\b(?:net|difference)\b", re.I)
 
 _PARTICULARS_EXACT_RE = re.compile(
     r"^(?:particulars?|name\s+of\s+(?:the\s+)?account|account\s+name|ledger\s+name|"
@@ -484,6 +494,20 @@ def _classify_header_label(text: str) -> str | None:
         return "aux_folio"
     if _AUX_GROUP_RE.fullmatch(cleaned):
         return "aux_group"
+    if _AUX_STATUS_RE.fullmatch(cleaned):
+        return "aux_status"
+
+    # Comparative-period headers: a leading CY marker is stripped so the current-year
+    # column keeps its real role, while prior-year columns stay auxiliary and are never
+    # mistaken for the closing columns.
+    if _PRIOR_YEAR_PREFIX_RE.match(cleaned):
+        return "aux_comparative"
+    current_year = _CURRENT_YEAR_PREFIX_RE.match(cleaned)
+    if current_year is not None:
+        remainder = cleaned[current_year.end():].strip()
+        if remainder:
+            cleaned = remainder
+
     if _PARTICULARS_EXACT_RE.fullmatch(cleaned):
         return "particulars"
     if _PARTICULARS_SOFT_RE.fullmatch(cleaned):
@@ -492,6 +516,12 @@ def _classify_header_label(text: str) -> str | None:
     has_dr = bool(_SIDE_DR_RE.search(cleaned))
     has_cr = bool(_SIDE_CR_RE.search(cleaned))
     if has_dr and has_cr:
+        # Derived "Net (Dr - Cr)" style columns are never primary closing columns.
+        if _NET_COLUMN_RE.search(cleaned):
+            return "aux_derived"
+        # Single signed amount columns annotated "Dr + / Cr -" or "Closing Balance (Dr/Cr)".
+        if _AMOUNT_WORD_RE.search(cleaned) or _BALANCE_WORD_RE.search(cleaned) or _CLOSING_PREFIX_RE.search(cleaned):
+            return "closing_signed"
         return None
 
     if _ADJUSTED_PREFIX_RE.search(cleaned):
