@@ -1,12 +1,16 @@
 # Current State
 
-- `phase3-functional-ui` complete at INR 0 (2026-12-10); `"passes": true` in `feature_list.json`; `checks/` and `src/ingest/` untouched.
+- `phase3-f6-batching` and `phase3-stage2-output-cap` complete at INR 0 (2026-12-10); both `"passes": true`; `checks/` untouched.
+- F6: `src/ai/balance_sheet.py` resolves obvious Indian heads deterministically (exact-normalized keyword table, `source="deterministic"`, confidence 1, entity-taxonomy guarded) and batches the remainder at <=40 ledgers/call with `max_output_tokens=4096` and 3-attempt exponential backoff; the timed-out attempt still logs its F12 row.
+- Gateway: `call_ai(max_output_tokens=...)` is explicit and bounded by the active policy; failed provider requests book salvaged billed usage (HTTP error bodies) and otherwise settle the policy reservation. Every live `call_ai` site now passes an explicit cap (F6 4096/1024, F3 8192, Stage 2 2048, Stage 4 1024). The Stage 2/3/4 caps are keyword-only additions to `src/ingest/` call sites because the active objective requires zero uncapped sites under `src/`; no ingest logic changed.
+- Offline evidence: 292 unit tests OK (13 new in `tests/test_ai_gateway.py` + `tests/test_f6_batching.py`); `checks.lint_ai_usage` OK with zero uncapped sites; mock backtest 6/8 unchanged; `./init.sh` exit 0.
+- `phase3-functional-ui` complete at INR 0 (2026-12-10); `"passes": true` in `feature_list.json`.
 - Added the actionable 422 recovery panel (`recovery-panel`/`recovery-retry` plus an override action, CA wording, and the exact Decimal Dr/Cr difference parsed from F1/F4/Stage 4 diagnostics), 1-click `tab-statement`/`tab-pl`/`tab-appropriation`/`tab-cash-flow`/`tab-working-notes` views with the `working-notes-pane` ledger drilldown, and the live `diagnostics-bar` (`diagnostics-stage`/`-route`/`-latency`/`-cost`) in `src/api/static/`; jump-to-line fixes switch to the owning tab and keep keyboard focus.
 - `/ingest`, `/compile`, `/export/{format}` and `/suggest-mappings` return the exact running F12 cost in `X-AI-Cost-INR` (Decimal sum of the append-only `AI_USAGE_LEDGER`, computed in `src/api/main.py`); rejected `/ingest` calls keep the previous statement, mappings and PDF until a valid re-upload succeeds without a reload.
 - Offline evidence: `checks.lint_gui_contract` OK; 10 new tests in `tests/test_phase3_functional_ui.py`; 279 unit tests OK; `check_ui_stress` 7/7 discovered datasets (5 accepted, 2 explicit rejections) at INR 0; `check_ui_legibility` (Chrome, F15a/F15b/F15c/audit) pass; `./init.sh` exit 0.
 
 # Recent Milestones
+- `phase3-f6-batching` + `phase3-stage2-output-cap` (2026-12-10, INR 0): F6 keyword fast-path, <=40-ledger chunks, explicit output caps everywhere, policy-bounded caps, retry/backoff, and salvaged timeout usage; 13 new tests and lint/init green.
 - `phase3-functional-ui` recovery panel, statement/working-notes tabs and live diagnostics bar with the documented `data-testid` hooks; verified with Chrome tabs/recovery/diagnostics probe and Track 6 (2026-12-10, INR 0).
 - `ingest-v2-stage3` complete at INR 0 (2026-12-08): `src/ingest/stage3_reconcile.py` column projection, `Grand Total` anchoring, subtotal dedup, `OpeningDifferenceError` hard rejection, exact tie-out and `FlaggedBox` emission; 5 offline tests.
 - `ingest-v2-stage4` surgical Vision crop repair: `src/ingest/stage4_repair.py` with <=5 crop/file cap through `src/ai/gateway.py`, deterministic re-verification, fail-closed diagnostics and 6 offline tests.
-- `ingest-v2-stage2` offline-safe schema mapper: deterministic 2/4/6-col/Tally/T-account fast-path plus cached `Command A` top-20 fallback; 7 offline tests.

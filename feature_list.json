@@ -206,14 +206,14 @@
     "name": "F6 batching and keyword fast-path",
     "description": "Phase 3 sprint objective 1: batch and cap F6 ledger context and add a deterministic keyword fast-path so large Trial Balances never send an unbounded per-ledger prompt. Retry with backoff inside the 120 s read window, book known billed usage on timeout, and keep /suggest-mappings deterministic-first with an explicit max_output_tokens on every live call.",
     "mode": "hybrid",
-    "passes": false
+    "passes": true
   },
   {
     "id": "phase3-stage2-output-cap",
     "name": "Stage 2 output cap and digital/scanned fixes",
     "description": "Phase 3 sprint objective 2: set an explicit max_output_tokens on every live call_ai, share the content-addressed Stage 2 schema cache across trials, and fix Stage 2/3/4 projection and repair for digital (TB002-class) and scanned (TB020clean/TB029clean-class) documents so hard files no longer fail closed. Stage 1 and Stage 3 stay strictly AI-free.",
     "mode": "hybrid",
-    "passes": false
+    "passes": true
   },
   {
     "id": "phase3-multitab-excel-e2e",
