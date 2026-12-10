@@ -1,13 +1,13 @@
 # Current State
 
-- Ratchet iter 1 (2026-12-10, offline INR 0): F6 live truncation recovery. `command-a-plus-05-2026` is a reasoning model; when a completion exhausts the 4096-token cap the Cohere compatibility endpoint mirrors the partial reasoning into `message.content`, so F6 received prose or unterminated JSON and `/suggest-mappings` returned 422 for 4 slice cases (TB005, TB003, TB039, TB042). `src/ai/gateway.py` now exposes `AIResponse.finish_reason` and attaches the rejected completion (`rejected_completion`); `src/ai/balance_sheet.py` batches 20 ledgers and halves + retries a chunk whose completion was truncated, failing closed only at one ledger.
-- Offline evidence: 320 unit tests OK (+7 new in `tests/test_f6_batching.py` and `tests/test_ai_gateway.py`); `./init.sh` exit 0; `lint_sensor_immutability.py` OK; live probe confirmed `finish_reason: "length"` plus separate `reasoning_content` (~INR 0.01).
+- Ratchet iter 1 (2026-12-10): F6 live batch recovery for the reasoning model. `command-a-plus-05-2026` spends its output cap on reasoning; a truncated completion mirrors the partial trace into `message.content` (prose or unterminated JSON), and a completed response can still omit ledger names. `src/ai/gateway.py` exposes `AIResponse.finish_reason` and attaches the rejected completion (`rejected_completion`); `src/ai/balance_sheet.py` batches 20 ledgers, halves + retries a truncated chunk, and tops up only the missing names of an otherwise-valid response, failing closed at one ledger.
+- Live evidence (INR 282.68 incl. probes): TB005 1.75 -> 4.75, TB003 1.80 -> 4.75, TB039 1.80 -> 4.75, TB042 1.75 -> 5.00; TB005's first rerun still aborted on a completed response missing names, which motivated the top-up recovery.
+- Offline evidence: 323 unit tests OK (+11 new in `tests/test_f6_batching.py` and `tests/test_ai_gateway.py`); `./init.sh` exit 0; `lint_sensor_immutability.py` OK; live probes confirmed `finish_reason: "length"`, separate `reasoning_content`, and that `thinking: disabled` is ignored by this model.
 - `phase3-multitab-excel-e2e` complete at INR 0 (2026-12-10): multi-tab/legacy `.xls` selection, formula evaluation, scientific/IEEE-754 canonicalization, continuation and `b/f` normalization; `any_file_e2e` mock 6/10 with explicit no-TB rejection.
-- Stage 2 fast-path covers CY/PY, Schedule III auxiliary and signed-amount columns; Stage 3/4 stay deterministic-first and fail closed; `checks/` untouched.
 
 # Recent Milestones
 
-- Ratchet iter 1 (2026-12-10, INR 0): F6 output-cap truncation recovery as above; +7 deterministic tests.
+- Ratchet iter 1 (2026-12-10, live INR 282.68): F6 truncation split + missing-name top-up; the four affected cases now export at 4.75-5.00.
 - Ratchet iter 1 (2026-12-10): Digital/scanned ingestion fixes at INR 0 (sub-header absorption, continuation `table_start`, `Page N of M` footers, OCR amount repair, label attachment, Stage 4 crop ranking); mock 11/41 -> 13/41, avg 1.3049 -> 1.5402.
 - Ratchet iter 1 (2026-12-10): Native Excel numeric canonicalization to shortest round-trip decimals (IEEE-754 tails, scientific notation); mock 10/41 -> 11/41, avg 1.19 -> 1.30.
 - Ratchet iter 1 (2026-12-10): Stage 2 deterministic CY/PY, auxiliary and signed columns plus scientific-notation canonicalization; mock 8/41 -> 10/41 (TB042 5.00, TB044 4.75).
@@ -15,3 +15,4 @@
 # Ratchet Loop
 - [iter 1 keep] passed 8->10/41, avg 0.951200->1.189000 (2026-12-10T08:20:36Z)
 - [iter 1 keep] passed 10->11/41, avg 1.189000->1.304900 (2026-12-10T08:59:26Z)
+- [iter 1 keep] passed 3/10->6/10 (rate 0.300000->0.600000), avg 2.200000->3.100000 (2026-12-10T11:56:15Z)

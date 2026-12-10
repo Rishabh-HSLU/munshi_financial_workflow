@@ -374,8 +374,8 @@ class F6BatchingTests(unittest.TestCase):
         self.assertIn("raw_preview=", str(list_ctx.exception))
 
 
-class F6TruncationSplitTests(unittest.TestCase):
-    """Output-cap truncation recovery: halve the batch instead of failing (INR 0)."""
+class F6BatchRecoveryTests(unittest.TestCase):
+    """Live batch recovery: truncation splitting and missing-name top-up (INR 0)."""
 
     @staticmethod
     def _truncated(
@@ -446,6 +446,70 @@ class F6TruncationSplitTests(unittest.TestCase):
             )
         self.assertEqual(calls, [2, 1, 1])
         self.assertEqual(len(suggestions), 2)
+
+    def test_missing_ledger_names_are_topped_up(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(chunk)
+            if len(chunk) == 3:
+                validate_response(_suggestion_response(chunk[:2]))
+            else:
+                validate_response(_suggestion_response(chunk))
+            return AIResponse("", "fake", 0, 200, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            suggestions = suggest_head_mappings(
+                {"Alpha": "", "Beta": "", "Gamma": ""},
+                entity_type="company_schedule_iii",
+                **IDENTITY,
+            )
+        self.assertEqual([len(chunk) for chunk in calls], [3, 1])
+        self.assertEqual(calls[1], ["Gamma"])
+        self.assertEqual([suggestion.ledger_name for suggestion in suggestions], ["Alpha", "Beta", "Gamma"])
+        self.assertTrue(all(suggestion.head for suggestion in suggestions))
+
+    def test_top_up_still_missing_fails_closed(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(chunk)
+            if len(chunk) == 3:
+                validate_response(_suggestion_response(chunk[:2]))
+            else:
+                validate_response("{}")
+            return AIResponse("", "fake", 0, 200, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            with self.assertRaisesRegex(ValueError, "each input ledger name exactly once"):
+                suggest_head_mappings(
+                    {"Alpha": "", "Beta": "", "Gamma": ""},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        self.assertEqual([len(chunk) for chunk in calls], [3, 1])
+
+    def test_invalid_present_row_blocks_top_up(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(chunk)
+            response = json.loads(_suggestion_response(chunk[:2]))
+            response[chunk[0]]["head"] = "Invented Head"
+            validate_response(json.dumps(response))
+            return AIResponse("", "fake", 0, 200, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            with self.assertRaisesRegex(ValueError, "unapproved head"):
+                suggest_head_mappings(
+                    {"Alpha": "", "Beta": "", "Gamma": ""},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        self.assertEqual([len(chunk) for chunk in calls], [3])
 
     def test_completed_rejection_is_not_split(self):
         calls = []

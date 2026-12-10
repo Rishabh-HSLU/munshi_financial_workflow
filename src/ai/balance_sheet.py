@@ -376,20 +376,46 @@ def _split_ledgers(ledgers: dict[str, str]) -> tuple[dict[str, str], dict[str, s
     return dict(items[:midpoint]), dict(items[midpoint:])
 
 
+class _MissingLedgerNamesError(ValueError):
+    """A completed F6 response omitted some input ledger names.
+
+    The rows it did return are individually validated and kept on ``partial``
+    so the batch can be topped up with a small follow-up request for
+    ``missing`` instead of re-requesting every ledger.
+    """
+
+    def __init__(self, message: str, *, partial: dict[str, HeadSuggestion],
+                 missing: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.partial = partial
+        self.missing = missing
+
+
 def _suggest_ledger_batch(
     ledgers: dict[str, str], *, entity_type: str, user_id: str, source_doc_id: str,
 ) -> dict[str, HeadSuggestion]:
-    """Suggest one batch, halving and retrying it when the output cap truncates it.
+    """Suggest one batch, recovering from the two live reasoning-model misses.
 
-    A reasoning model that runs out of output tokens mid-reasoning returns a
-    partial trace (or an unterminated JSON object) instead of the mapping
-    object. Halving the batch keeps reasoning plus JSON inside the cap instead
-    of failing the whole suggestion request; a batch of one still fails closed.
+    A model that runs out of output tokens mid-reasoning returns a partial
+    trace (or an unterminated JSON object) instead of the mapping object, and a
+    completed response can still drop ledger names. A truncated batch is halved
+    and retried; a batch missing names keeps its valid rows and re-requests
+    only the missing names. Both recoveries shrink the request, and a batch of
+    one still fails closed.
     """
     try:
         return _suggest_chunk(
             ledgers, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
         )
+    except _MissingLedgerNamesError as exc:
+        if len(exc.missing) >= len(ledgers):
+            raise
+        suggestions = dict(exc.partial)
+        suggestions.update(_suggest_ledger_batch(
+            {name: ledgers[name] for name in exc.missing},
+            entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+        ))
+        return suggestions
     except ValueError as exc:
         rejected = rejected_completion(exc)
         if rejected is None or not _completion_truncated(rejected) or len(ledgers) <= 1:
@@ -414,10 +440,9 @@ def _suggest_chunk(
     def validate(content: str) -> None:
         response = _response_object(content, allow_mapping_array=True)
         try:
-            missing = [name for name in ledgers if name not in response]
-            if missing:
-                raise ValueError("F6 response must include each input ledger name exactly once")
             for name in ledgers:
+                if name not in response:
+                    continue
                 row = response[name]
                 if (not isinstance(row, dict) or not {"head", "confidence", "rationale"} <= row.keys()
                         or row.keys() - {"head", "sub_head", "confidence", "rationale"}):
@@ -435,6 +460,12 @@ def _suggest_chunk(
                 )
         except ValueError as exc:
             raise ValueError(f"{exc} ({_raw_context(content)})") from exc
+        missing = tuple(name for name in ledgers if name not in response)
+        if missing:
+            raise _MissingLedgerNamesError(
+                f"F6 response must include each input ledger name exactly once ({_raw_context(content)})",
+                partial=dict(suggestions), missing=missing,
+            )
 
     _call_with_retry(
         [
