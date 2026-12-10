@@ -16,8 +16,11 @@ import urllib.request
 
 from openpyxl import Workbook
 import pymupdf
+from zipfile import ZipFile
 
 from src.ai.gateway import _call_provider, resolve_model_name
+from src.engine.trial_balance import TrialBalance
+from src.ingest.excel_trial_balance import _canonical_number_text, _workbook_rows
 from src.ingest.stage1_geometry import (
     ColumnBand,
     DocumentGeometry,
@@ -28,6 +31,7 @@ from src.ingest.stage1_geometry import (
     _build_pdf_page_geometry,
     _collect_digital_spans,
     _tokens_from_digital_spans,
+    extract_document_geometry,
 )
 from src.ingest.stage2_schema import (
     MAX_FALLBACK_ROWS,
@@ -40,6 +44,7 @@ from src.ingest.stage2_schema import (
     infer_schema_from_file,
     map_column_schema,
 )
+from src.ingest.stage3_reconcile import reconcile_stage3
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -54,6 +59,56 @@ def _excel_bytes(rows: list[list[object]], sheet_title: str = "Sheet1") -> bytes
     buf = BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _write_minimal_xlsx(path: Path, sheet_data_xml: str) -> None:
+    """Write a minimal .xlsx archive so raw numeric cell XML (e.g. 1.31E7) can be tested."""
+    content_types = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+        '<Default Extension="xml" ContentType="application/xml"/>'
+        '<Override PartName="/xl/workbook.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'
+        '<Override PartName="/xl/worksheets/sheet1.xml" '
+        'ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>'
+        '</Types>'
+    )
+    root_rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" '
+        'Target="xl/workbook.xml"/>'
+        '</Relationships>'
+    )
+    workbook_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
+        '<sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>'
+        '</workbook>'
+    )
+    workbook_rels = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        '<Relationship Id="rId1" '
+        'Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" '
+        'Target="worksheets/sheet1.xml"/>'
+        '</Relationships>'
+    )
+    sheet1_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+        f'<sheetData>{sheet_data_xml}</sheetData>'
+        '</worksheet>'
+    )
+    with ZipFile(path, "w") as archive:
+        archive.writestr("[Content_Types].xml", content_types)
+        archive.writestr("_rels/.rels", root_rels)
+        archive.writestr("xl/workbook.xml", workbook_xml)
+        archive.writestr("xl/_rels/workbook.xml.rels", workbook_rels)
+        archive.writestr("xl/worksheets/sheet1.xml", sheet1_xml)
 
 
 def _make_hindi_tb_geometry(*, row_count: int = 28) -> DocumentGeometry:
@@ -369,6 +424,240 @@ class Stage2SchemaTests(unittest.TestCase):
             )
             self.assertLess(implicit_schema.particulars[0], implicit_schema.opening_signed[0])
 
+        self.assertFalse(self.ledger.exists())
+
+    def test_header_subrows_absorbed_and_continuation_table_start(self):
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            # 1. Sub-header rows ("Code", then a Dr/Cr band) are absorbed into the header band so the
+            #    first data row starts after them and the Dr/Cr labels are never projected as data.
+            subheader_pdf = Path(self.temp.name) / "subheaders.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=595, height=842)
+                page.insert_text((45, 60), "Synthetic Municipality", fontsize=11, fontname="hebo")
+                page.insert_text((45, 80), "Trial Balance", fontsize=11, fontname="hebo")
+                page.insert_text((45, 100), "Particulars", fontsize=10, fontname="hebo")
+                page.insert_text((250, 100), "Debit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((380, 100), "Credit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((45, 114), "Code", fontsize=10, fontname="hebo")
+                page.insert_text((250, 128), "Debit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((380, 128), "Credit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((45, 146), "Cash", fontsize=10, fontname="helv")
+                page.insert_text((255, 146), "100.00", fontsize=10, fontname="helv")
+                page.insert_text((385, 146), "0.00", fontsize=10, fontname="helv")
+                page.insert_text((45, 162), "Capital", fontsize=10, fontname="helv")
+                page.insert_text((255, 162), "0.00", fontsize=10, fontname="helv")
+                page.insert_text((385, 162), "100.00", fontsize=10, fontname="helv")
+                doc.save(subheader_pdf)
+            subheader_geom = extract_document_geometry(subheader_pdf)
+            subheader_schema = map_column_schema(subheader_geom, allow_ai=False)
+            self.assertEqual(subheader_schema.table_start, (1, 5))
+            self.assertEqual(subheader_schema.layout, "closing_pair")
+            subheader_tb = reconcile_stage3(
+                subheader_geom,
+                subheader_schema,
+                source_doc_id="subheaders",
+                financial_year_start=date(2025, 4, 1),
+                financial_year_end=date(2026, 3, 31),
+            )
+            self.assertIsInstance(subheader_tb, TrialBalance)
+            assert isinstance(subheader_tb, TrialBalance)
+            self.assertEqual(
+                [(line.account_name, line.current_year_debit, line.current_year_credit) for line in subheader_tb.lines],
+                [("Cash", Decimal("100.00"), Decimal("0.00")), ("Capital", Decimal("0.00"), Decimal("100.00"))],
+            )
+
+            # 2. A later-page schema whose table opens with "Brought Forward" and whose previous page
+            #    closes with "Carried Over" extends table_start back to that page's first data row.
+            def _cell(txt: str, x0: float, y0: float, x1: float, y1: float, band: int = 0) -> GeoCell:
+                tok = GeoToken(txt, x0, y0, x1, y1, 100.0, "digital")
+                return GeoCell(txt, x0, y0, x1, y1, 100.0, column_band=band, tokens=(tok,))
+
+            page1_rows = (
+                GeoRow(1, 0, (40.0, 50.0, 510.0, 64.0), (_cell("Synthetic Corp", 40.0, 50.0, 200.0, 64.0),), 40.0),
+                GeoRow(1, 1, (40.0, 70.0, 400.0, 84.0), (_cell("Ledger A", 40.0, 70.0, 160.0, 84.0), _cell("100.00", 340.0, 70.0, 400.0, 84.0, 1)), 40.0),
+                GeoRow(
+                    1, 2, (40.0, 90.0, 510.0, 104.0),
+                    (_cell("Ledger B", 40.0, 90.0, 160.0, 104.0), _cell("0.00", 340.0, 90.0, 400.0, 104.0, 1), _cell("100.00", 450.0, 90.0, 510.0, 104.0, 2)),
+                    40.0,
+                ),
+                GeoRow(1, 3, (40.0, 110.0, 200.0, 124.0), (_cell("Carried Over", 40.0, 110.0, 160.0, 124.0),), 40.0),
+            )
+            page2_rows = (
+                GeoRow(2, 0, (40.0, 50.0, 510.0, 64.0), (_cell("Synthetic Corp", 40.0, 50.0, 200.0, 64.0),), 40.0),
+                GeoRow(
+                    2, 1, (40.0, 70.0, 510.0, 84.0),
+                    (_cell("Particulars", 40.0, 70.0, 140.0, 84.0), _cell("Debit", 340.0, 70.0, 400.0, 84.0, 1), _cell("Credit", 450.0, 70.0, 510.0, 84.0, 2)),
+                    40.0,
+                ),
+                GeoRow(
+                    2, 2, (40.0, 90.0, 510.0, 104.0),
+                    (_cell("Brought Forward", 40.0, 90.0, 180.0, 104.0), _cell("100.00", 340.0, 90.0, 400.0, 104.0, 1), _cell("0.00", 450.0, 90.0, 510.0, 104.0, 2)),
+                    40.0,
+                ),
+                GeoRow(
+                    2, 3, (40.0, 110.0, 510.0, 124.0),
+                    (_cell("Ledger C", 40.0, 110.0, 160.0, 124.0), _cell("0.00", 340.0, 110.0, 400.0, 124.0, 1), _cell("100.00", 450.0, 110.0, 510.0, 124.0, 2)),
+                    40.0,
+                ),
+            )
+            bands = (
+                ColumnBand(0, 40.0, 240.0, 240.0, 4, is_numeric=False),
+                ColumnBand(1, 330.0, 410.0, 410.0, 4, is_numeric=True),
+                ColumnBand(2, 440.0, 520.0, 520.0, 4, is_numeric=True),
+            )
+            page1 = PageGeometry(1, 595.0, 842.0, "digital", None, (), page1_rows, column_bands=bands)
+            page2 = PageGeometry(2, 595.0, 842.0, "digital", None, (), page2_rows, column_bands=bands)
+            continuation_geom = DocumentGeometry(pages=(page1, page2), source_path="continuation.pdf", file_format="pdf")
+            continuation_schema = map_column_schema(continuation_geom, allow_ai=False)
+            self.assertEqual(continuation_schema.table_start, (1, 1))
+
+        self.assertFalse(self.ledger.exists())
+
+    def test_fast_path_comparative_aux_and_signed_amount_headers(self):
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            # CY/PY comparative workbook with Schedule III head, derived net and status columns.
+            cy_py_path = Path(self.temp.name) / "cy_py_tb.xlsx"
+            cy_py_path.write_bytes(
+                _excel_bytes([
+                    ["Trial balance"],
+                    [
+                        "Ledger", "Schedule III head", "CY Debit", "CY Credit",
+                        "PY Debit", "PY Credit", "CY net (Dr - Cr)", "PY net (Dr - Cr)", "Mapped?",
+                    ],
+                    ["Equity share capital", "Share capital", None, "5000000", None, "5000000", "-5000000", "-5000000", "Yes"],
+                    ["Plant and machinery", "Property, plant and equipment", "3000000", None, "2800000", None, "3000000", "2800000", "Yes"],
+                    ["Term loan", "Long-term borrowings", None, "2000000", None, "2200000", "-2000000", "-2200000", "Yes"],
+                    ["Cash", "Cash and cash equivalents", "4000000", None, "3000000", None, "4000000", "3000000", "Yes"],
+                ])
+            )
+            _, cy_py = infer_schema_from_file(cy_py_path)
+            self.assertEqual(cy_py.schema_source, "deterministic_fast_path")
+            self.assertEqual(cy_py.layout, "closing_pair")
+            self.assertEqual(cy_py.closing_dr, (2.0, 3.0))
+            self.assertEqual(cy_py.closing_cr, (3.0, 4.0))
+            self.assertEqual(set(cy_py.columns.keys()), {"particulars", "closing_dr", "closing_cr"})
+
+            # Single signed amount column annotated "Dr + / Cr -" with auxiliary text columns.
+            signed_path = Path(self.temp.name) / "signed_amount_tb.xlsx"
+            signed_path.write_bytes(
+                _excel_bytes([
+                    ["Ledger", "Group in books", "Shown under", "Amount ₹ (Dr + / Cr -)"],
+                    ["Capital - Partner A", "Capital Account", "Capital account", "-500000"],
+                    ["Plant and Machinery", "Fixed Assets", "Fixed assets (net of depreciation)", "600000"],
+                    ["Sales", "Sales Accounts", "Revenue from operations", "-3000000"],
+                    ["Purchases", "Purchase Accounts", "Purchases", "2900000"],
+                ])
+            )
+            _, signed = infer_schema_from_file(signed_path)
+            self.assertEqual(signed.schema_source, "deterministic_fast_path")
+            self.assertEqual(signed.layout, "signed_closing")
+            self.assertEqual(signed.closing_signed, (3.0, 4.0))
+            self.assertEqual(set(signed.columns.keys()), {"particulars", "closing_signed"})
+
+        self.assertFalse(self.ledger.exists())
+
+    def test_excel_scientific_notation_numbers_are_canonicalized(self):
+        path = Path(self.temp.name) / "scientific_notation.xlsx"
+        _write_minimal_xlsx(
+            path,
+            (
+                '<row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>Ledger</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Debit</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>Credit</t></is></c>'
+                '</row>'
+                '<row r="2"><c r="A2" t="inlineStr"><is><t>Capital</t></is></c>'
+                '<c r="C2"><v>1.31E7</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>Purchases</t></is></c>'
+                '<c r="B3"><v>3.772792646E7</v></c></row>'
+                '<row r="4"><c r="A4" t="inlineStr"><is><t>Sales</t></is></c>'
+                '<c r="C4"><v>2.462792646E7</v></c></row>'
+            ),
+        )
+        # Native spreadsheet numbers are exact Decimals and must never reach Stage 2/3 as
+        # scientific-notation text, which is rejected as OCR noise.
+        rows = _workbook_rows(path)
+        self.assertEqual(rows[1][2], "13100000")
+        self.assertEqual(rows[2][1], "37727926.46")
+        self.assertEqual(rows[3][2], "24627926.46")
+
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            _, schema = infer_schema_from_file(path)
+        self.assertEqual(schema.schema_source, "deterministic_fast_path")
+        self.assertEqual(schema.layout, "closing_pair")
+        self.assertEqual(schema.closing_dr, (1.0, 2.0))
+        self.assertEqual(schema.closing_cr, (2.0, 3.0))
+        self.assertFalse(self.ledger.exists())
+
+    def test_native_excel_numbers_are_canonicalized_to_shortest_round_trip(self):
+        # IEEE-754 artifact tails collapse to the shortest decimal that round-trips.
+        self.assertEqual(_canonical_number_text("2125380767.2599999999"), "2125380767.26")
+        self.assertEqual(_canonical_number_text("16967042.059999999"), "16967042.06")
+        self.assertEqual(_canonical_number_text("1739412331.3699999"), "1739412331.37")
+        # Scientific notation and integral scaling still render as plain decimals.
+        self.assertEqual(_canonical_number_text("1.31E7"), "13100000")
+        self.assertEqual(_canonical_number_text("450000.0"), "450000")
+        # Values already at shortest precision and non-numbers are left untouched.
+        self.assertEqual(_canonical_number_text("0.30000000000000004"), "0.30000000000000004")
+        self.assertEqual(_canonical_number_text("not-a-number"), "not-a-number")
+
+        path = Path(self.temp.name) / "float_artifacts.xlsx"
+        _write_minimal_xlsx(
+            path,
+            (
+                '<row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>Ledger</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Debit</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>Credit</t></is></c>'
+                '</row>'
+                '<row r="2"><c r="A2" t="inlineStr"><is><t>Water Supply</t></is></c>'
+                '<c r="B2"><v>2125380767.2599999999</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>Capital</t></is></c>'
+                '<c r="C3"><v>2125380767.2600000299</v></c></row>'
+            ),
+        )
+        rows = _workbook_rows(path)
+        self.assertEqual(rows[1][1], "2125380767.26")
+        self.assertEqual(rows[2][2], "2125380767.26")
+
+    def test_excel_float_artifact_tails_tie_out_exactly_through_stage3(self):
+        path = Path(self.temp.name) / "float_artifact_tie_out.xlsx"
+        _write_minimal_xlsx(
+            path,
+            (
+                '<row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>Ledger</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Debit</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>Credit</t></is></c>'
+                '</row>'
+                '<row r="2"><c r="A2" t="inlineStr"><is><t>Water Supply</t></is></c>'
+                '<c r="B2"><v>2125380767.2599999999</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>Capital</t></is></c>'
+                '<c r="C3"><v>2125380767.2600000299</v></c></row>'
+                '<row r="4"><c r="A4" t="inlineStr"><is><t>Grand Total</t></is></c>'
+                '<c r="B4"><v>2125380767.26</v></c>'
+                '<c r="C4"><v>2125380767.26</v></c></row>'
+            ),
+        )
+        geometry = extract_document_geometry(path)
+        schema = map_column_schema(geometry, allow_ai=False)
+        self.assertEqual(schema.schema_source, "deterministic_fast_path")
+        result = reconcile_stage3(
+            geometry,
+            schema,
+            source_doc_id="float-artifact",
+            financial_year_start=date(2025, 4, 1),
+            financial_year_end=date(2026, 3, 31),
+        )
+        self.assertIsInstance(result, TrialBalance)
+        self.assertEqual(
+            sum((line.current_year_debit for line in result.lines), Decimal(0)),
+            Decimal("2125380767.26"),
+        )
+        self.assertEqual(
+            sum((line.current_year_credit for line in result.lines), Decimal(0)),
+            Decimal("2125380767.26"),
+        )
         self.assertFalse(self.ledger.exists())
 
     def test_metadata_sheets_and_empty_documents_reject_at_zero_cost(self):

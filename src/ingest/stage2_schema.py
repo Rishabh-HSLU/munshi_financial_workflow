@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, MutableMapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -105,6 +105,10 @@ _UNIT_ROW_RE = re.compile(
     re.I,
 )
 _URL_OR_FILE_RE = re.compile(r"https?://|\.(?:pdf|xlsx|xls|csv)\b", re.I)
+_CONTINUATION_MARKER_RE = re.compile(
+    r"\b(?:brought\s+forward|b\s*/\s*f|carried\s+(?:forward|over)|c\s*/\s*[fo]|continued)\b",
+    re.I,
+)
 
 _HEADER_START_KEYWORD_RE = re.compile(
     r"\b(?:particulars?|name\s+of\s+(?:the\s+)?account|account\s+(?:name|head|title|code)|"
@@ -139,7 +143,17 @@ _METADATA_KEY_RE = re.compile(
 _AUX_SL_NO_RE = re.compile(r"^(?:s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|serial\s*(?:no\.?|number)|#)$", re.I)
 _AUX_CODE_RE = re.compile(r"^(?:account\s*code|acc\.?\s*code|a/c\s*code|gl\s*code|ledger\s*code|acct\.?\s*code|code)$", re.I)
 _AUX_FOLIO_RE = re.compile(r"^(?:l\.?\s*f\.?|folio|ledger\s*folio|ref\.?|reference|schedule(?:\s*no\.?)?|note(?:\s*no\.?)?|goes\s+to.*)$", re.I)
-_AUX_GROUP_RE = re.compile(r"^(?:schedule\s+iii\s+heading|group|sub\s*-?\s*group|category)$", re.I)
+_AUX_GROUP_RE = re.compile(
+    r"^(?:schedule\s+iii\s+(?:heading|head)|group(?:\s+in\s+books)?|sub\s*-?\s*group|category|shown\s+under)$",
+    re.I,
+)
+_AUX_STATUS_RE = re.compile(r"^(?:mapped|reviewed|approved|verified|checked|complete|status)\??$", re.I)
+_CURRENT_YEAR_PREFIX_RE = re.compile(r"^(?:cy|current(?:\s+year)?)\b[\s:._/-]*", re.I)
+_PRIOR_YEAR_PREFIX_RE = re.compile(
+    r"^(?:py|previous(?:\s+year)?|prior(?:\s+year)?|comparative)\b[\s:._/-]*",
+    re.I,
+)
+_NET_COLUMN_RE = re.compile(r"\b(?:net|difference)\b", re.I)
 
 _PARTICULARS_EXACT_RE = re.compile(
     r"^(?:particulars?|name\s+of\s+(?:the\s+)?account|account\s+name|ledger\s+name|"
@@ -484,6 +498,20 @@ def _classify_header_label(text: str) -> str | None:
         return "aux_folio"
     if _AUX_GROUP_RE.fullmatch(cleaned):
         return "aux_group"
+    if _AUX_STATUS_RE.fullmatch(cleaned):
+        return "aux_status"
+
+    # Comparative-period headers: a leading CY marker is stripped so the current-year
+    # column keeps its real role, while prior-year columns stay auxiliary and are never
+    # mistaken for the closing columns.
+    if _PRIOR_YEAR_PREFIX_RE.match(cleaned):
+        return "aux_comparative"
+    current_year = _CURRENT_YEAR_PREFIX_RE.match(cleaned)
+    if current_year is not None:
+        remainder = cleaned[current_year.end():].strip()
+        if remainder:
+            cleaned = remainder
+
     if _PARTICULARS_EXACT_RE.fullmatch(cleaned):
         return "particulars"
     if _PARTICULARS_SOFT_RE.fullmatch(cleaned):
@@ -492,6 +520,12 @@ def _classify_header_label(text: str) -> str | None:
     has_dr = bool(_SIDE_DR_RE.search(cleaned))
     has_cr = bool(_SIDE_CR_RE.search(cleaned))
     if has_dr and has_cr:
+        # Derived "Net (Dr - Cr)" style columns are never primary closing columns.
+        if _NET_COLUMN_RE.search(cleaned):
+            return "aux_derived"
+        # Single signed amount columns annotated "Dr + / Cr -" or "Closing Balance (Dr/Cr)".
+        if _AMOUNT_WORD_RE.search(cleaned) or _BALANCE_WORD_RE.search(cleaned) or _CLOSING_PREFIX_RE.search(cleaned):
+            return "closing_signed"
         return None
 
     if _ADJUSTED_PREFIX_RE.search(cleaned):
@@ -749,6 +783,26 @@ def _is_post_header_unit_or_noise_row(row: GeoRow) -> bool:
     if len(texts) == 1 and len(texts[0]) <= 2 and not texts[0].isdigit():
         return True
     return False
+
+
+def _is_header_continuation_row(row: GeoRow) -> bool:
+    """Return True when a no-amount row is still part of the column header band.
+
+    Sub-header rows such as ``Code`` under ``Account`` or ``Debit(₹) | Credit(₹)``
+    under a currency group carry no monetary values and every cell classifies as a
+    known header label, so they must be absorbed into the header band instead of
+    being projected as the first data row. Pure currency/unit rows and amount-only
+    rows stay out so the header roles keep their printed alignment.
+    """
+    if not row.cells or not _header_band_is_pure_header(row):
+        return False
+    texts = [_normalize_text(c.text) for c in row.cells if _normalize_text(c.text)]
+    if not texts or all(_UNIT_ROW_RE.fullmatch(t) for t in texts):
+        return False
+    roles = [_classify_header_label(t) for t in texts]
+    if any(role is None or role == "amount" for role in roles):
+        return False
+    return True
 
 
 def _find_matching_numeric_bands(
@@ -1114,7 +1168,13 @@ def _try_single_table_schema(
                     if _interval_overlap((b.x_min, b.x_max), split_closing_pair[0]) > 0 or _interval_overlap((b.x_min, b.x_max), split_closing_pair[1]) > 0:
                         mapped_numeric_bands.add(b.band_index)
                 continue
-            matched = _find_matching_numeric_bands(item.x0, item.x1, num_bands, tol)
+            # Prefer bands not already claimed by a left-hand role so a header label
+            # sitting between two numeric bands (e.g. "Credit" over the closing pair)
+            # resolves to its own band instead of collapsing to the header bounds.
+            unmapped_bands = [b for b in num_bands if b.band_index not in mapped_numeric_bands]
+            matched = _find_matching_numeric_bands(item.x0, item.x1, unmapped_bands, tol)
+            if not matched:
+                matched = _find_matching_numeric_bands(item.x0, item.x1, num_bands, tol)
             if len(matched) == 1:
                 band = matched[0]
                 mapped_numeric_bands.add(band.band_index)
@@ -1228,6 +1288,58 @@ def _row_has_header_keyword(row: GeoRow) -> bool:
     return any(_HEADER_START_KEYWORD_RE.search(_normalize_text(c.text)) for c in row.cells)
 
 
+def _first_data_row_on_page(page: PageGeometry, schema: ColumnSchema) -> GeoRow | None:
+    """Return the first row carrying a monetary cell inside one of the schema columns."""
+    money_roles = [
+        role for role in schema.columns
+        if role not in {"particulars", "credit_particulars"}
+    ]
+    for row in page.rows:
+        for cell in row.cells:
+            if not _looks_like_amount_value(cell.text):
+                continue
+            if any(_interval_overlap((cell.x0, cell.x1), schema.columns[role]) > 0 for role in money_roles):
+                return row
+    return None
+
+
+def _extend_table_start_for_continuation(geometry: DocumentGeometry, schema: ColumnSchema) -> ColumnSchema:
+    """Extend a later-page schema back to the first page of its table when continuation markers prove it.
+
+    Multi-period ERP exports often contain several Trial Balances where only one page has a
+    machine-readable header. When the resolved schema page opens with a Brought Forward marker and
+    the preceding page closes with a Carried Over marker, the table actually starts on the earlier
+    page, so ``table_start`` must move back or those ledger rows are silently dropped.
+    """
+    if schema.table_start[0] <= 1:
+        return schema
+    page_map = {p.page_number: p for p in geometry.pages}
+    start_page = page_map.get(schema.table_start[0])
+    if start_page is None:
+        return schema
+    anchor_rows = [r for r in start_page.rows if r.row_index <= schema.table_start[1]]
+    if not any(_CONTINUATION_MARKER_RE.search(_normalize_text(r.text)) for r in anchor_rows[-4:]):
+        return schema
+
+    new_start = schema.table_start
+    current_page = start_page
+    while current_page.page_number > 1:
+        previous_page = page_map.get(current_page.page_number - 1)
+        if previous_page is None or not previous_page.rows:
+            break
+        if not any(_CONTINUATION_MARKER_RE.search(_normalize_text(r.text)) for r in previous_page.rows[-4:]):
+            break
+        first_data = _first_data_row_on_page(previous_page, schema)
+        if first_data is None:
+            break
+        new_start = (previous_page.page_number, first_data.row_index)
+        current_page = previous_page
+
+    if new_start == schema.table_start:
+        return schema
+    return replace(schema, table_start=new_start)
+
+
 def _try_fast_path_page(page: PageGeometry) -> ColumnSchema | None:
     rows = page.rows
     if len(rows) < 2:
@@ -1246,6 +1358,11 @@ def _try_fast_path_page(page: PageGeometry) -> ColumnSchema | None:
                 continue
             if span > 1 and not _row_has_header_keyword(band[-1]):
                 continue
+            # Absorb trailing sub-header rows (e.g. "Code", "Debit(₹) | Credit(₹)")
+            # so the first projected data row starts after every header line.
+            while end_idx + 1 < len(rows) - 1 and _is_header_continuation_row(rows[end_idx + 1]):
+                end_idx += 1
+            band = rows[start_idx : end_idx + 1]
             items = (
                 _build_excel_header_items(band)
                 if page.source_kind == "excel"
@@ -1711,7 +1828,7 @@ def map_column_schema(
     for page in geometry.pages:
         schema = _try_fast_path_page(page)
         if schema is not None:
-            return schema
+            return _extend_table_start_for_continuation(geometry, schema)
 
     # Deterministically reject obvious metadata / non-TB documents at INR 0 before touching AI.
     meta_reasons = [_is_obvious_metadata_page(page) for page in geometry.pages]
@@ -1721,12 +1838,15 @@ def map_column_schema(
     if not allow_ai:
         raise SchemaMappingError("Deterministic fast-path could not resolve schema and AI fallback is disabled")
 
-    return _call_stage2_llm_fallback(
+    return _extend_table_start_for_continuation(
         geometry,
-        user_id=user_id,
-        source_doc_id=source_doc_id,
-        cache=cache,
-        cache_dir=_resolve_cache_dir(cache_dir),
+        _call_stage2_llm_fallback(
+            geometry,
+            user_id=user_id,
+            source_doc_id=source_doc_id,
+            cache=cache,
+            cache_dir=_resolve_cache_dir(cache_dir),
+        ),
     )
 
 

@@ -49,6 +49,9 @@ _AMOUNT_LIKE_RE = re.compile(
     re.I,
 )
 _CURRENCY_STRIP_RE = re.compile(r"^(?:INR|Rs\.?)\s*|\s*(?:INR|Rs\.?)$", re.I)
+_OCR_NUMERIC_TOKEN_RE = re.compile(r"[+-]?[\d,]+(?:\.\d+)?")
+_MISGROUPED_DECIMAL_RE = re.compile(r"^([+-]?)(\d{1,3}(?:,\d{2,3})*),(\d{2})$")
+_OCR_LEADING_NOISE_CHARS = ",;:§—–~*|_\\"
 
 _GRAND_TOTAL_RE = re.compile(r"\bgrand\s*total\b|grandtotal", re.I)
 _PLAIN_TOTAL_RE = re.compile(
@@ -58,7 +61,8 @@ _PLAIN_TOTAL_RE = re.compile(
 _PAGE_FURNITURE_RE = re.compile(
     r"\b(?:c\s*/\s*f|b\s*/\s*f|c\s*/\s*o|b\s*/\s*o|"
     r"carried\s*forward|carried\s*over|brought\s*forward|"
-    r"page\s*total|sub\s*-?\s*total|continued|contd\.?)\b|"
+    r"page\s*total|sub\s*-?\s*total|continued|contd\.?|"
+    r"page\s*(?:no\.?)?\s*\d+\s*(?:of|/)\s*\d+)\b|"
     r"^©|\bcopyright\b|"
     r"^(?:page\s*(?:no\.?)?\s*\d+(?:\s*(?:of|/)\s*\d+)?|-\s*\d+\s*-|\d+\s*/\s*\d+)$",
     re.I,
@@ -135,6 +139,21 @@ _FONT_HIERARCHY_RANK: dict[FontRole, int] = {
     "regular": 1,
     "italic": 0,
 }
+
+_MONEY_ROLES: tuple[str, ...] = (
+    "closing_dr",
+    "closing_cr",
+    "closing_signed",
+    "opening_dr",
+    "opening_cr",
+    "opening_signed",
+    "tx_dr",
+    "tx_cr",
+    "unadjusted_dr",
+    "unadjusted_cr",
+    "adjustment_dr",
+    "adjustment_cr",
+)
 
 _FLAG_PRIORITY: dict[str, int] = {
     "grand_total": 1,
@@ -267,6 +286,27 @@ def _normalize_text(text: str) -> str:
     return _SPACED_LETTERS_RE.sub(lambda m: m.group(0).replace(" ", ""), collapsed)
 
 
+def _repair_ocr_amount_text(text: str) -> str:
+    """Repair deterministic OCR artifacts before exact Decimal parsing.
+
+    Handles stray leading marks (em-dash, section sign), cells where a garbled token
+    precedes the real amount (e.g. ``4.00 15,914.82``), and Indian groupings where the
+    decimal separator was misread as a comma (``61,30,390,00`` -> ``61,30,390.00``).
+    """
+    cleaned = text.strip()
+    if not cleaned:
+        return cleaned
+    if _NUMERIC_BODY_RE.fullmatch(re.sub(r"\s+", " ", cleaned)) is None:
+        tokens = cleaned.split()
+        if len(tokens) > 1 and all(_OCR_NUMERIC_TOKEN_RE.fullmatch(t) for t in tokens):
+            cleaned = tokens[-1]
+    cleaned = cleaned.lstrip(_OCR_LEADING_NOISE_CHARS)
+    misgrouped = _MISGROUPED_DECIMAL_RE.fullmatch(cleaned)
+    if misgrouped is not None:
+        cleaned = f"{misgrouped.group(1)}{misgrouped.group(2)}.{misgrouped.group(3)}"
+    return cleaned
+
+
 def _interval_overlap(a: ColumnInterval, b: ColumnInterval) -> float:
     return min(a[1], b[1]) - max(a[0], b[0])
 
@@ -352,6 +392,7 @@ def parse_stage3_amount(
 
     text = text.replace("₹", "").replace("`", "").strip()
     text = _CURRENCY_STRIP_RE.sub("", text).strip()
+    text = _repair_ocr_amount_text(text)
     if not text:
         raise AmountParseError(f"Missing numeric digits in amount cell: {value!r}")
     if side is not None and negative:
@@ -1328,6 +1369,42 @@ def reconcile_stage3(
             continue
         projected_cache.append((page, row, by_col, straddles))
 
+    # ERP exports frequently wrap a long ledger name onto the line below its closing row, leaving
+    # the amount row without any Particulars text. Attach the following label-only row(s) to the
+    # amount row instead of flagging it as label-less (and never consume a row that carries money).
+    label_overrides: dict[tuple[int, int], str] = {}
+    consumed_label_rows: set[tuple[int, int]] = set()
+    for idx, (_page, row, by_col, _straddles) in enumerate(projected_cache):
+        key = (row.page_number, row.row_index)
+        if key in consumed_label_rows:
+            continue
+        if patches.get((row.page_number, row.row_index, "particulars")) is not None:
+            continue
+        if by_col.get("particulars") or by_col.get("credit_particulars"):
+            continue
+        if not any(by_col.get(role) for role in ("closing_dr", "closing_cr", "closing_signed")):
+            continue
+        continuation: list[str] = []
+        for next_idx in range(idx + 1, min(idx + 4, len(projected_cache))):
+            n_page, n_row, n_by_col, _ = projected_cache[next_idx]
+            n_key = (n_row.page_number, n_row.row_index)
+            if n_key in consumed_label_rows:
+                break
+            n_part = _join_spans_text(n_by_col.get("particulars", ()))
+            if (
+                not n_part
+                or n_by_col.get("credit_particulars")
+                or _AMOUNT_LIKE_RE.fullmatch(n_part)
+                or not re.search(r"[A-Za-z]", n_part)
+            ):
+                break
+            if any(n_by_col.get(role) for role in _MONEY_ROLES):
+                break
+            continuation.append(n_part)
+            consumed_label_rows.add(n_key)
+        if continuation:
+            label_overrides[key] = _normalize_text(" ".join(continuation))
+
     explicit_flags: list[FlaggedBox] = []
     main_entries: list[ProjectedEntry] = []
     t_debit_entries: list[ProjectedEntry] = []
@@ -1354,6 +1431,8 @@ def reconcile_stage3(
     pending_t_credit_label: tuple[str, float, FontRole, tuple[float, float, float, float]] | None = None
 
     for page, row, by_col, straddles in projected_cache:
+        if (row.page_number, row.row_index) in consumed_label_rows:
+            continue
         row_h = row.bbox[3] - row.bbox[1]
         if row_h > 0:
             row_heights.append(row_h)
@@ -1382,6 +1461,8 @@ def reconcile_stage3(
             dr_spans = by_col.get("closing_dr", ())
             left_ov = patches.get((row.page_number, row.row_index, "particulars"))
             left_label = _normalize_text(left_ov) if left_ov is not None else _join_spans_text(left_spans)
+            if not left_label:
+                left_label = label_overrides.get((row.page_number, row.row_index), "")
             dr_override = patches.get((row.page_number, row.row_index, "closing_dr"))
             dr_text = dr_override if dr_override is not None else _join_spans_text(dr_spans)
             dr_eff_conf = 100.0 if dr_override is not None else min((s.conf for s in dr_spans), default=100.0)
@@ -1561,6 +1642,8 @@ def reconcile_stage3(
         part_spans = by_col.get("particulars", ())
         part_ov = patches.get((row.page_number, row.row_index, "particulars"))
         account_name = _normalize_text(part_ov) if part_ov is not None else _join_spans_text(part_spans)
+        if not account_name:
+            account_name = label_overrides.get((row.page_number, row.row_index), "")
 
         if schema.layout in {"closing_pair", "adjusted_derived"}:
             dr_ov = patches.get((row.page_number, row.row_index, "closing_dr"))
@@ -1758,11 +1841,20 @@ def reconcile_stage3(
     debit_sum = _exact_sum([e.debit for e in kept])
     credit_sum = _exact_sum([e.credit for e in kept])
 
+    # An explicit "Grand Total" is authoritative for the closing pair. A plain "Total" row may be a
+    # gross column total (for example opening + transactions printed under Closing), so the exact
+    # line-level Dr == Cr invariant governs tie-out there and the printed pair stays diagnostic.
+    printed_authoritative = anchor_kind == "grand_total"
+
     # If strict hierarchy dedup did not balance, test indentation-only and flat multi-child proofs against exact tie-out.
     strict_balanced = (
         bool(kept)
         and debit_sum == credit_sum
-        and (printed_grand_total is None or (debit_sum == printed_grand_total[0] and credit_sum == printed_grand_total[1]))
+        and (
+            not printed_authoritative
+            or printed_grand_total is None
+            or (debit_sum == printed_grand_total[0] and credit_sum == printed_grand_total[1])
+        )
     )
     if not strict_balanced and not explicit_flags and gt_flag is None:
         for flat_flag, multi_flag in ((False, False), (True, True)):
@@ -1796,7 +1888,8 @@ def reconcile_stage3(
                 bool(alt_kept)
                 and alt_dr_sum == alt_cr_sum
                 and (
-                    printed_grand_total is None
+                    not printed_authoritative
+                    or printed_grand_total is None
                     or (alt_dr_sum == printed_grand_total[0] and alt_cr_sum == printed_grand_total[1])
                 )
             )
@@ -1840,7 +1933,8 @@ def reconcile_stage3(
         and bool(candidate_lines)
         and debit_sum == credit_sum
         and (
-            printed_grand_total is None
+            not printed_authoritative
+            or printed_grand_total is None
             or (debit_sum == printed_grand_total[0] and credit_sum == printed_grand_total[1])
         )
     )
