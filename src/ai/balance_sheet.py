@@ -307,6 +307,19 @@ def _response_object(content: str, *, allow_mapping_array: bool = False) -> dict
                 raise ValueError(f"F6 response contains duplicate ledger name {name!r}")
             mappings[name] = {key: value for key, value in row.items() if key != "ledger_name"}
         return mappings
+    # Handle Cohere JSON array responses (list of mapping dicts) when allowed
+    if allow_mapping_array and isinstance(result, list):
+        mappings = {}
+        for row in result:
+            if not isinstance(row, dict) or not isinstance(row.get("ledger_name"), str):
+                raise ValueError("Each F6 mapping array item requires a ledger_name string")
+            name = row["ledger_name"]
+            if name in mappings:
+                raise ValueError(f"F6 response contains duplicate ledger name {name!r}")
+            # Strip the ledger_name from the mapping and keep other fields
+            mappings[name] = {key: value for key, value in row.items() if key != "ledger_name"}
+        return mappings
+    # Strict JSON object requirement for non-array responses
     if not isinstance(result, dict):
         raise ValueError("F6 response must be a JSON object")
     return result
