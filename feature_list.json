@@ -220,7 +220,7 @@
     "name": "Multi-tab Excel end-to-end ingestion",
     "description": "Phase 3 sprint objective 3: select the populated Trial Balance worksheet across multi-sheet .xlsx/.xls workbooks and drive the full /ingest -> /compile -> /export flow in the any_file_e2e suite, retaining the explicit rejection contract for workbooks that contain no input Trial Balance.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   },
   {
     "id": "phase3-functional-ui",
