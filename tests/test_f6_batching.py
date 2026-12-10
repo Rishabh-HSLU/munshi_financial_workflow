@@ -313,6 +313,61 @@ class F6BatchingTests(unittest.TestCase):
             [F6_RETRY_BACKOFF_SECONDS * (2 ** attempt) for attempt in range(F6_RETRY_ATTEMPTS - 1)],
         )
 
+    def test_parse_and_schema_errors_include_truncated_raw_preview(self):
+        from src.ai.balance_sheet import _response_object
+
+        secret = "cohere-f6-secret-4567"
+        raw_prose = (
+            f"Cannot comply\n\tfor Authorization: Bearer {secret}   "
+            + ("b" * 260)
+            + " HIDDEN_TAIL"
+        )
+
+        def fake_prose(messages, *, validate_response=None, **kwargs):
+            validate_response(raw_prose)
+            return AIResponse("", "fake", 0, 0)
+
+        with patch.dict("os.environ", {"AI_API_KEY": secret}), patch(
+            "src.ai.balance_sheet.call_ai", side_effect=fake_prose
+        ):
+            with self.assertRaises(ValueError) as prose_ctx:
+                suggest_head_mappings(
+                    {"Misc Balance": ""},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        msg = str(prose_ctx.exception)
+        self.assertIn("F6 response must be a JSON object", msg)
+        self.assertIn("raw_type=str", msg)
+        self.assertIn("raw_preview=", msg)
+        self.assertIn("[REDACTED]", msg)
+        self.assertNotIn(secret, msg)
+        self.assertNotIn("HIDDEN_TAIL", msg)
+        self.assertLessEqual(len(msg), 300)
+
+        wrapped_schema = json.dumps({"mappings": {"Misc Balance": {"head": "Other current assets"}}})
+
+        def fake_wrapped(messages, *, validate_response=None, **kwargs):
+            validate_response(wrapped_schema)
+            return AIResponse("", "fake", 0, 0)
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake_wrapped):
+            with self.assertRaises(ValueError) as schema_ctx:
+                suggest_head_mappings(
+                    {"Misc Balance": ""},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        self.assertIn("raw_type=str", str(schema_ctx.exception))
+        self.assertIn("raw_preview=", str(schema_ctx.exception))
+        self.assertIn("mappings", str(schema_ctx.exception))
+
+        with self.assertRaises(ValueError) as list_ctx:
+            _response_object(json.dumps([{"ledger_name": "A"}]), allow_mapping_array=False)
+        self.assertIn("got list", str(list_ctx.exception))
+        self.assertIn("raw_type=str", str(list_ctx.exception))
+        self.assertIn("raw_preview=", str(list_ctx.exception))
+
 
 class F6PurposeTests(unittest.TestCase):
     def test_purpose_call_caps_output_tokens(self):

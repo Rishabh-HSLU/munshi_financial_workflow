@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from typing import Any, Callable, Protocol
 
+from .json_response import _raw_context, _raw_preview as _raw_preview, decode_json_response as decode_json_response
+
 
 ZERO = Decimal("0")
 
@@ -223,7 +225,7 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
     )
     try:
         with urllib.request.urlopen(req, timeout=120) as response:
-            return json.loads(response.read().decode("utf-8"))
+            raw_bytes = response.read()
     except urllib.error.HTTPError as exc:
         # The provider rejected the request but may still have billed (and
         # reported) tokens in the error body; keep that partial usage.
@@ -234,6 +236,18 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
         ) from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise AIGatewayError(f"AI provider request failed: {exc}") from exc
+    try:
+        raw_text = raw_bytes if isinstance(raw_bytes, str) else raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise AIGatewayError(
+            f"AI provider returned invalid JSON: {exc} ({_raw_context(raw_bytes)})"
+        ) from exc
+    try:
+        return json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise AIGatewayError(
+            f"AI provider returned invalid JSON: {exc.msg} ({_raw_context(raw_text)})"
+        ) from exc
 
 
 def _token_usage(result: Any) -> tuple[int, int]:
@@ -244,10 +258,13 @@ def _token_usage(result: Any) -> tuple[int, int]:
             raise TypeError("provider token counts must be non-negative integers")
         return counts
     except (KeyError, TypeError) as exc:
-        raise AIGatewayError(f"AI provider returned invalid token usage: {exc}") from exc
+        raise AIGatewayError(
+            f"AI provider returned invalid token usage: {exc} ({_raw_context(result)})"
+        ) from exc
 
 
 def _completion(result: Any, model: str, input_tokens: int, output_tokens: int) -> AIResponse:
+    choice: Any = result
     try:
         choice = result["choices"][0]["message"]["content"]
         response_model = result.get("model", model)
@@ -255,7 +272,9 @@ def _completion(result: Any, model: str, input_tokens: int, output_tokens: int) 
             raise TypeError("provider message content and model must be text")
         return AIResponse(choice, response_model, input_tokens, output_tokens)
     except (KeyError, IndexError, TypeError) as exc:
-        raise AIGatewayError(f"AI provider returned an invalid chat completion: {exc}") from exc
+        raise AIGatewayError(
+            f"AI provider returned an invalid chat completion: {exc} ({_raw_context(choice)})"
+        ) from exc
 
 
 def call_ai(

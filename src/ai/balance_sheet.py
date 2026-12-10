@@ -13,7 +13,7 @@ from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS
                         approved_heads, approved_mapping_heads)
 
 from .gateway import AIGatewayError, call_ai
-from .json_response import decode_json_response
+from .json_response import _raw_context, decode_json_response
 
 
 # A large Trial Balance must never send an unbounded per-ledger prompt: obvious
@@ -296,32 +296,33 @@ def _response_object(content: str, *, allow_mapping_array: bool = False) -> dict
     try:
         result = decode_json_response(content, object_pairs_hook=_unique_object)
     except json.JSONDecodeError as exc:
-        raise ValueError("F6 response must be a JSON object") from exc
+        detail = exc.msg.split(" (raw_type=", 1)[0]
+        prefix = (
+            "F6 response must be a JSON object"
+            if detail == "Expected a JSON object or array"
+            else f"F6 response must be a JSON object: {detail}"
+        )
+        raise ValueError(f"{prefix} ({_raw_context(content)})") from exc
+    except ValueError as exc:
+        raise ValueError(f"{exc} ({_raw_context(content)})") from exc
     if allow_mapping_array and isinstance(result, list):
         mappings = {}
         for row in result:
             if not isinstance(row, dict) or not isinstance(row.get("ledger_name"), str):
-                raise ValueError("Each F6 mapping array item requires a ledger_name string")
+                raise ValueError(
+                    f"Each F6 mapping array item requires a ledger_name string ({_raw_context(content)})"
+                )
             name = row["ledger_name"]
             if name in mappings:
-                raise ValueError(f"F6 response contains duplicate ledger name {name!r}")
+                raise ValueError(
+                    f"F6 response contains duplicate ledger name {name!r} ({_raw_context(content)})"
+                )
             mappings[name] = {key: value for key, value in row.items() if key != "ledger_name"}
         return mappings
-    # Handle Cohere JSON array responses (list of mapping dicts) when allowed
-    if allow_mapping_array and isinstance(result, list):
-        mappings = {}
-        for row in result:
-            if not isinstance(row, dict) or not isinstance(row.get("ledger_name"), str):
-                raise ValueError("Each F6 mapping array item requires a ledger_name string")
-            name = row["ledger_name"]
-            if name in mappings:
-                raise ValueError(f"F6 response contains duplicate ledger name {name!r}")
-            # Strip the ledger_name from the mapping and keep other fields
-            mappings[name] = {key: value for key, value in row.items() if key != "ledger_name"}
-        return mappings
-    # Strict JSON object requirement for non-array responses
     if not isinstance(result, dict):
-        raise ValueError("F6 response must be a JSON object")
+        raise ValueError(
+            f"F6 response must be a JSON object, got {type(result).__name__} ({_raw_context(content)})"
+        )
     return result
 
 
@@ -358,25 +359,28 @@ def _suggest_chunk(
 
     def validate(content: str) -> None:
         response = _response_object(content, allow_mapping_array=True)
-        missing = [name for name in ledgers if name not in response]
-        if missing:
-            raise ValueError("F6 response must include each input ledger name exactly once")
-        for name in ledgers:
-            row = response[name]
-            if (not isinstance(row, dict) or not {"head", "confidence", "rationale"} <= row.keys()
-                    or row.keys() - {"head", "sub_head", "confidence", "rationale"}):
-                raise ValueError(f"F6 mapping for {name!r} requires head, confidence and rationale")
-            head = row["head"]
-            if head is not None and (not isinstance(head, str) or head not in allowed_heads):
-                raise ValueError(f"F6 returned unapproved head {head!r} for {name!r} ({entity_type})")
-            sub_head = row.get("sub_head", "General") if head in PROFIT_HEADS else "General"
-            if head in PROFIT_HEADS and sub_head not in PROFIT_SUB_HEADS:
-                raise ValueError(f"F6 returned invalid profit sub_head {sub_head!r} for {name!r}")
-            suggestions[name] = HeadSuggestion(
-                name, head, _confidence(row["confidence"], name),
-                _written_text(row["rationale"], f"rationale for {name!r}"),
-                sub_head,
-            )
+        try:
+            missing = [name for name in ledgers if name not in response]
+            if missing:
+                raise ValueError("F6 response must include each input ledger name exactly once")
+            for name in ledgers:
+                row = response[name]
+                if (not isinstance(row, dict) or not {"head", "confidence", "rationale"} <= row.keys()
+                        or row.keys() - {"head", "sub_head", "confidence", "rationale"}):
+                    raise ValueError(f"F6 mapping for {name!r} requires head, confidence and rationale")
+                head = row["head"]
+                if head is not None and (not isinstance(head, str) or head not in allowed_heads):
+                    raise ValueError(f"F6 returned unapproved head {head!r} for {name!r} ({entity_type})")
+                sub_head = row.get("sub_head", "General") if head in PROFIT_HEADS else "General"
+                if head in PROFIT_HEADS and sub_head not in PROFIT_SUB_HEADS:
+                    raise ValueError(f"F6 returned invalid profit sub_head {sub_head!r} for {name!r}")
+                suggestions[name] = HeadSuggestion(
+                    name, head, _confidence(row["confidence"], name),
+                    _written_text(row["rationale"], f"rationale for {name!r}"),
+                    sub_head,
+                )
+        except ValueError as exc:
+            raise ValueError(f"{exc} ({_raw_context(content)})") from exc
 
     _call_with_retry(
         [
@@ -444,9 +448,12 @@ def draft_adjustment_purpose(
     def validate(content: str) -> None:
         nonlocal suggestion
         response = _response_object(content)
-        if response.keys() != {"purpose"}:
-            raise ValueError("F6 purpose response must contain only the purpose field")
-        suggestion = PurposeSuggestion(_written_text(response["purpose"], "adjustment purpose"))
+        try:
+            if response.keys() != {"purpose"}:
+                raise ValueError("F6 purpose response must contain only the purpose field")
+            suggestion = PurposeSuggestion(_written_text(response["purpose"], "adjustment purpose"))
+        except ValueError as exc:
+            raise ValueError(f"{exc} ({_raw_context(content)})") from exc
 
     call_ai(
         [

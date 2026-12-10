@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 import urllib.error
 
-from src.ai import AIGatewayError, UsageRecord, call_ai, suggest_head_mappings
-from src.ai.gateway import use_call_policy
+from src.ai import AIGatewayError, UsageRecord, call_ai, decode_json_response, suggest_head_mappings
+from src.ai.gateway import _raw_preview, decode_json_response as gateway_decode_json_response, use_call_policy
 
 
 class _RecordingPolicy:
@@ -212,6 +212,82 @@ class AIGatewayTests(unittest.TestCase):
         self.assertEqual((row["input_tokens"], row["output_tokens"]), (0, 0))
         self.assertEqual(Decimal(row["inr_cost"]), Decimal("0"))
         self.assertEqual(policy.settled, [None])
+
+    def test_decode_json_response_parse_errors_include_truncated_preview_and_redact_secrets(self):
+        self.assertIs(decode_json_response, gateway_decode_json_response)
+
+        secret = "cohere-live-secret-987654"
+        prose = (
+            f"  Sorry,\n\tcannot   parse   with   Bearer {secret}   "
+            + ("x" * 260)
+            + " TAIL_SHOULD_TRUNCATE"
+        )
+        with patch.dict(os.environ, {"AI_API_KEY": secret}):
+            with self.assertRaises(json.JSONDecodeError) as ctx:
+                decode_json_response(prose)
+        message = str(ctx.exception)
+        self.assertIn("raw_type=str", message)
+        self.assertIn("raw_preview=", message)
+        self.assertNotIn(secret, message)
+        self.assertNotIn("TAIL_SHOULD_TRUNCATE", message)
+        self.assertIn("[REDACTED]", message)
+        preview = _raw_preview(prose)
+        self.assertEqual(len(preview), 200)
+        self.assertTrue(preview.endswith("..."))
+        self.assertNotIn("\n", preview)
+        self.assertNotIn("\t", preview)
+
+        truncated_json = '{"Cash": {\n  "head": "' + ("A" * 250)
+        with self.assertRaises(json.JSONDecodeError) as truncated_ctx:
+            decode_json_response(truncated_json)
+        self.assertIn("raw_type=str", str(truncated_ctx.exception))
+        self.assertIn("raw_preview=", str(truncated_ctx.exception))
+        self.assertNotIn("A" * 210, str(truncated_ctx.exception))
+
+        with self.assertRaises(json.JSONDecodeError) as non_str_ctx:
+            decode_json_response(None)  # type: ignore[arg-type]
+        self.assertIn("raw_type=NoneType", str(non_str_ctx.exception))
+        self.assertIn("raw_preview='None'", str(non_str_ctx.exception))
+
+        self.assertEqual(
+            _raw_preview('{"rationale": "Cheque payable to bearer on demand", "api_key": "sk-secret12345678"}'),
+            '{"rationale": "Cheque payable to bearer on demand", "api_key": "[REDACTED]"}',
+        )
+
+    def test_live_gateway_invalid_json_and_completion_include_raw_preview_without_secrets(self):
+        os.environ.update(_live_f6_env())
+        secret = "live-secret-key-98765"
+        os.environ["AI_API_KEY"] = secret
+
+        class HtmlResponse:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return (f"<html>\n  502 Bad Gateway {secret} " + ("z" * 260) + "</html>").encode()
+
+        with patch("src.ai.gateway.urllib.request.urlopen", return_value=HtmlResponse()):
+            with self.assertRaises(AIGatewayError) as html_ctx:
+                call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=512)
+        self.assertIn("raw_type=str", str(html_ctx.exception))
+        self.assertIn("raw_preview=", str(html_ctx.exception))
+        self.assertNotIn(secret, str(html_ctx.exception))
+        self.assertNotIn("</html>", str(html_ctx.exception))
+
+        bad_completion = {
+            "choices": [{"message": {"content": [{"type": "text", "text": "x" * 250}]}}],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 5},
+        }
+
+        class JsonResponse:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps(bad_completion).encode()
+
+        with patch("src.ai.gateway.urllib.request.urlopen", return_value=JsonResponse()):
+            with self.assertRaises(AIGatewayError) as comp_ctx:
+                call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=512)
+        self.assertIn("invalid chat completion", str(comp_ctx.exception))
+        self.assertIn("raw_type=list", str(comp_ctx.exception))
+        self.assertIn("raw_preview=", str(comp_ctx.exception))
 
 
 if __name__ == "__main__":
