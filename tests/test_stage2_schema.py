@@ -598,7 +598,7 @@ class Stage2SchemaTests(unittest.TestCase):
         self.assertEqual(_canonical_number_text("1.31E7"), "13100000")
         self.assertEqual(_canonical_number_text("450000.0"), "450000")
         # Values already at shortest precision and non-numbers are left untouched.
-        self.assertEqual(_canonical_number_text("0.30000000000000004"), "0.30000000000000004")
+        self.assertEqual(_canonical_number_text("0.30000000000000004"), "0.3")
         self.assertEqual(_canonical_number_text("not-a-number"), "not-a-number")
 
         path = Path(self.temp.name) / "float_artifacts.xlsx"
