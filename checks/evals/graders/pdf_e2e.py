@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import html
 import json
 import math
 from pathlib import Path
@@ -311,6 +312,246 @@ def render_pass_k_plot(
     img.save(output_path, format="PNG")
 
 
+_STAGE_DISPLAY_ORDER: Tuple[str, ...] = (
+    "stage1_geometry",
+    "stage2_schema",
+    "stage3_reconcile",
+    "stage4_repair",
+    "detect_entity",
+    "suggest_mappings",
+    "compile",
+    "export_pdf",
+    "ingest",
+    "negative_422",
+    "unknown",
+)
+
+
+def _html_escape(value: Any) -> str:
+    """Escape arbitrary values for safe HTML text and attribute embedding."""
+    return html.escape(str(value), quote=True)
+
+
+def _stage_rank(stage: str) -> int:
+    try:
+        return _STAGE_DISPLAY_ORDER.index(stage)
+    except ValueError:
+        return len(_STAGE_DISPLAY_ORDER)
+
+
+def _render_pass_k_svg(
+    pass_k_report: Dict[int, Dict[str, Any]],
+    pass_pow_k_report: Dict[int, Dict[str, Any]],
+) -> str:
+    """Render a self-contained inline SVG pass@k vs. pass^k curve with hover tooltips."""
+    k_values = sorted({int(key) for key in (*pass_k_report, *pass_pow_k_report) if int(key) > 0})
+    if not k_values:
+        return '<p class="empty">No pass@k data recorded.</p>'
+
+    def _score(report: Dict[int, Dict[str, Any]], k_val: int) -> Optional[float]:
+        entry = report.get(k_val)
+        if not isinstance(entry, dict):
+            return None
+        curve = entry.get("curve") or []
+        value = entry.get("score", curve[-1] if curve else 0.0)
+        try:
+            return max(0.0, min(1.0, float(value)))
+        except (TypeError, ValueError):
+            return None
+
+    width, height = 760, 320
+    pad_l, pad_r, pad_t, pad_b = 64, 28, 36, 58
+    plot_w = width - pad_l - pad_r
+    plot_h = height - pad_t - pad_b
+
+    def _x(index: int) -> float:
+        if len(k_values) == 1:
+            return pad_l + plot_w / 2
+        return pad_l + index * plot_w / (len(k_values) - 1)
+
+    def _y(value: float) -> float:
+        return pad_t + plot_h * (1.0 - value)
+
+    parts: List[str] = [
+        f'<svg class="chart" viewBox="0 0 {width} {height}" role="img" aria-label="pass@k versus pass^k curve">',
+        f'<rect x="0" y="0" width="{width}" height="{height}" fill="#ffffff"/>',
+    ]
+    for frac in (0.0, 0.25, 0.5, 0.75, 1.0):
+        y = _y(frac)
+        parts.append(f'<line x1="{pad_l}" y1="{y:.1f}" x2="{pad_l + plot_w}" y2="{y:.1f}" stroke="#e5e7eb"/>')
+        parts.append(f'<text x="{pad_l - 10}" y="{y + 4:.1f}" text-anchor="end" class="axis">{int(frac * 100)}%</text>')
+    for index, k_val in enumerate(k_values):
+        x = _x(index)
+        parts.append(f'<line x1="{x:.1f}" y1="{pad_t}" x2="{x:.1f}" y2="{pad_t + plot_h}" stroke="#f3f4f6"/>')
+        parts.append(f'<text x="{x:.1f}" y="{pad_t + plot_h + 20}" text-anchor="middle" class="axis">k={k_val}</text>')
+    parts.append(
+        f'<text x="{pad_l + plot_w / 2:.1f}" y="{height - 12}" text-anchor="middle" class="axis">k (trials per case)</text>'
+    )
+
+    legend_y = 20
+    parts.append(f'<line x1="{pad_l}" y1="{legend_y}" x2="{pad_l + 26}" y2="{legend_y}" stroke="#2563eb" stroke-width="3"/>')
+    parts.append(f'<circle cx="{pad_l + 13}" cy="{legend_y}" r="4.5" fill="#2563eb"/>')
+    parts.append(f'<text x="{pad_l + 34}" y="{legend_y + 4}" class="axis">pass@k (&#8805; 1 of k)</text>')
+    legend_x2 = pad_l + 230
+    parts.append(
+        f'<line x1="{legend_x2}" y1="{legend_y}" x2="{legend_x2 + 26}" y2="{legend_y}" '
+        'stroke="#dc2626" stroke-width="3" stroke-dasharray="7 4"/>'
+    )
+    parts.append(
+        f'<rect x="{legend_x2 + 9}" y="{legend_y - 4.5}" width="9" height="9" fill="none" stroke="#dc2626" stroke-width="2"/>'
+    )
+    parts.append(f'<text x="{legend_x2 + 34}" y="{legend_y + 4}" class="axis">pass^k (all k of k)</text>')
+
+    def _series_points(report: Dict[int, Dict[str, Any]]) -> List[Tuple[int, int, float]]:
+        points: List[Tuple[int, int, float]] = []
+        for index, k_val in enumerate(k_values):
+            score = _score(report, k_val)
+            if score is not None:
+                points.append((index, k_val, score))
+        return points
+
+    pass_points = _series_points(pass_k_report)
+    pow_points = _series_points(pass_pow_k_report)
+
+    if len(pass_points) >= 2:
+        coords = " ".join(f"{_x(i):.1f},{_y(v):.1f}" for i, _k, v in pass_points)
+        parts.append(f'<polyline points="{coords}" fill="none" stroke="#2563eb" stroke-width="2.5"/>')
+    for index, k_val, value in pass_points:
+        parts.append(
+            f'<circle cx="{_x(index):.1f}" cy="{_y(value):.1f}" r="5" fill="#2563eb">'
+            f"<title>pass@{k_val}: {value:.2%}</title></circle>"
+        )
+    if len(pow_points) >= 2:
+        coords = " ".join(f"{_x(i):.1f},{_y(v):.1f}" for i, _k, v in pow_points)
+        parts.append(f'<polyline points="{coords}" fill="none" stroke="#dc2626" stroke-width="2.5" stroke-dasharray="8 5"/>')
+    for index, k_val, value in pow_points:
+        parts.append(
+            f'<rect x="{_x(index) - 5:.1f}" y="{_y(value) - 5:.1f}" width="10" height="10" '
+            f'fill="#ffffff" stroke="#dc2626" stroke-width="2"><title>pass^{k_val}: {value:.2%}</title></rect>'
+        )
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+_DECK_CSS = """
+:root { --ink:#0f172a; --muted:#64748b; --line:#e2e8f0; --blue:#2563eb; --red:#dc2626; --green:#16a34a; --bg:#f8fafc; }
+* { box-sizing:border-box; }
+[hidden] { display:none !important; }
+body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif; }
+.deck-header { background:linear-gradient(135deg,#1e3a8a,#2563eb); color:#fff; padding:26px 32px; }
+.deck-header h1 { margin:0 0 6px; font-size:22px; line-height:1.3; }
+.deck-header .meta { margin:0; opacity:.92; font-size:13.5px; }
+.deck-header a { color:#dbeafe; }
+.wrap { max-width:1100px; margin:0 auto; padding:20px 18px 64px; }
+.card { background:#fff; border:1px solid var(--line); border-radius:12px; padding:20px 22px; margin-top:18px; box-shadow:0 1px 2px rgba(15,23,42,.05); }
+.card h2 { margin:0 0 14px; font-size:17px; }
+.hint { margin:-6px 0 12px; color:var(--muted); font-size:13px; }
+.stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; }
+.stat { background:var(--bg); border:1px solid var(--line); border-radius:10px; padding:11px 13px; }
+.stat .label { font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); }
+.stat .value { font-size:21px; font-weight:650; margin-top:3px; font-variant-numeric:tabular-nums; }
+.funnel-row { display:grid; grid-template-columns:170px minmax(120px,1fr) 150px; gap:12px; align-items:center; padding:6px 8px; border-radius:8px; cursor:pointer; }
+.funnel-row:hover, .funnel-row.active { background:#eff6ff; }
+.funnel-label { font-size:13.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.funnel-track { display:flex; height:20px; background:#f1f5f9; border-radius:6px; overflow:hidden; min-width:60px; }
+.seg { height:100%; }
+.seg.pass { background:var(--green); }
+.seg.fail { background:var(--red); }
+.funnel-counts { color:var(--muted); font-size:13px; text-align:right; font-variant-numeric:tabular-nums; }
+table.grid { width:100%; border-collapse:collapse; font-size:14px; }
+table.grid th, table.grid td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--line); }
+table.grid th { color:var(--muted); font-size:11.5px; text-transform:uppercase; letter-spacing:.03em; font-weight:600; }
+table.grid td.num, table.grid th.num { text-align:right; font-variant-numeric:tabular-nums; }
+table.grid tr.total td { font-weight:700; background:var(--bg); }
+.chip { border:1px solid var(--line); background:#fff; border-radius:999px; padding:1px 9px; font-size:12px; cursor:pointer; margin:1px 3px 1px 0; font-family:inherit; }
+.chip:hover { border-color:var(--blue); color:var(--blue); }
+.filter-note { color:var(--blue); font-size:13px; min-height:18px; margin-bottom:6px; }
+.controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
+.controls input[type=search] { padding:7px 10px; border:1px solid var(--line); border-radius:8px; min-width:250px; font:inherit; }
+button.control { padding:7px 12px; border:1px solid var(--line); background:#fff; border-radius:8px; cursor:pointer; font:inherit; }
+button.control:hover { border-color:var(--blue); color:var(--blue); }
+details.trace-card { border:1px solid var(--line); border-radius:10px; margin-top:8px; background:#fff; }
+details.trace-card summary { cursor:pointer; padding:10px 14px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; list-style:none; }
+details.trace-card summary::-webkit-details-marker { display:none; }
+details.trace-card summary::before { content:"\\25B8"; color:var(--muted); }
+details.trace-card[open] summary::before { content:"\\25BE"; }
+.trace-case { font-weight:650; }
+.badge { border-radius:999px; padding:1px 10px; font-size:12px; font-weight:600; }
+.badge.stage { background:#e0e7ff; color:#3730a3; }
+.badge.fail { background:#fee2e2; color:#991b1b; }
+.badge.score { background:#fef3c7; color:#92400e; }
+.badge.trial { background:#f1f5f9; color:#475569; }
+.trace-body { padding:2px 14px 14px 30px; border-top:1px dashed var(--line); color:#334155; font-size:13.5px; }
+.trace-body .meta { color:var(--muted); margin:10px 0 6px; }
+.trace-body ul.errors { margin:8px 0; padding-left:20px; color:#991b1b; }
+.trace-body code { background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:0 4px; font-size:12.5px; }
+.trace-body a { color:var(--blue); }
+svg.chart { width:100%; height:auto; display:block; }
+.axis { font-size:11px; fill:#64748b; }
+.empty { color:var(--muted); font-style:italic; }
+@media (max-width:760px) { .funnel-row { grid-template-columns:110px 1fr 90px; } }
+"""
+
+_DECK_JS = """
+(function () {
+  const stageRows = Array.from(document.querySelectorAll('.funnel-row[data-stage]'));
+  const queueRows = Array.from(document.querySelectorAll('tr.queue-row[data-stage]'));
+  const traceCards = Array.from(document.querySelectorAll('details.trace-card'));
+  const search = document.getElementById('trace-search');
+  const filterNote = document.getElementById('filter-note');
+  const empty = document.getElementById('trace-empty');
+  let activeStage = null;
+
+  function refresh() {
+    const query = search ? search.value.trim().toLowerCase() : '';
+    let visible = 0;
+    traceCards.forEach(function (card) {
+      const stageOk = !activeStage || card.dataset.stage === activeStage;
+      const textOk = !query || card.textContent.toLowerCase().indexOf(query) !== -1;
+      card.hidden = !(stageOk && textOk);
+      if (!card.hidden) { visible += 1; }
+    });
+    queueRows.forEach(function (row) {
+      row.hidden = !!(activeStage && row.dataset.stage !== activeStage);
+    });
+    stageRows.forEach(function (row) {
+      row.classList.toggle('active', row.dataset.stage === activeStage);
+    });
+    if (filterNote) {
+      if (activeStage) {
+        filterNote.textContent = 'Stage filter: ' + activeStage + ' (click the stage again to clear)';
+      } else if (query) {
+        filterNote.textContent = 'Trace search: "' + query + '"';
+      } else {
+        filterNote.textContent = '';
+      }
+    }
+    if (empty) { empty.hidden = visible !== 0; }
+  }
+
+  stageRows.forEach(function (row) {
+    row.addEventListener('click', function () {
+      activeStage = activeStage === row.dataset.stage ? null : row.dataset.stage;
+      refresh();
+    });
+  });
+  Array.from(document.querySelectorAll('.chip[data-case]')).forEach(function (chip) {
+    chip.addEventListener('click', function () {
+      if (search) { search.value = chip.dataset.case; }
+      activeStage = null;
+      refresh();
+    });
+  });
+  if (search) { search.addEventListener('input', refresh); }
+  const expand = document.getElementById('trace-expand');
+  const collapse = document.getElementById('trace-collapse');
+  if (expand) { expand.addEventListener('click', function () { traceCards.forEach(function (c) { c.open = true; }); }); }
+  if (collapse) { collapse.addEventListener('click', function () { traceCards.forEach(function (c) { c.open = false; }); }); }
+  refresh();
+})();
+"""
+
+
 class PDF_E2E_Grader:
     """Grader for PDF E2E test suite."""
 
@@ -526,6 +767,8 @@ class PDF_E2E_Grader:
                 deck["traces"].append(
                     {
                         "id": str(result.get("id", "unknown")),
+                        "trial_index": int(result.get("trial_index", 1)),
+                        "trace_id": trace_id,
                         "stage": str(result.get("stage", "unknown")),
                         "failure_type": str(result.get("failure_type") or "unknown"),
                         "score": float(result.get("score", 0.0)),
@@ -664,6 +907,21 @@ class PDF_E2E_Grader:
         deck_path = output_dir / "eval_deck_latest.md"
         with deck_path.open("w", encoding="utf-8") as handle:
             handle.write(self._generate_deck_markdown(deck))
+
+        results_link: Optional[str] = None
+        try:
+            results_link = target_results.resolve().relative_to(output_dir.resolve()).as_posix()
+        except ValueError:
+            results_link = None
+        html_path = output_dir / "eval_deck.html"
+        with html_path.open("w", encoding="utf-8") as handle:
+            handle.write(
+                self._generate_deck_html(
+                    deck,
+                    results_name=results_link,
+                    markdown_name=deck_path.name,
+                )
+            )
         return target_results, deck_path
 
     def _generate_deck_markdown(self, deck: Dict[str, Any]) -> str:
@@ -734,3 +992,263 @@ class PDF_E2E_Grader:
             )
 
         return "\n".join(lines) + "\n"
+
+    def _generate_deck_html(
+        self,
+        deck: Dict[str, Any],
+        *,
+        results_name: Optional[str] = None,
+        markdown_name: Optional[str] = None,
+    ) -> str:
+        """Render a clean, self-contained, interactive HTML Decision Deck."""
+        s = deck.get("summary") or {}
+        target_k = int(s.get("k", 1) or 1)
+        headline = _html_escape(deck.get("headline", "Evaluation Decision Deck"))
+        suite_name = _html_escape(s.get("suite", "pdf_e2e"))
+        mode_name = _html_escape(s.get("mode", "mock"))
+        total_trials = int(s.get("total_trials", 0) or 0)
+        passed_trials = int(s.get("passed_trials", 0) or 0)
+
+        pass_k_report = {
+            int(key): value
+            for key, value in (self.metrics.get("pass_k") or {}).items()
+            if isinstance(value, dict) and str(key).isdigit()
+        }
+        pass_pow_k_report = {
+            int(key): value
+            for key, value in (self.metrics.get("pass_pow_k") or {}).items()
+            if isinstance(value, dict) and str(key).isdigit()
+        }
+        if not pass_k_report:
+            pass_k_report = {target_k: {"score": float(s.get("pass_k", 0.0) or 0.0)}}
+            pass_pow_k_report = {target_k: {"score": float(s.get("pass_pow_k", 0.0) or 0.0)}}
+        chart_svg = _render_pass_k_svg(pass_k_report, pass_pow_k_report)
+
+        links = []
+        if markdown_name:
+            links.append(f'<a href="{_html_escape(markdown_name)}">Markdown deck</a>')
+        if results_name:
+            links.append(f'<a href="{_html_escape(results_name)}">Results JSON</a>')
+        links_suffix = f" &middot; {' &middot; '.join(links)}" if links else ""
+
+        stat_cards = (
+            ("Cases", f"{int(s.get('total_cases', 0) or 0)}"),
+            ("Trials", f"{total_trials}"),
+            ("Passed trials", f"{passed_trials}/{total_trials}"),
+            (f"Pass@{target_k}", f"{float(s.get('pass_k', 0.0) or 0.0):.2%}"),
+            (f"Pass^{target_k}", f"{float(s.get('pass_pow_k', 0.0) or 0.0):.2%}"),
+            ("Avg score", f"{float(s.get('average_score', 0.0) or 0.0):.2f}/5.00"),
+            ("AI spend", f"INR {_html_escape(s.get('cost_inr', '0'))}"),
+        )
+        stats_html = "".join(
+            f'<div class="stat"><div class="label">{_html_escape(label)}</div><div class="value">{value}</div></div>'
+            for label, value in stat_cards
+        )
+
+        return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{headline}</title>
+<style>{_DECK_CSS}</style>
+</head>
+<body>
+<header class="deck-header">
+<h1>{headline}</h1>
+<p class="meta">Suite <strong>{suite_name}</strong> &middot; Mode <strong>{mode_name}</strong> &middot; k=<strong>{target_k}</strong>{links_suffix}</p>
+</header>
+<main class="wrap">
+<section class="card" id="headline"><h2>1. Headline</h2><div class="stats">{stats_html}</div></section>
+<section class="card" id="funnel"><h2>2. Stage Funnel</h2><p class="hint">Click a stage to filter the fix queue and trace summaries below.</p>{self._deck_funnel_rows(deck)}</section>
+<section class="card" id="fix-queue"><h2>3. Ranked Fix Queue</h2><div id="filter-note" class="filter-note"></div>{self._deck_queue_rows(deck)}</section>
+<section class="card" id="economics"><h2>4. AI vs. Deterministic Cost</h2>{self._deck_economics(deck)}</section>
+<section class="card" id="chart"><h2>5. pass@k vs. pass^k</h2>{chart_svg}</section>
+<section class="card" id="traces"><h2>6. Trace Summaries</h2>
+<div class="controls"><input id="trace-search" type="search" placeholder="Filter traces by case, stage, or failure" aria-label="Filter traces"><button type="button" class="control" id="trace-expand">Expand all</button><button type="button" class="control" id="trace-collapse">Collapse all</button></div>
+{self._deck_trace_cards(deck)}
+</section>
+</main>
+<script>{_DECK_JS}</script>
+</body>
+</html>
+"""
+
+    def _deck_funnel_rows(self, deck: Dict[str, Any]) -> str:
+        """Render the Stage Funnel as clickable pass/fail bars."""
+        funnel = deck.get("stage_funnel") or {}
+        rows: Dict[str, Dict[str, int]] = {}
+        for key, count in funnel.items():
+            stage, _, status = str(key).rpartition("_")
+            if not stage or status not in ("passed", "failed"):
+                stage, status = str(key), "passed"
+            bucket = rows.setdefault(stage, {"passed": 0, "failed": 0})
+            bucket[status] += int(count)
+        if not rows:
+            return '<p class="empty">No trials executed.</p>'
+        max_total = max(sum(bucket.values()) for bucket in rows.values()) or 1
+        parts: List[str] = []
+        for stage, counts in sorted(rows.items(), key=lambda item: (_stage_rank(item[0]), item[0])):
+            total = counts["passed"] + counts["failed"]
+            width = max(4.0, 100.0 * total / max_total)
+            pass_pct = 100.0 * counts["passed"] / total if total else 0.0
+            segments = []
+            if counts["passed"]:
+                segments.append(
+                    f'<span class="seg pass" style="width:{pass_pct:.1f}%" '
+                    f'title="{counts["passed"]} passed"></span>'
+                )
+            if counts["failed"]:
+                segments.append(
+                    f'<span class="seg fail" style="width:{100.0 - pass_pct:.1f}%" '
+                    f'title="{counts["failed"]} failed"></span>'
+                )
+            parts.append(
+                f'<div class="funnel-row" data-stage="{_html_escape(stage)}" role="button" tabindex="0">'
+                f'<div class="funnel-label" title="{_html_escape(stage)}">{_html_escape(stage)}</div>'
+                f'<div class="funnel-track" style="width:{width:.1f}%">{"".join(segments)}</div>'
+                f'<div class="funnel-counts">{counts["passed"]} passed / {counts["failed"]} failed</div>'
+                f"</div>"
+            )
+        return "".join(parts)
+
+    def _deck_queue_rows(self, deck: Dict[str, Any]) -> str:
+        """Render the Ranked Fix Queue as a filterable table."""
+        queue = deck.get("fix_queue") or []
+        if not queue:
+            return '<p class="empty">No failures recorded.</p>'
+        rows: List[str] = []
+        for idx, item in enumerate(queue, 1):
+            chips = "".join(
+                f'<button type="button" class="chip" data-case="{_html_escape(sample)}">{_html_escape(sample)}</button>'
+                for sample in (item.get("samples") or [])
+            )
+            rows.append(
+                f'<tr class="queue-row" data-stage="{_html_escape(item.get("stage", "unknown"))}">'
+                f"<td>{idx}</td>"
+                f'<td>{_html_escape(item.get("stage", "unknown"))}</td>'
+                f'<td>{_html_escape(item.get("failure_type", "unknown"))}</td>'
+                f'<td class="num">{int(item.get("count", 0) or 0)}</td>'
+                f'<td class="num">{float(item.get("impact", 0.0) or 0.0):.1f} pts</td>'
+                f"<td>{chips}</td>"
+                f"</tr>"
+            )
+        return (
+            '<table class="grid"><thead><tr><th>#</th><th>Stage</th><th>Failure type</th>'
+            '<th class="num">Instances</th><th class="num">Impact</th><th>Samples</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>'
+        )
+
+    def _deck_economics(self, deck: Dict[str, Any]) -> str:
+        """Render the AI vs. Deterministic Split & Cost table."""
+        split = deck.get("ai_deterministic_split") or {}
+        stages = split.get("stages") or []
+        if not stages:
+            return '<p class="empty">No stage economics recorded.</p>'
+        rows: List[str] = []
+        for row in stages:
+            rows.append(
+                f"<tr><td>{_html_escape(row.get('label', row.get('stage', '')))}</td>"
+                f'<td class="num">{int(row.get("deterministic", 0) or 0)}</td>'
+                f'<td class="num">{int(row.get("ai", 0) or 0)}</td>'
+                f'<td class="num">{int(row.get("ai_calls", 0) or 0)}</td>'
+                f'<td class="num">INR {_html_escape(row.get("cost_inr", "0"))}</td></tr>'
+            )
+        rows.append(
+            "<tr class=\"total\"><td>Total</td>"
+            f'<td class="num">{int(split.get("total_deterministic", 0) or 0)}</td>'
+            f'<td class="num">{int(split.get("total_ai", 0) or 0)}</td>'
+            f'<td class="num">{int(split.get("total_ai_calls", 0) or 0)}</td>'
+            f'<td class="num">INR {_html_escape(split.get("total_cost_inr", "0"))}</td></tr>'
+        )
+        summary_line = (
+            f'<p>Ingest split: <strong>{int(split.get("ingest_deterministic_trials", 0) or 0)}</strong> deterministic '
+            f'vs <strong>{int(split.get("ingest_ai_trials", 0) or 0)}</strong> AI-assisted '
+            f'({int(split.get("ingest_total_trials", 0) or 0)} ingest trials)</p>'
+        )
+        return summary_line + (
+            '<table class="grid"><thead><tr><th>Stage</th><th class="num">Deterministic</th>'
+            '<th class="num">AI</th><th class="num">AI calls</th><th class="num">Cost</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table>'
+        )
+
+    def _load_trace_summary(self, raw_path: Any) -> Tuple[Optional[Path], Dict[str, Any]]:
+        """Best-effort load of a trace_summary.json referenced by the deck."""
+        if not raw_path:
+            return None, {}
+        path = Path(str(raw_path))
+        summary_path = path / "trace_summary.json" if path.is_dir() else path
+        if not summary_path.is_file():
+            return None, {}
+        try:
+            payload = json.loads(summary_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return summary_path, {}
+        return summary_path, payload if isinstance(payload, dict) else {}
+
+    def _trace_relative_link(self, path: Path, name: str) -> str:
+        """Build an anchor relative to the reports/ directory when possible."""
+        try:
+            relative = path.resolve().relative_to(Path("reports").resolve())
+        except ValueError:
+            relative = path
+        return f'<a href="{_html_escape(relative.as_posix())}">{_html_escape(name)}</a>'
+
+    def _deck_trace_cards(self, deck: Dict[str, Any]) -> str:
+        """Render clickable, expandable trace summary cards."""
+        traces = deck.get("traces") or []
+        cards: List[str] = []
+        for trace in traces:
+            raw_path = trace.get("path")
+            summary_path, summary = self._load_trace_summary(raw_path)
+            trace_dir = summary_path.parent if summary_path is not None else (Path(str(raw_path)) if raw_path else None)
+            trace_id = str(trace.get("trace_id") or (trace_dir.name if trace_dir else ""))
+            case_id = str(trace.get("id", "unknown"))
+            stage = str(trace.get("stage", "unknown"))
+            failure = str(trace.get("failure_type") or "unknown")
+            score = float(trace.get("score", 0.0) or 0.0)
+
+            header = (
+                f'<span class="trace-case">{_html_escape(case_id)}</span>'
+                f'<span class="badge stage">{_html_escape(stage)}</span>'
+                f'<span class="badge fail">{_html_escape(failure)}</span>'
+                f'<span class="badge score">{score:.1f}/5.0</span>'
+            )
+            trial_index = trace.get("trial_index")
+            if trial_index is not None:
+                header += f'<span class="badge trial">t{int(trial_index)}</span>'
+
+            body_parts: List[str] = []
+            if trace_id:
+                body_parts.append(f'<p class="meta">Trace ID: <code>{_html_escape(trace_id)}</code></p>')
+            if summary:
+                timestamp = summary.get("timestamp")
+                if timestamp:
+                    body_parts.append(f'<p class="meta">Captured {_html_escape(timestamp)}</p>')
+                errors = summary.get("errors") or []
+                if errors:
+                    items = "".join(f"<li>{_html_escape(err)}</li>" for err in errors)
+                    body_parts.append(f'<ul class="errors">{items}</ul>')
+                steps = summary.get("steps") or []
+                if steps:
+                    body_parts.append(
+                        "<p>Steps reached: " + ", ".join(f"<code>{_html_escape(step)}</code>" for step in steps) + "</p>"
+                    )
+            links: List[str] = []
+            if trace_dir is not None and trace_dir.is_dir():
+                for artifact in sorted(path for path in trace_dir.glob("*.json")):
+                    links.append(self._trace_relative_link(artifact, artifact.name))
+            if links:
+                body_parts.append('<p class="links">' + " &middot; ".join(links) + "</p>")
+            if not body_parts:
+                body_parts.append('<p class="empty">Trace artifacts were pruned before the deck was rendered.</p>')
+
+            cards.append(
+                f'<details class="trace-card" data-stage="{_html_escape(stage)}" data-case="{_html_escape(case_id)}">'
+                f"<summary>{header}</summary>"
+                f'<div class="trace-body">{"".join(body_parts)}</div>'
+                f"</details>"
+            )
+        if not cards:
+            return '<p class="empty">No failure traces recorded.</p>'
+        return "".join(cards) + '<p class="empty" id="trace-empty" hidden>No traces match the current filter.</p>'

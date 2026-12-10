@@ -28,7 +28,7 @@ from fastapi.testclient import TestClient
 import pymupdf
 
 from checks.evals.ocr_cache import use_stage1_ocr_cache
-from checks.evals.suites.base import BaseSuite
+from checks.evals.suites.base import BaseSuite, route_ai_usage_ledger
 
 ZERO = Decimal("0")
 
@@ -359,6 +359,9 @@ class PDF_E2E_Suite(BaseSuite):
                 tmp_path = Path(trial_tmp)
                 os.environ["OMP_THREAD_LIMIT"] = "1"
                 os.environ["AI_USAGE_LEDGER"] = str(usage_ledger_path)
+                # Parallel live trials run in threads of one process; the context
+                # value keeps per-trial usage records in the right ledger.
+                stack.enter_context(route_ai_usage_ledger(usage_ledger_path))
                 os.environ["STAGE2_SCHEMA_CACHE_DIR"] = str(tmp_path / "stage2_cache")
                 os.environ["STAGE4_CROP_CACHE_DIR"] = str(tmp_path / "stage4_cache")
                 os.environ.pop("AI_MOCK_RESPONSE", None)
