@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal, InvalidOperation, localcontext
+import math
 from pathlib import Path
 import re
 from zipfile import ZipFile
@@ -28,12 +29,14 @@ def _canonical_number_text(raw: str) -> str:
     """Render a native spreadsheet number as plain decimal text (never scientific notation).
 
     Spreadsheet XML stores numeric cells verbatim, so large or scaled values such as
-    ``1.31E7`` reach downstream stages in scientific notation. Native numbers are exact
-    Decimals, so normalizing them keeps the strict Stage 2/3 "no scientific notation in
-    amounts" rule for OCR text while reading workbook numbers correctly.
+    ``1.31E7`` and IEEE-754 artifacts such as ``2125380767.2599999999`` reach downstream
+    stages as text. Native spreadsheet numbers are IEEE-754 doubles, so the exact stored
+    value is the shortest decimal string that round-trips to the same double; normalizing
+    to it keeps the strict Stage 2/3 "no scientific notation in amounts" rule for OCR text
+    and stops binary-float tails from breaking exact Decimal tie-out.
     """
     cleaned = raw.strip()
-    if not _SCIENTIFIC_NUMBER_RE.fullmatch(cleaned):
+    if not cleaned:
         return raw
     try:
         number = Decimal(cleaned)
@@ -41,7 +44,18 @@ def _canonical_number_text(raw: str) -> str:
         return raw
     if not number.is_finite():
         return raw
-    return format(number, "f")
+    try:
+        as_float = float(number)
+    except (OverflowError, ValueError):
+        as_float = math.inf
+    if not math.isfinite(as_float):
+        return format(number, "f") if _SCIENTIFIC_NUMBER_RE.fullmatch(cleaned) else raw
+    canonical = Decimal(repr(as_float))
+    if not canonical.is_finite():
+        return raw
+    if canonical == 0:
+        return "0"
+    return format(canonical.normalize(), "f")
 
 
 def _column_index(reference: str) -> int:

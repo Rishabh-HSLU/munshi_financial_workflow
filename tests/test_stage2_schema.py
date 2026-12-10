@@ -19,7 +19,8 @@ import pymupdf
 from zipfile import ZipFile
 
 from src.ai.gateway import _call_provider, resolve_model_name
-from src.ingest.excel_trial_balance import _workbook_rows
+from src.engine.trial_balance import TrialBalance
+from src.ingest.excel_trial_balance import _canonical_number_text, _workbook_rows
 from src.ingest.stage1_geometry import (
     ColumnBand,
     DocumentGeometry,
@@ -30,6 +31,7 @@ from src.ingest.stage1_geometry import (
     _build_pdf_page_geometry,
     _collect_digital_spans,
     _tokens_from_digital_spans,
+    extract_document_geometry,
 )
 from src.ingest.stage2_schema import (
     MAX_FALLBACK_ROWS,
@@ -42,6 +44,7 @@ from src.ingest.stage2_schema import (
     infer_schema_from_file,
     map_column_schema,
 )
+from src.ingest.stage3_reconcile import reconcile_stage3
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -497,6 +500,77 @@ class Stage2SchemaTests(unittest.TestCase):
         self.assertEqual(schema.layout, "closing_pair")
         self.assertEqual(schema.closing_dr, (1.0, 2.0))
         self.assertEqual(schema.closing_cr, (2.0, 3.0))
+        self.assertFalse(self.ledger.exists())
+
+    def test_native_excel_numbers_are_canonicalized_to_shortest_round_trip(self):
+        # IEEE-754 artifact tails collapse to the shortest decimal that round-trips.
+        self.assertEqual(_canonical_number_text("2125380767.2599999999"), "2125380767.26")
+        self.assertEqual(_canonical_number_text("16967042.059999999"), "16967042.06")
+        self.assertEqual(_canonical_number_text("1739412331.3699999"), "1739412331.37")
+        # Scientific notation and integral scaling still render as plain decimals.
+        self.assertEqual(_canonical_number_text("1.31E7"), "13100000")
+        self.assertEqual(_canonical_number_text("450000.0"), "450000")
+        # Values already at shortest precision and non-numbers are left untouched.
+        self.assertEqual(_canonical_number_text("0.30000000000000004"), "0.30000000000000004")
+        self.assertEqual(_canonical_number_text("not-a-number"), "not-a-number")
+
+        path = Path(self.temp.name) / "float_artifacts.xlsx"
+        _write_minimal_xlsx(
+            path,
+            (
+                '<row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>Ledger</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Debit</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>Credit</t></is></c>'
+                '</row>'
+                '<row r="2"><c r="A2" t="inlineStr"><is><t>Water Supply</t></is></c>'
+                '<c r="B2"><v>2125380767.2599999999</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>Capital</t></is></c>'
+                '<c r="C3"><v>2125380767.2600000299</v></c></row>'
+            ),
+        )
+        rows = _workbook_rows(path)
+        self.assertEqual(rows[1][1], "2125380767.26")
+        self.assertEqual(rows[2][2], "2125380767.26")
+
+    def test_excel_float_artifact_tails_tie_out_exactly_through_stage3(self):
+        path = Path(self.temp.name) / "float_artifact_tie_out.xlsx"
+        _write_minimal_xlsx(
+            path,
+            (
+                '<row r="1">'
+                '<c r="A1" t="inlineStr"><is><t>Ledger</t></is></c>'
+                '<c r="B1" t="inlineStr"><is><t>Debit</t></is></c>'
+                '<c r="C1" t="inlineStr"><is><t>Credit</t></is></c>'
+                '</row>'
+                '<row r="2"><c r="A2" t="inlineStr"><is><t>Water Supply</t></is></c>'
+                '<c r="B2"><v>2125380767.2599999999</v></c></row>'
+                '<row r="3"><c r="A3" t="inlineStr"><is><t>Capital</t></is></c>'
+                '<c r="C3"><v>2125380767.2600000299</v></c></row>'
+                '<row r="4"><c r="A4" t="inlineStr"><is><t>Grand Total</t></is></c>'
+                '<c r="B4"><v>2125380767.26</v></c>'
+                '<c r="C4"><v>2125380767.26</v></c></row>'
+            ),
+        )
+        geometry = extract_document_geometry(path)
+        schema = map_column_schema(geometry, allow_ai=False)
+        self.assertEqual(schema.schema_source, "deterministic_fast_path")
+        result = reconcile_stage3(
+            geometry,
+            schema,
+            source_doc_id="float-artifact",
+            financial_year_start=date(2025, 4, 1),
+            financial_year_end=date(2026, 3, 31),
+        )
+        self.assertIsInstance(result, TrialBalance)
+        self.assertEqual(
+            sum((line.current_year_debit for line in result.lines), Decimal(0)),
+            Decimal("2125380767.26"),
+        )
+        self.assertEqual(
+            sum((line.current_year_credit for line in result.lines), Decimal(0)),
+            Decimal("2125380767.26"),
+        )
         self.assertFalse(self.ledger.exists())
 
     def test_metadata_sheets_and_empty_documents_reject_at_zero_cost(self):
