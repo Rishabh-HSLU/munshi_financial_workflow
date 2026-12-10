@@ -12,18 +12,24 @@ from typing import Literal
 from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
                         approved_heads, approved_mapping_heads)
 
-from .gateway import AIGatewayError, call_ai
+from .gateway import (AIGatewayError, AIResponse, active_call_policy, call_ai,
+                      rejected_completion)
 from .json_response import _raw_context, decode_json_response
 
 
 # A large Trial Balance must never send an unbounded per-ledger prompt: obvious
 # ledger heads resolve deterministically at INR 0 and the remainder is chunked
-# into bounded live calls with a fixed output cap and bounded retries.
-F6_BATCH_LEDGERS = 40
+# into bounded live calls with a fixed output cap and bounded retries. The F6
+# model reasons before it answers and the provider counts that reasoning against
+# the output cap, so chunks stay small enough for reasoning plus the mapping
+# JSON to finish inside the cap; a chunk that still gets truncated is halved and
+# retried by `_suggest_ledger_batch`.
+F6_BATCH_LEDGERS = 20
 F6_MAX_OUTPUT_TOKENS = 4096
 F6_PURPOSE_MAX_OUTPUT_TOKENS = 1024
 F6_RETRY_ATTEMPTS = 3
 F6_RETRY_BACKOFF_SECONDS = 1.0
+F6_TRUNCATION_FINISH_REASONS = frozenset({"length", "max_tokens", "max_output_tokens"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -350,6 +356,54 @@ def _chunks(ledgers: Mapping[str, str], size: int):
         yield dict(items[start:start + size])
 
 
+def _completion_truncated(response: AIResponse) -> bool:
+    """True when the provider stopped at the output cap instead of finishing."""
+    reason = (response.finish_reason or "").strip().casefold()
+    if reason in F6_TRUNCATION_FINISH_REASONS:
+        return True
+    if reason:
+        return False
+    # Providers that omit finish_reason: a completion that exactly exhausted the
+    # effective cap is presumed truncated rather than complete.
+    policy = active_call_policy()
+    cap = F6_MAX_OUTPUT_TOKENS if policy is None else min(F6_MAX_OUTPUT_TOKENS, policy.max_output_tokens)
+    return response.output_tokens >= cap
+
+
+def _split_ledgers(ledgers: dict[str, str]) -> tuple[dict[str, str], dict[str, str]]:
+    items = list(ledgers.items())
+    midpoint = len(items) // 2
+    return dict(items[:midpoint]), dict(items[midpoint:])
+
+
+def _suggest_ledger_batch(
+    ledgers: dict[str, str], *, entity_type: str, user_id: str, source_doc_id: str,
+) -> dict[str, HeadSuggestion]:
+    """Suggest one batch, halving and retrying it when the output cap truncates it.
+
+    A reasoning model that runs out of output tokens mid-reasoning returns a
+    partial trace (or an unterminated JSON object) instead of the mapping
+    object. Halving the batch keeps reasoning plus JSON inside the cap instead
+    of failing the whole suggestion request; a batch of one still fails closed.
+    """
+    try:
+        return _suggest_chunk(
+            ledgers, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+        )
+    except ValueError as exc:
+        rejected = rejected_completion(exc)
+        if rejected is None or not _completion_truncated(rejected) or len(ledgers) <= 1:
+            raise
+        left, right = _split_ledgers(ledgers)
+        suggestions = _suggest_ledger_batch(
+            left, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+        )
+        suggestions.update(_suggest_ledger_batch(
+            right, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+        ))
+        return suggestions
+
+
 def _suggest_chunk(
     ledgers: dict[str, str], *, entity_type: str, user_id: str, source_doc_id: str,
 ) -> dict[str, HeadSuggestion]:
@@ -431,7 +485,7 @@ def suggest_head_mappings(
     fast_path, remaining = _fast_path_suggestions(ledgers, entity_type)
     suggestions: dict[str, HeadSuggestion] = dict(fast_path)
     for chunk in _chunks(remaining, F6_BATCH_LEDGERS):
-        suggestions.update(_suggest_chunk(
+        suggestions.update(_suggest_ledger_batch(
             chunk, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
         ))
     return tuple(suggestions[name] for name in ledgers)

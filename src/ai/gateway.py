@@ -31,6 +31,19 @@ class AIResponse:
     model_name: str
     input_tokens: int
     output_tokens: int
+    finish_reason: str | None = None
+
+
+def rejected_completion(exc: BaseException) -> AIResponse | None:
+    """Return the completion that ``validate_response`` rejected, when available.
+
+    Reasoning models can exhaust the output cap mid-reasoning and mirror the
+    partial trace into ``message.content``. Callers that can recover from such a
+    completion (for example by halving an over-large batch) read it back from
+    the validation failure instead of re-requesting blind.
+    """
+    response = getattr(exc, "ai_response", None)
+    return response if isinstance(response, AIResponse) else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -205,7 +218,10 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
                    response_format: dict[str, str] | None = None) -> Any:
     if mock:
         return {
-            "choices": [{"message": {"content": os.getenv("AI_MOCK_RESPONSE", "Mock response")}}],
+            "choices": [{
+                "message": {"content": os.getenv("AI_MOCK_RESPONSE", "Mock response")},
+                "finish_reason": "stop",
+            }],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0},
         }
     base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
@@ -263,6 +279,15 @@ def _token_usage(result: Any) -> tuple[int, int]:
         ) from exc
 
 
+def _finish_reason(result: Any) -> str | None:
+    """Return the provider's completion stop reason when one is reported."""
+    choices = result.get("choices") if isinstance(result, dict) else None
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        return None
+    reason = choices[0].get("finish_reason")
+    return reason.strip() if isinstance(reason, str) and reason.strip() else None
+
+
 def _completion(result: Any, model: str, input_tokens: int, output_tokens: int) -> AIResponse:
     choice: Any = result
     try:
@@ -270,7 +295,7 @@ def _completion(result: Any, model: str, input_tokens: int, output_tokens: int) 
         response_model = result.get("model", model)
         if not isinstance(choice, str) or not isinstance(response_model, str):
             raise TypeError("provider message content and model must be text")
-        return AIResponse(choice, response_model, input_tokens, output_tokens)
+        return AIResponse(choice, response_model, input_tokens, output_tokens, _finish_reason(result))
     except (KeyError, IndexError, TypeError) as exc:
         raise AIGatewayError(
             f"AI provider returned an invalid chat completion: {exc} ({_raw_context(choice)})"
@@ -322,7 +347,10 @@ def call_ai(
         input_rate, output_rate = rates
         if policy and mock:
             result = {
-                "choices": [{"message": {"content": policy.mock_response(feature)}}],
+                "choices": [{
+                    "message": {"content": policy.mock_response(feature)},
+                    "finish_reason": "stop",
+                }],
                 "usage": {"prompt_tokens": 0, "completion_tokens": 0},
             }
         elif policy:
@@ -344,7 +372,17 @@ def call_ai(
         if policy:
             policy.observe_response(feature, response.content)
         if validate_response is not None:
-            validate_response(response.content)
+            try:
+                validate_response(response.content)
+            except Exception as exc:
+                # Keep the rejected completion reachable from the validation
+                # failure (``rejected_completion``) so a caller can recover
+                # from a truncated completion instead of re-requesting blind.
+                try:
+                    exc.ai_response = response  # type: ignore[attr-defined]
+                except Exception:
+                    pass
+                raise
     except Exception as exc:
         failure = exc
         # A failed attempt can still carry billed provider usage (for example an

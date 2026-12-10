@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from src.ai import AIResponse
 from src.ai.balance_sheet import (
+    F6_BATCH_LEDGERS,
     F6_MAX_OUTPUT_TOKENS,
     F6_PURPOSE_MAX_OUTPUT_TOKENS,
     F6_RETRY_ATTEMPTS,
@@ -224,7 +225,7 @@ class F6BatchingTests(unittest.TestCase):
         self.assertEqual(by_name["Y"].head, "Expenses")
         self.assertEqual(by_name["Y"].confidence, Decimal("0.85"))
 
-    def test_batching_sends_at_most_40_ledgers_per_call_with_output_cap(self):
+    def test_batching_sends_at_most_20_ledgers_per_call_with_output_cap(self):
         ledgers = {f"Ledger {index}": "" for index in range(95)}
         calls = []
 
@@ -241,7 +242,11 @@ class F6BatchingTests(unittest.TestCase):
             suggestions = suggest_head_mappings(
                 ledgers, entity_type="company_schedule_iii", **IDENTITY
             )
-        self.assertEqual([len(call["chunk"]) for call in calls], [40, 40, 15])
+        self.assertEqual(
+            [len(call["chunk"]) for call in calls],
+            [F6_BATCH_LEDGERS] * 4 + [15],
+        )
+        self.assertLessEqual(max(len(call["chunk"]) for call in calls), F6_BATCH_LEDGERS)
         self.assertEqual(
             {call["max_output_tokens"] for call in calls},
             {F6_MAX_OUTPUT_TOKENS},
@@ -367,6 +372,128 @@ class F6BatchingTests(unittest.TestCase):
         self.assertIn("got list", str(list_ctx.exception))
         self.assertIn("raw_type=str", str(list_ctx.exception))
         self.assertIn("raw_preview=", str(list_ctx.exception))
+
+
+class F6TruncationSplitTests(unittest.TestCase):
+    """Output-cap truncation recovery: halve the batch instead of failing (INR 0)."""
+
+    @staticmethod
+    def _truncated(
+        content: str = "We need to draft Balance Sheet and profit and loss mappings...",
+        finish_reason: str | None = "length",
+        output_tokens: int = F6_MAX_OUTPUT_TOKENS,
+    ) -> ValueError:
+        exc = ValueError(f"F6 response must be a JSON object (raw_type=str, raw_preview={content!r})")
+        exc.ai_response = AIResponse(content, "fake-model", 1135, output_tokens, finish_reason)
+        return exc
+
+    def _chunk_names(self, messages):
+        return list(json.loads(messages[1]["content"])["ledger_context"])
+
+    def test_truncated_chunk_is_halved_and_recovered(self):
+        ledgers = {f"Ledger {index}": "" for index in range(45)}
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(chunk)
+            if len(chunk) > 10:
+                raise self._truncated()
+            validate_response(_suggestion_response(chunk))
+            return AIResponse("", "fake", 0, 900, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            suggestions = suggest_head_mappings(
+                ledgers, entity_type="company_schedule_iii", **IDENTITY
+            )
+        self.assertEqual([len(chunk) for chunk in calls], [20, 10, 10, 20, 10, 10, 5])
+        self.assertEqual([suggestion.ledger_name for suggestion in suggestions], list(ledgers))
+        self.assertTrue(all(suggestion.head for suggestion in suggestions))
+        self.assertEqual(len(suggestions), 45)
+
+    def test_max_tokens_finish_reason_is_also_split(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(len(chunk))
+            if len(chunk) > 1:
+                raise self._truncated(finish_reason="max_tokens", output_tokens=64)
+            validate_response(_suggestion_response(chunk))
+            return AIResponse("", "fake", 0, 20, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            (first, second) = suggest_head_mappings(
+                {"Alpha": "", "Beta": ""}, entity_type="company_schedule_iii", **IDENTITY
+            )
+        self.assertEqual(calls, [2, 1, 1])
+        self.assertEqual((first.ledger_name, second.ledger_name), ("Alpha", "Beta"))
+
+    def test_exhausted_cap_without_finish_reason_is_split(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(len(chunk))
+            if len(chunk) > 1:
+                raise self._truncated(finish_reason=None)
+            validate_response(_suggestion_response(chunk))
+            return AIResponse("", "fake", 0, 20, None)
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            suggestions = suggest_head_mappings(
+                {"Alpha": "", "Beta": ""}, entity_type="company_schedule_iii", **IDENTITY
+            )
+        self.assertEqual(calls, [2, 1, 1])
+        self.assertEqual(len(suggestions), 2)
+
+    def test_completed_rejection_is_not_split(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            calls.append(len(self._chunk_names(messages)))
+            exc = ValueError("F6 returned unapproved head 'Invented' for 'Ledger 0' (company_schedule_iii)")
+            exc.ai_response = AIResponse("{}", "fake", 0, 300, "stop")
+            raise exc
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            with self.assertRaisesRegex(ValueError, "unapproved head"):
+                suggest_head_mappings(
+                    {f"Ledger {index}": "" for index in range(25)},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        self.assertEqual(calls, [F6_BATCH_LEDGERS])
+
+    def test_single_ledger_truncation_fails_closed(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            calls.append(self._chunk_names(messages))
+            raise self._truncated()
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            with self.assertRaisesRegex(ValueError, "JSON object"):
+                suggest_head_mappings(
+                    {"Misc Balance": ""}, entity_type="company_schedule_iii", **IDENTITY
+                )
+        self.assertEqual([len(chunk) for chunk in calls], [1])
+
+    def test_validation_failure_without_completion_is_not_split(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            calls.append(len(self._chunk_names(messages)))
+            raise ValueError("F6 response must be a JSON object")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            with self.assertRaisesRegex(ValueError, "JSON object"):
+                suggest_head_mappings(
+                    {f"Ledger {index}": "" for index in range(25)},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        self.assertEqual(calls, [F6_BATCH_LEDGERS])
 
 
 class F6PurposeTests(unittest.TestCase):

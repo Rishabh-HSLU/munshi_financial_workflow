@@ -9,7 +9,12 @@ from unittest.mock import patch
 import urllib.error
 
 from src.ai import AIGatewayError, UsageRecord, call_ai, decode_json_response, suggest_head_mappings
-from src.ai.gateway import _raw_preview, decode_json_response as gateway_decode_json_response, use_call_policy
+from src.ai.gateway import (
+    _raw_preview,
+    decode_json_response as gateway_decode_json_response,
+    rejected_completion,
+    use_call_policy,
+)
 
 
 class _RecordingPolicy:
@@ -58,10 +63,57 @@ class AIGatewayTests(unittest.TestCase):
     def test_mock_call_has_exact_success_record(self):
         result = call_ai([], user_id="u-1", source_doc_id="doc-1", feature="mapping")
         self.assertEqual(result.model_name, "offline-test")
+        self.assertEqual(result.finish_reason, "stop")
         row = self.records()[0]
         self.assertEqual(row["status"], "success")
         self.assertEqual(Decimal(row["raw_usd_cost"]), Decimal("0"))
         self.assertEqual(Decimal(row["inr_cost"]), Decimal("0"))
+
+    def test_live_completion_exposes_finish_reason(self):
+        os.environ.update(_live_f6_env())
+        completion = {
+            "model": "provider-model",
+            "choices": [{"message": {"content": "{}"}, "finish_reason": "length"}],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 4096},
+        }
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps(completion).encode()
+
+        with patch("src.ai.gateway.urllib.request.urlopen", return_value=Response()):
+            result = call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=4096)
+        self.assertEqual(result.finish_reason, "length")
+
+    def test_validation_rejection_carries_the_rejected_completion(self):
+        os.environ.update(_live_f6_env())
+        completion = {
+            "model": "provider-model",
+            "choices": [{
+                "message": {"content": "We need to draft Balance Sheet mappings..."},
+                "finish_reason": "length",
+            }],
+            "usage": {"prompt_tokens": 1135, "completion_tokens": 4096},
+        }
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps(completion).encode()
+
+        def reject(_content):
+            raise ValueError("F6 response must be a JSON object")
+
+        with patch("src.ai.gateway.urllib.request.urlopen", return_value=Response()):
+            with self.assertRaisesRegex(ValueError, "must be a JSON object") as ctx:
+                call_ai([], user_id="u", source_doc_id="d", feature="F6",
+                        validate_response=reject, max_output_tokens=4096)
+        rejected = rejected_completion(ctx.exception)
+        self.assertIsNotNone(rejected)
+        self.assertEqual((rejected.finish_reason, rejected.output_tokens), ("length", 4096))
+        self.assertEqual(self.records()[0]["status"], "failure")
+        self.assertIsNone(rejected_completion(ValueError("unrelated failure")))
 
     def test_missing_user_is_rejected_and_failure_is_logged(self):
         with self.assertRaisesRegex(ValueError, "user_id is required"):
