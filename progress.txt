@@ -11,3 +11,7 @@
 - Ratchet iter 1 (2026-12-10): Stage 2 deterministic fast-path now classifies CY/PY comparative columns, Schedule III/group/status auxiliary columns and `Amount (Dr + / Cr -)` signed columns; native Excel numeric cells are canonicalized out of scientific notation (`1.31E7` -> `13100000`) in `_workbook_rows`. `any_file_e2e` mock 8/41 -> 10/41 passed, avg 0.95 -> 1.19 (TB042 5.00, TB044 4.75), INR 0, +2 offline tests in `tests/test_stage2_schema.py`.
 - `ingest-v2-stage4` surgical Vision crop repair: implemented `src/ingest/stage4_repair.py` with ≤5 crop/file cap through `src/ai/gateway.py`, deterministic re-verification, fail-closed diagnostics, offline cache, and 4-stage pipeline wiring. Added 6 offline tests covering crop cap enforcement, mocked Vision repair, real scanned PDF repair, and fail-closed validation. All tests pass at ₹0 with zero live API spend.
 - `ingest-v2-stage3` deterministic reconciler: implemented `src/ingest/stage3_reconcile.py` (column projection, `Grand Total` `table_end` anchor, bottom-up subtotal dedup, `OpeningDifferenceError` hard rejection, exact `Decimal` tie-out, and `Stage3FlagReport` `FlaggedBox` emission) plus 5 offline tests in `tests/test_stage3_reconcile.py` (INR 0).
+
+# Ratchet Loop
+- [iter 1 keep] passed 8->10/41, avg 0.951200->1.189000 (2026-12-10T08:20:36Z)
+- [iter 1 keep] passed 10->11/41, avg 1.189000->1.304900 (2026-12-10T08:59:26Z)
