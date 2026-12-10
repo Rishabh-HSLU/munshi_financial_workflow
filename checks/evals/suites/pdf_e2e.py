@@ -220,6 +220,8 @@ class PDF_E2E_Suite(BaseSuite):
     Includes 28 real PDFs from datasets/dev_corpus/ and 3 negative 422 cases.
     """
 
+    TRACE_PREFIX = "pdf_e2e"
+
     def __init__(self) -> None:
         super().__init__()
         self.name = "pdf_e2e"
@@ -291,7 +293,7 @@ class PDF_E2E_Suite(BaseSuite):
         ocr_cache: Optional[bool] = None,
     ) -> Dict[str, Any]:
         """Run a single PDF E2E trial with fresh state and 0-5 partial-credit grading."""
-        trace_id = f"pdf_e2e_{test_case['id']}_t{trial_index}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:6]}"
+        trace_id = f"{self.TRACE_PREFIX}_{test_case['id']}_t{trial_index}_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S_%f')}_{uuid.uuid4().hex[:6]}"
         trace_dir = Path("reports/eval_traces") / trace_id
         trace_dir.mkdir(parents=True, exist_ok=True)
 
@@ -318,6 +320,15 @@ class PDF_E2E_Suite(BaseSuite):
         mappings_res: Optional[Dict[str, Any]] = None
         compile_res: Optional[Dict[str, Any]] = None
         export_res: Optional[Dict[str, Any]] = None
+
+        if test_case.get("type") == "unsupported":
+            result["stage"] = "ingest"
+            result["failure_type"] = "unsupported_extension"
+            result["errors"].append(
+                f"Unsupported input extension {test_case.get('unsupported_suffix')!r}: {test_case.get('path')}"
+            )
+            self._save_trace(trace_dir, test_case, result, None, None, None, None, None)
+            return result
 
         env_keys = (
             "AI_PROVIDER",

@@ -11,3 +11,9 @@ datasets/dev_corpus/
 
 datasets/raw/
 datasets/synth/
+
+# Local corpus tooling; the manifest and downloader stay untracked until the
+# Phase 3 corpus commit. tests/fixtures/backtest/TB014.pdf, TB020.pdf and
+# TB041.xlsx remain untracked for now and are verified by the eval suites.
+datasets/manifest.csv
+datasets/download_corpus.py

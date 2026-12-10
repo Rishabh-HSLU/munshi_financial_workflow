@@ -106,7 +106,55 @@ updates numbers, retains source IDs/timestamps, and marks the PDF stale with
 Auto-refresh off. Enter/Space must work on edit controls.
 
 Track 6 uses live local ASGI and Chrome CDP, always with the mock provider. It
-covers every repository dataset, including explicit expected rejections, at INR 0.
-Track 6 is active and runs the full sweep during init; `--strict` also runs it.
-Results distinguish accepted inputs from explicit expected refusals. Missing mock
-OCR transcriptions prove safe refusal only; no successful OCR coverage is claimed.
+covers the fast repository fixtures, including explicit expected rejections, at
+INR 0; the heavy backtest corpus and git-ignored corpora stay with the F11
+backtest and the `any_file_e2e` eval (OCR-cached). Track 6 is active and runs
+during init; `--strict` also runs it. Results distinguish accepted inputs from
+explicit expected refusals. Missing mock OCR transcriptions prove safe refusal
+only; no successful OCR coverage is claimed.
+
+## Phase 3 sprint objectives
+
+These four objectives are pending (`passes: false`) and each activates only on its
+own catalog flag. They are tracked in `feature_list.json` as
+`phase3-f6-batching`, `phase3-stage2-output-cap`, `phase3-multitab-excel-e2e`, and
+`phase3-functional-ui`.
+
+1. **F6 batching + keyword fast-path** (`phase3-f6-batching`, hybrid). Batch and cap
+   the F6 ledger context, add a deterministic keyword fast-path ahead of the model,
+   retry with backoff inside the 120 s read window, book known billed usage on
+   timeout, and send an explicit `max_output_tokens` on every live call. Verify with
+   targeted `checks.evals --case` runs plus `./init.sh`.
+2. **Stage 2 output cap + Stage 2/3/4 digital/scanned fixes**
+   (`phase3-stage2-output-cap`, hybrid). Every live `call_ai` site sends an explicit
+   `max_output_tokens`; the content-addressed Stage 2 schema cache is shared across
+   trials; and Stage 2/3/4 projection and repair are fixed for digital (TB002-class)
+   and scanned (TB020clean/TB029clean-class) documents so hard files no longer fail
+   closed. Stage 1 and Stage 3 stay strictly AI/Cohere-free. The `lint_ai_usage`
+   sensor enforces the cap debt: while this flag is pending it fails on any new
+   uncapped `call_ai` site, and once the flag passes it requires zero.
+3. **Multi-tab Excel E2E** (`phase3-multitab-excel-e2e`, deterministic). Select the
+   populated Trial Balance worksheet across multi-sheet `.xlsx`/`.xls` workbooks and
+   drive `/ingest -> /compile -> /export` through the `any_file_e2e` suite, retaining
+   the explicit rejection contract for workbooks that contain no input Trial Balance.
+4. **Functional UI** (`phase3-functional-ui`, deterministic). Ship an actionable 422
+   recovery panel, 1-click statement/working-notes tabs, and a live diagnostics bar
+   (stage / route / latency / cost). Expose these stable `data-testid` hooks on real
+   markup elements when the flag passes:
+
+   | Hook | Element contract |
+   | --- | --- |
+   | `recovery-panel` | `div`, `section`, `aside` or `form` explaining a rejected upload |
+   | `recovery-retry` | `button` that re-opens the drop zone without a reload |
+   | `tab-statement` | `button` selecting the interactive statement view |
+   | `tab-working-notes` | `button` selecting the working-notes view |
+   | `working-notes-pane` | `div`, `section` or `aside` container for working notes |
+   | `diagnostics-bar` | `div`, `section`, `aside` or `header` showing live diagnostics |
+   | `diagnostics-stage` | element showing the current pipeline stage |
+   | `diagnostics-route` | element showing the active API route |
+   | `diagnostics-latency` | element showing the last request latency |
+   | `diagnostics-cost` | element showing the running F12 cost |
+
+   The static sensor and Chrome checks activate only when `phase3-functional-ui`
+   passes; rejected `/ingest` calls must retain the previous statement, mappings and
+   PDF until the next valid upload succeeds without a reload.

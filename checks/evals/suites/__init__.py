@@ -56,10 +56,13 @@ def discover_suites() -> None:
 
 
 from .pdf_e2e import PDF_E2E_Suite
+from .any_file_e2e import AnyFileE2E_Suite
 
 register_suite(PDF_E2E_Suite, quiet=True)
+register_suite(AnyFileE2E_Suite, quiet=True)
 
 __all__ = [
+    "AnyFileE2E_Suite",
     "BaseSuite",
     "PDF_E2E_Suite",
     "discover_suites",

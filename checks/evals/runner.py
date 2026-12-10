@@ -27,9 +27,74 @@ if str(ROOT) not in sys.path:
 from checks.evals.graders import PDF_E2E_Grader
 from checks.evals.graders.pdf_e2e import compute_task_pass_k, compute_task_pass_pow_k, render_pass_k_plot
 from checks.evals.suites import get_suite
+from src.ai.gateway import use_call_policy
 
 REPORTS_DIR = Path("reports")
 EVAL_TRACES_DIR = REPORTS_DIR / "eval_traces"
+
+# Hard F12 ceilings for a live evaluation trial. Every live provider call reserves
+# its worst-case cost before it is sent, so a single trial cannot overshoot `--budget`.
+EVAL_MAX_OUTPUT_TOKENS = 4096
+EVAL_MAX_INPUT_TOKENS = 20000
+
+
+class EvalBudgetStop(RuntimeError):
+    """The next live request cannot be sent without exceeding the F12 cap."""
+
+
+class _EvalBudgetPolicy:
+    """Pre-call F12 ceiling that reserves worst-case cost before every live call.
+
+    Settles priced calls with the provider's exact Decimal cost and charges an
+    unpriced failure (for example a read timeout) at its full reservation so the
+    ledger can never silently undercount a failed call.
+    """
+
+    def __init__(self, limit: Decimal) -> None:
+        self.mock = False
+        self.max_output_tokens = EVAL_MAX_OUTPUT_TOKENS
+        self.limit = limit
+        self.spent = Decimal("0")
+        self.unpriced = Decimal("0")
+        self.reserved = Decimal("0")
+        self.stopped: Optional[str] = None
+
+    def _reserve(self, worst_case: Decimal) -> None:
+        if self.stopped:
+            raise EvalBudgetStop(self.stopped)
+        if self.reserved:
+            raise EvalBudgetStop("Previous live request has an unsettled F12 usage record")
+        if self.spent + self.reserved + worst_case > self.limit:
+            self.stopped = (
+                f"F12 budget stop: next request can cost up to INR {worst_case:f}; "
+                f"remaining INR {self.limit - self.spent:f}"
+            )
+            raise EvalBudgetStop(self.stopped)
+        self.reserved = worst_case
+
+    def _settle(self, cost: Optional[Decimal]) -> None:
+        if cost is None:
+            cost = self.reserved
+            self.unpriced += cost
+        self.spent += cost
+        self.reserved = Decimal("0")
+
+    # CallPolicy protocol
+    def observe_response(self, feature: str, content: str) -> None:
+        return None
+
+    def mock_response(self, feature: str) -> str:
+        return os.getenv("AI_MOCK_RESPONSE", "Mock response")
+
+    def before_request(self, model: str, input_rate: Decimal, output_rate: Decimal,
+                       exchange_rate: Decimal) -> None:
+        worst_case = (
+            Decimal(EVAL_MAX_INPUT_TOKENS) * input_rate + Decimal(self.max_output_tokens) * output_rate
+        ) * exchange_rate / Decimal(1000)
+        self._reserve(worst_case)
+
+    def after_request(self, cost: Optional[Decimal]) -> None:
+        self._settle(cost)
 
 
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
@@ -206,6 +271,7 @@ def run_suite(
     ordered_results: List[Optional[Dict[str, Any]]] = [None] * total_jobs
     spent_inr = Decimal("0")
     budget_cap = Decimal(str(budget)) if (mode == "live" and budget is not None) else None
+    budget_policy = _EvalBudgetPolicy(budget_cap) if budget_cap is not None else None
 
     if workers > 1 and total_jobs > 1:
         def _job_priority(item: Tuple[int, Dict[str, Any], int]) -> Tuple[int, int]:
@@ -247,19 +313,35 @@ def run_suite(
                 )
     else:
         for job_idx, tc, t_idx in jobs:
-            if budget_cap is not None and spent_inr >= budget_cap:
+            if budget_policy is not None:
+                if budget_policy.stopped or budget_policy.spent >= budget_cap:
+                    reason = budget_policy.stopped or f"spent INR {budget_policy.spent} >= cap INR {budget_cap}"
+                    print(f"F12 budget cap reached ({reason}); stopping live trials.", flush=True)
+                    break
+            elif budget_cap is not None and spent_inr >= budget_cap:
                 print(f"F12 budget cap reached ({spent_inr} >= {budget_cap} INR); stopping live trials.", flush=True)
                 break
             print(f"[{job_idx + 1}/{total_jobs}] Running: {tc.get('id', 'unknown')} (t{t_idx}/{k})", flush=True)
             try:
-                res = _invoke_suite_run(
-                    suite,
-                    tc,
-                    mode,
-                    test_client,
-                    trial_index=t_idx,
-                    ocr_cache=ocr_cache,
-                )
+                if budget_policy is not None:
+                    with use_call_policy(budget_policy):
+                        res = _invoke_suite_run(
+                            suite,
+                            tc,
+                            mode,
+                            test_client,
+                            trial_index=t_idx,
+                            ocr_cache=ocr_cache,
+                        )
+                else:
+                    res = _invoke_suite_run(
+                        suite,
+                        tc,
+                        mode,
+                        test_client,
+                        trial_index=t_idx,
+                        ocr_cache=ocr_cache,
+                    )
             except Exception as exc:
                 res = {
                     "id": tc.get("id"),
@@ -276,10 +358,16 @@ def run_suite(
                     "trace_id": suite._generate_trace_id(str(tc.get("id", "unknown"))),
                 }
             ordered_results[job_idx] = res
-            try:
-                spent_inr += Decimal(str(res.get("cost_inr", "0")))
-            except InvalidOperation:
-                pass
+            if budget_policy is not None:
+                # Count priced calls and charge unpriced failures at their reservation.
+                spent_inr = budget_policy.spent
+                if budget_policy.stopped:
+                    print(budget_policy.stopped, flush=True)
+            else:
+                try:
+                    spent_inr += Decimal(str(res.get("cost_inr", "0")))
+                except InvalidOperation:
+                    pass
             print(
                 f"  -> stage={res.get('stage')} status={res.get('status')} score={res.get('score', 0.0):.2f}/5.0",
                 flush=True,

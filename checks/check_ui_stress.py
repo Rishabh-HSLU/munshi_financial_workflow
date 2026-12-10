@@ -1,4 +1,4 @@
-"""Track 6: every repository dataset through local ASGI and Chrome, with mock AI."""
+"""Track 6: fast repository fixtures through local ASGI and Chrome, with mock AI."""
 import argparse
 from dataclasses import asdict
 from datetime import datetime
@@ -22,13 +22,13 @@ from src.api.main import app
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'reports/ui_stress'
 SUFFIXES = {'.pdf', '.xlsx', '.xls'}
+# Track 6 runs a live ASGI + Chrome sweep, so it keeps only the small, fast
+# fixtures. The heavy backtest corpus and datasets/dev_corpus are already covered
+# by the F11 backtest and the any_file_e2e eval (with the Stage-1 OCR cache).
+EXCLUDED_DATASET_DIRS = (Path('datasets'), Path('tests/fixtures/backtest'))
 
 
 def datasets(root=ROOT):
-    tracked = set(
-        subprocess.run(['git', 'ls-files', '--cached', '-z'],
-                       cwd=root, check=True, capture_output=True, text=True).stdout.split('\0')
-    )
     result = subprocess.run(['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'],
                             cwd=root, check=True, capture_output=True, text=True)
     paths = []
@@ -38,12 +38,7 @@ def datasets(root=ROOT):
         rel = Path(p)
         if rel.suffix.lower() not in SUFFIXES or not (root / rel).is_file():
             continue
-        # Untracked dev_corpus smoke copies under tests/fixtures/backtest/ are verified by evals, not Track 6.
-        if (
-            p not in tracked
-            and rel.parent == Path('tests/fixtures/backtest')
-            and re.fullmatch(r'TB\d+\.(?:pdf|xlsx|xls)', rel.name, re.I)
-        ):
+        if any(rel.is_relative_to(excluded) for excluded in EXCLUDED_DATASET_DIRS):
             continue
         paths.append(root / rel)
     return sorted(set(paths))

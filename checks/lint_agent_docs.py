@@ -56,6 +56,14 @@ def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
             subdirectories.remove("__pycache__")
         actual.update((directory / name).relative_to(root) for name in subdirectories)
         actual.update((directory / name).relative_to(root) for name in files if name.endswith(".py"))
+    checks_root = root / "checks"
+    if checks_root.is_dir():
+        for directory, subdirectories, files in checks_root.walk():
+            if "__pycache__" in subdirectories:
+                subdirectories.remove("__pycache__")
+            actual.update((directory / name).relative_to(root) for name in subdirectories)
+            actual.update((directory / name).relative_to(root)
+                          for name in files if name.endswith((".py", ".sh")))
 
     violations = [f"Undocumented path: {path}" for path in sorted(actual - entries.keys())]
     for path, directory in sorted(entries.items()):

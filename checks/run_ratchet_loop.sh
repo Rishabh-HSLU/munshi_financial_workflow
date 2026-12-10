@@ -11,13 +11,16 @@ cd "$ROOT"
 export PATH="$PATH:$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.npm-global/bin"
 
 SUITE="pdf_e2e"
+SUITE_EXPLICIT="0"
 MODE="mock"
 EVAL_K="1"
+BUDGET="${RATCHET_BUDGET:-50}"
 MAX_SECONDS="${RATCHET_MAX_SECONDS:-9000}"  # 2.5 hours = 9000s
 MAX_FLAT="${RATCHET_MAX_FLAT:-2}"
 MAX_ITERS="${RATCHET_MAX_ITERS:-0}"         # 0 = unlimited until time/flat cap
 BRANCH=""
 DRY_RUN="0"
+OBJECTIVE_QUEUE="0"
 OPENCODE_BIN="${OPENCODE_BIN:-opencode}"
 
 usage() {
@@ -26,9 +29,13 @@ Usage: checks/run_ratchet_loop.sh [options]
 
 Options:
   --branch NAME        Git branch to run on (default: current non-main branch, or new ratchet/run-* branch)
-  --suite NAME         Eval suite name (default: pdf_e2e)
+  --suite NAME         Eval suite name (default: pdf_e2e; any_file_e2e is supported)
   --mode mock|live     Eval mode (default: mock)
   --k N                Trials per case for eval harness (default: 1)
+  --budget INR         Explicit F12 spend cap passed to the eval runner (default: 50)
+  --objective-queue    Accept a commit when ./init.sh is green and either the eval score
+                       improves OR a Phase 3 feature_list.json objective flips green
+                       without regressing the eval score (defaults the suite to any_file_e2e)
   --max-seconds N      Wall-clock cap in seconds (default: 9000 = 2.5h)
   --max-flat N         Stop after N consecutive non-improving iterations (default: 2)
   --max-iters N        Optional hard iteration cap (default: 0 = unlimited)
@@ -45,6 +52,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --suite)
             SUITE="${2:?missing value for --suite}"
+            SUITE_EXPLICIT="1"
             shift 2
             ;;
         --mode)
@@ -54,6 +62,14 @@ while [[ $# -gt 0 ]]; do
         --k)
             EVAL_K="${2:?missing value for --k}"
             shift 2
+            ;;
+        --budget)
+            BUDGET="${2:?missing value for --budget}"
+            shift 2
+            ;;
+        --objective-queue)
+            OBJECTIVE_QUEUE="1"
+            shift
             ;;
         --max-seconds)
             MAX_SECONDS="${2:?missing value for --max-seconds}"
@@ -85,6 +101,25 @@ done
 
 mkdir -p "$ROOT/reports"
 
+if [[ "$OBJECTIVE_QUEUE" == "1" && "$SUITE_EXPLICIT" != "1" ]]; then
+    SUITE="any_file_e2e"
+fi
+
+if ! uv run python - "$BUDGET" <<'PY'
+from decimal import Decimal, InvalidOperation
+import sys
+
+try:
+    value = Decimal(sys.argv[1])
+except InvalidOperation:
+    raise SystemExit(1)
+raise SystemExit(0 if value.is_finite() and value >= 0 else 1)
+PY
+then
+    echo "Error: --budget must be a finite non-negative decimal (got '$BUDGET')." >&2
+    exit 2
+fi
+
 if ! git diff --quiet || ! git diff --cached --quiet; then
     echo "Error: tracked files have uncommitted changes. Commit or stash before running ratchet loop." >&2
     exit 1
@@ -114,6 +149,8 @@ DECK_FILE="$ROOT/reports/eval_deck_latest.md"
 RESULTS_FILE="$ROOT/reports/eval_results_${SUITE}_${MODE}_${EVAL_K}.json"
 BEST_DECK_SNAPSHOT="$ROOT/reports/ratchet_best_deck.md"
 UNTRACKED_BASELINE_FILE="$ROOT/reports/ratchet_untracked_baseline.txt"
+OBJECTIVES_BEFORE_FILE="$ROOT/reports/ratchet_objectives_before.json"
+OBJECTIVES_AFTER_FILE="$ROOT/reports/ratchet_objectives_after.json"
 
 git ls-files --others --exclude-standard > "$UNTRACKED_BASELINE_FILE"
 
@@ -163,6 +200,52 @@ improved = (new_passed >= best_passed) and (
     new_passed > best_passed or new_avg > best_avg + 1e-6
 )
 raise SystemExit(0 if improved else 1)
+PY
+}
+
+score_not_regressed() {
+    uv run python - "$1" "$2" "$3" "$4" <<'PY'
+import sys
+
+best_passed = int(sys.argv[1])
+best_avg = float(sys.argv[2])
+new_passed = int(sys.argv[3])
+new_avg = float(sys.argv[4])
+
+ok = new_passed >= best_passed and new_avg + 1e-6 >= best_avg
+raise SystemExit(0 if ok else 1)
+PY
+}
+
+snapshot_objectives() {
+    uv run python - "$ROOT/feature_list.json" "$1" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+targets = {
+    "phase3-f6-batching",
+    "phase3-stage2-output-cap",
+    "phase3-multitab-excel-e2e",
+    "phase3-functional-ui",
+}
+features = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+state = {str(f.get("id")): bool(f.get("passes")) for f in features if str(f.get("id")) in targets}
+Path(sys.argv[2]).write_text(json.dumps(state, sort_keys=True) + "\n", encoding="utf-8")
+PY
+}
+
+objective_flipped() {
+    uv run python - "$1" "$2" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+before = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8")) if Path(sys.argv[1]).is_file() else {}
+after = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8")) if Path(sys.argv[2]).is_file() else {}
+flipped = sorted(key for key, value in after.items() if value and not before.get(key))
+print(",".join(flipped))
+raise SystemExit(0 if flipped else 1)
 PY
 }
 
@@ -250,12 +333,12 @@ run_eval_deck() {
         eval_provider="live"
     fi
     AI_PROVIDER="$eval_provider" USD_TO_INR_RATE=85.00 \
-        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K"
+        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K" --budget "$BUDGET"
 }
 
 echo "=== Ratchet Loop Start ==="
-echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K"
-echo "Caps: max_seconds=${MAX_SECONDS}s (2.5h=9000s), max_flat=${MAX_FLAT}"
+echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K | Budget: INR $BUDGET"
+echo "Objective queue: $OBJECTIVE_QUEUE | Caps: max_seconds=${MAX_SECONDS}s (2.5h=9000s), max_flat=${MAX_FLAT}"
 
 echo "[baseline] Running initial Decision Deck evaluation..."
 run_eval_deck
@@ -296,6 +379,22 @@ while true; do
     echo ""
     echo "=== Ratchet Iteration $ITER (elapsed=${ELAPSED}s, remaining=${REMAINING}s, flat=${FLAT_ITERS}/${MAX_FLAT}) ==="
 
+    snapshot_objectives "$OBJECTIVES_BEFORE_FILE"
+
+    OBJECTIVE_NOTE=""
+    if [[ "$OBJECTIVE_QUEUE" == "1" ]]; then
+        OBJECTIVE_NOTE=$(cat <<'NOTE'
+
+Objective-queue mode: prefer a change that flips one pending Phase 3 objective in
+feature_list.json (phase3-f6-batching, phase3-stage2-output-cap,
+phase3-multitab-excel-e2e, phase3-functional-ui) from false to true. You MAY edit
+feature_list.json to mark an objective passing, but only when its contract is
+genuinely met. A commit is accepted when ./init.sh is green and either the eval
+score improves or an objective flips green without regressing the eval score.
+NOTE
+)
+    fi
+
     PROMPT=$(cat <<EOF
 You are running iteration $ITER of an automated ingestion improvement ratchet loop on branch $BRANCH.
 Current baseline: commit $(git rev-parse --short "$ITER_BASE_COMMIT"), Decision Deck Passed=${BEST_PASSED}/${TOTAL_TRIALS}, Avg Score=${BEST_DECK_AVG}/5.00.
@@ -310,6 +409,7 @@ Instructions:
 4. Verify your fix with:
    uv run python -m checks.evals --suite $SUITE --mode $MODE --case <affected_case_ids>
    and ./init.sh.
+$OBJECTIVE_NOTE
 EOF
 )
 
@@ -395,14 +495,29 @@ PY
     fi
 
     read -r NEW_PASSED NEW_TOTAL NEW_DECK_AVG NEW_AVG < <(read_deck_score)
+    snapshot_objectives "$OBJECTIVES_AFTER_FILE"
     echo "[iter $ITER] Decision Deck: Passed=${NEW_PASSED}/${NEW_TOTAL} (was ${BEST_PASSED}/${TOTAL_TRIALS}), Avg=${NEW_AVG} (was ${BEST_AVG})"
 
+    ACCEPT="0"
+    ACCEPT_REASON=""
+    FLIPPED=""
     if score_improved "$BEST_PASSED" "$BEST_AVG" "$NEW_PASSED" "$NEW_AVG"; then
+        ACCEPT="1"
+        ACCEPT_REASON="passed ${BEST_PASSED}->${NEW_PASSED}/${NEW_TOTAL}, avg ${BEST_AVG}->${NEW_AVG}"
+    elif [[ "$OBJECTIVE_QUEUE" == "1" ]]; then
+        if FLIPPED="$(objective_flipped "$OBJECTIVES_BEFORE_FILE" "$OBJECTIVES_AFTER_FILE")" \
+            && score_not_regressed "$BEST_PASSED" "$BEST_AVG" "$NEW_PASSED" "$NEW_AVG"; then
+            ACCEPT="1"
+            ACCEPT_REASON="objective(s) [${FLIPPED}] flipped green; score ${BEST_AVG}->${NEW_AVG} not regressed"
+        fi
+    fi
+
+    if [[ "$ACCEPT" == "1" ]]; then
         FLAT_ITERS=0
-        record_progress_log "keep" "$ITER" "passed ${BEST_PASSED}->${NEW_PASSED}/${NEW_TOTAL}, avg ${BEST_AVG}->${NEW_AVG}"
+        record_progress_log "keep" "$ITER" "$ACCEPT_REASON"
         if [[ "$(git rev-parse HEAD)" == "$ITER_BASE_COMMIT" ]]; then
             git add -A -- ':!datasets/' ':!reports/'
-            git commit -m "Ratchet iter ${ITER}: passed ${NEW_PASSED}/${NEW_TOTAL}, avg ${NEW_DECK_AVG}/5.00"
+            git commit -m "Ratchet iter ${ITER}: ${ACCEPT_REASON}"
         elif ! git diff --quiet || ! git diff --cached --quiet; then
             git add -A -- ':!datasets/' ':!reports/'
             git commit --amend --no-edit
@@ -413,10 +528,10 @@ PY
         BEST_DECK_AVG="$NEW_DECK_AVG"
         BEST_AVG="$NEW_AVG"
         cp "$DECK_FILE" "$BEST_DECK_SNAPSHOT"
-        echo "[iter $ITER] KEPT commit $(git rev-parse --short "$ITER_BASE_COMMIT")."
+        echo "[iter $ITER] KEPT commit $(git rev-parse --short "$ITER_BASE_COMMIT"): ${ACCEPT_REASON}."
     else
         FLAT_ITERS=$((FLAT_ITERS + 1))
-        echo "[iter $ITER] No score improvement -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        echo "[iter $ITER] No accepted improvement -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
         cp "$BEST_DECK_SNAPSHOT" "$DECK_FILE"
         record_progress_log "flat" "$ITER" "no improvement (${NEW_PASSED}/${NEW_TOTAL}, avg=${NEW_AVG}); reverted"

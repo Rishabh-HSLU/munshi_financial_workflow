@@ -676,7 +676,7 @@ class PDF_E2E_Grader:
             "",
             "## 1. Headline Summary",
             f"- Suite: `{s.get('suite', 'pdf_e2e')}` | Mode: `{s.get('mode', 'mock')}` | k: `{target_k}` | AI Spend: `INR {s.get('cost_inr', '0')}`",
-            f"- Cases: `{s.get('total_cases', 0)}` ({s.get('real_cases', 0)} dev_corpus PDFs + {s.get('negative_cases', 0)} negative 422) | Trials: `{s.get('total_trials', 0)}`",
+            f"- Cases: `{s.get('total_cases', 0)}` ({s.get('real_cases', 0)} dev_corpus inputs + {s.get('negative_cases', 0)} negative 422) | Trials: `{s.get('total_trials', 0)}`",
             f"- Passed: `{s.get('passed_trials', 0)}/{s.get('total_trials', 0)}` | Pass@{target_k}: `{s.get('pass_k', 0.0):.2%}`{pass_pow_str} | Avg Score: `{s.get('average_score', 0.0):.2f}/5.00`",
             "",
             "## 2. Stage Funnel",

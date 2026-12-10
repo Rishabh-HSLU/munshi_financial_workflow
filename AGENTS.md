@@ -10,23 +10,59 @@ progress.txt
 pyproject.toml
 uv.lock
 checks/
+├── __init__.py
+├── __main__.py
 ├── backtest.py
+├── backtest_failures.py
 ├── check_convergence.py
-├── check_ui_stress.py
-├── overnight_gate.py
 ├── check_ui_legibility.py
+├── check_ui_stress.py
 ├── evals/
-├── lint_sensor_immutability.py
+│   ├── __init__.py
+│   ├── __main__.py
+│   ├── ocr_cache.py
+│   ├── runner.py
+│   ├── graders/
+│   │   ├── __init__.py
+│   │   └── pdf_e2e.py
+│   └── suites/
+│       ├── __init__.py
+│       ├── any_file_e2e.py
+│       ├── base.py
+│       └── pdf_e2e.py
+├── lint_adjustments_sensor.py
+├── lint_agent_docs.py
+├── lint_ai_boundary.py
+├── lint_ai_routing.py
+├── lint_ai_usage.py
+├── lint_artifact_locations.py
+├── lint_backtest_isolation.py
+├── lint_engine_imports.py
+├── lint_export_imports.py
+├── lint_f6_suggestions.py
+├── lint_feature_modes.py
 ├── lint_gui_contract.py
 ├── lint_hybrid_ingestion.py
-├── lint_agent_docs.py
 ├── lint_output_hygiene.py
-└── run_ratchet_loop.sh
+├── lint_pdf_ai_sensor.py
+├── lint_secret_hygiene.py
+├── lint_sensor_immutability.py
+├── lint_suspense_validator.py
+├── lint_trial_balance_sensors.py
+├── overnight_gate.py
+├── run_ratchet_loop.sh
+├── statutory_cases.py
+├── statutory_excel.py
+├── statutory_gate.py
+├── statutory_layout.py
+├── statutory_pdf.py
+└── statutory_vectors.py
 datasets/
 docs/
 └── references/
     ├── STATUTORY_BLUEPRINT.md
     ├── UI_BLUEPRINT.md
+    ├── balance_sheet_ref.png
     └── hybrid_ingestion_v2.md
 reports/
 src/
@@ -65,24 +101,21 @@ tests/
     └── backtest/
         └── README.md
 ```
-
 ## Workflow
 
-- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions and active F15a/F15b/F15b-audit/F15c contracts; each activates only on its own catalog flag.
-
+- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions, the active F15a/F15b/F15b-audit/F15c contracts, and the pending Phase 3 objectives; each activates only on its own catalog flag.
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.
-- Keep the map current for project directories and `src/` modules. Keep `.xlsx`, `.xls`, `.pdf`, and `.csv` fixtures under `tests/fixtures/`, external evaluation corpus/manifests under `datasets/` (`datasets/dev_corpus/` git-ignored), and generated artifacts (including `reports/ocr_cache/`) under git-ignored `reports/`, created on demand.
+- `tests/` holds the unit suite (`test_*.py`, run by `unittest discover`) plus `tests/fixtures/`. Keep the map current for project directories, `checks/` modules, and `src/` modules.
+- Keep `.xlsx`, `.xls`, `.pdf`, and `.csv` fixtures under `tests/fixtures/`, external evaluation corpus/manifests under `datasets/` (`datasets/dev_corpus/` git-ignored), and generated artifacts (including `reports/ocr_cache/`) under git-ignored `reports/`, created on demand.
 - Keep visual templates in `docs/references/`. Export only to flat `reports/backtest_drafts/<case_id>/statement-YYYY-MM-DD.pdf/.xlsx/.csv` paths; clear the case folder before each run. The Output Hygiene Sensor checks before and after offline validation.
-
 ## Autonomy Level 2
 
 - Start from `reports/backtest_latest.json` and its linked traces under `reports/debug/`. Use `reports/backtest_mock.json` for the offline baseline and `tests/fixtures/backtest/README.md` for corpus details.
-- Diagnose from the evidence and implement general fixes with deterministic regression tests. Keep backtest case IDs and entity and party names in fixtures or tests.
+- Diagnose from evidence and implement general fixes with deterministic regression tests. Keep backtest case IDs and entity and party names in fixtures or tests.
 - Run `./init.sh`, record evidence in `progress.txt`, and commit each verified fix before any live rerun.
 - Closure loop authorized from `abbfe90`: harness/docs first, then separate source commits; at most two live batches and INR 150 new Cohere spend, including F12 reservations.
-- Run live iterations only with explicit authorization. Respect per-run and total budget caps, including F12 reservations.
-- Stop when the target gate is met, two consecutive live iterations show no progress toward it, or the remaining budget cannot fund another iteration.
+- Run live iterations only with explicit authorization. Respect per-run and total budget caps, including F12 reservations. Stop when the target gate is met, two consecutive live iterations show no progress, or the remaining budget cannot fund another iteration.
 
 ## Hard boundaries
 
@@ -110,9 +143,7 @@ tests/
 - For F14a/F14b, run `uv run python checks/check_convergence.py 14a` or `14b`; continue fixing until it exits 0 and rendered PNGs match `docs/references/` and the statutory blueprint. Do not stop after partial commits.
 - Commit harness changes separately before editing `src/`; the Sensor-Immutability Guard rejects mixed uncommitted changes.
 - Break the loop only when the exact same failing assertion repeats for three iterations with zero reduction in failure count; log its layer, nature, and reason in `progress.txt`. Live budget limits still apply.
-
-- Keep progress.txt under 45 lines: Current State and only four recent milestones.
-- Fast craft loop: `uv run python checks/check_convergence.py 14a --entity company` (or `14b --entity partnership`); optional `--layout vertical|horizontal|default` narrows exports. This runs only the selected statutory gate and retains all PDF pages as PNGs.
-- Full pre-commit gate: run default `./init.sh`; fast previews never replace it.
-
-- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the shell gate; F15a/F15b passing enables their existing contracts automatically; `--strict-f15b-audit` and `--strict-f15c` preview pending subsets. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome.
+- Keep `progress.txt` under 45 lines: Current State and only four recent milestones.
+- Fast craft loop: `uv run python checks/check_convergence.py 14a --entity company` (or `14b --entity partnership`); optional `--layout vertical|horizontal|default` narrows exports and retains all PDF pages as PNGs. Full pre-commit gate: run default `./init.sh`; fast previews never replace it.
+- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the shell gate; F15a/F15b passing enables their contracts automatically; `--strict-f15b-audit` and `--strict-f15c` preview pending subsets. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome.
+- `checks/run_ratchet_loop.sh` supports `--suite any_file_e2e`, an explicit `--budget INR`, and `--objective-queue`, which keeps a commit when `./init.sh` is green and either the suite score improves or a Phase 3 objective flips green without regressing the score.
