@@ -627,7 +627,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
             call_ai(
                 [{"role": "user", "content": [{"type": "text", "text": page_prompt}, image]}],
                 user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=collect_page,
-                response_format={"type": "json_object"},
+                response_format={"type": "json_object"}, max_output_tokens=8192,
             )
         validate(json.dumps({"rows": [row for payload in payloads for row in payload["rows"]],
                              "grand_total": payloads[-1].get("grand_total")}))
@@ -641,7 +641,7 @@ def _read_ai_fallback(path, source_doc_id, entity_name, fy_start, fy_end, timest
                 call_ai(
                     [{"role": "user", "content": [{"type": "text", "text": prompt}, *images]}],
                     user_id=user_id, source_doc_id=source_doc_id, feature="F3", validate_response=validate,
-                    response_format={"type": "json_object"},
+                    response_format={"type": "json_object"}, max_output_tokens=8192,
                 )
             return result[0]
         except (ValueError, TypeError) as exc:

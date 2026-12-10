@@ -8,6 +8,82 @@ const part = type => Number(india.find(p => p.type === type).value);
 const year = part("year") - (part("month") < 4 ? 1 : 0);
 $("fy-start").value = `${year}-04-01`; $("fy-end").value = `${year+1}-03-31`;
 let tb, schemas, suggestions = [], overrides = {}, assumptions = [], revision = 0, pdfURL, pdfRevision = -1, refreshTimer;
+let activeView = "statement";
+const viewMap = new Map();
+const views = ["statement", "pl", "appropriation", "cash-flow", "working-notes"];
+function setStage(text) { $("diagnostics-stage").textContent = text; }
+function money(value) {
+  if (value == null || value === "") return "—";
+  const negative = String(value).startsWith("-");
+  const [whole, fraction = "00"] = String(value).replace(/^-/, "").split(".");
+  const grouped = whole.slice(0, -3).replace(/\B(?=(\d{2})+(?!\d))/g, ",");
+  return (negative ? "−" : "") + (grouped ? grouped + "," : "") + whole.slice(-3) + "." + fraction;
+}
+async function track(route, response) {
+  $("diagnostics-route").textContent = route.split("?")[0];
+  const started = Date.now();
+  try {
+    const result = await response;
+    const cost = result?.headers?.get?.("X-AI-Cost-INR");
+    if (cost != null) $("diagnostics-cost").textContent = "₹" + money(cost);
+    return result;
+  } finally {
+    $("diagnostics-latency").textContent = (Date.now() - started) + " ms";
+  }
+}
+function drCrPair(data) {
+  const clean = value => String(value).replaceAll(",", "").replace(/[^\d.-]/g, "");
+  if (data && typeof data === "object" && !Array.isArray(data) && data.debit_sum != null && data.credit_sum != null) return [clean(data.debit_sum), clean(data.credit_sum)];
+  const text = typeof data === "string" ? data : typeof data?.detail === "string" ? data.detail
+    : Array.isArray(data?.detail) ? data.detail.map(error => error.msg || "").join("; ") : "";
+  for (const pattern of [
+    /debits?\s+(-?[\d.,]+)\s*!=\s*credits?\s+(-?[\d.,]+)/i,
+    /total_dr=(-?[\d.,]+)[,\s]+total_cr=(-?[\d.,]+)/i,
+    /Line totals \(Dr (-?[\d.,]+), Cr (-?[\d.,]+)\)/i,
+  ]) {
+    const match = text.match(pattern);
+    if (match) return [clean(match[1]), clean(match[2])];
+  }
+  return null;
+}
+function exactDiff(debit, credit) {
+  const values = [String(debit), String(credit)];
+  const scale = Math.max(...values.map(value => (value.split(".")[1] || "").length));
+  const scaled = value => {
+    const negative = value.startsWith("-");
+    const [whole, fraction = ""] = value.replace(/^-/, "").split(".");
+    const magnitude = BigInt((whole || "0") + fraction.padEnd(scale, "0"));
+    return negative ? -magnitude : magnitude;
+  };
+  const difference = scaled(values[0]) - scaled(values[1]);
+  const digits = (difference < 0n ? -difference : difference).toString().padStart(scale + 1, "0");
+  return (difference < 0n ? "-" : "") + (scale ? digits.slice(0, -scale) + "." + digits.slice(-scale) : digits);
+}
+function showRecovery(data) {
+  const names = tb?.lines.map(line => line.account_name) || [];
+  const detail = typeof data === "string" ? data
+    : typeof data?.rejection_reason === "string" && data.rejection_reason ? data.rejection_reason
+    : typeof data?.reason === "string" && data.reason ? data.reason
+    : typeof data?.detail === "string" ? data.detail
+    : Array.isArray(data?.detail) ? data.detail.map(error => error.msg || "").join("; ") : "";
+  const message = caWording(detail.trim() || "The uploaded Trial Balance was rejected. Check the file and try again.", names);
+  $("recovery-reason").textContent = "Why · " + message;
+  const pair = drCrPair(data);
+  $("recovery-diff").textContent = pair ? "Exact Dr / Cr difference · Dr " + money(pair[0]) + " − Cr " + money(pair[1]) + " = " + money(exactDiff(pair[0], pair[1])) : "";
+  $("recovery-panel").hidden = false;
+  setStage("Upload rejected");
+  return message;
+}
+function applyView() {
+  const preview=$("preview"), notes=$("working-notes-pane");
+  if(notes) notes.hidden = activeView !== "working-notes";
+  if(preview) {
+    preview.hidden = activeView === "working-notes";
+    for(const child of preview.children) { const view=viewMap.get(child); if(view) child.hidden = view !== activeView; }
+  }
+  for(const view of views) { const tab=$("tab-"+view); if(tab) tab.setAttribute("aria-selected", String(view === activeView)); }
+}
+function selectTab(view) { activeView=view; applyView(); }
 function caWording(text,names=[]) {
   const wording=text => text.replace(/\bF6\b/gi,"Suggestion").replace(/deterministic compiler/gi,"statement checks").replace(/quarantine/gi,"pending review").replace(/abnormal_contra_sign/gi,"unexpected contra balance sign").replace(/abnormal_sign/gi,"unexpected balance sign");
   const sorted=names.filter(Boolean).sort((a,b)=>b.length-a.length);let rest=String(text),out="",buffer="";
@@ -83,6 +159,13 @@ function jumpTo(target) {
   if(!node) return;
   node.hidden=false;
   for(let parent=node.parentElement; parent; parent=parent.parentElement) {parent.hidden=false; if(parent.tagName === "DETAILS") parent.open=true;}
+  const notes=$("working-notes-pane"), preview=$("preview");
+  for(let current=node; current; current=current.parentElement) {
+    if(current === notes) {selectTab("working-notes");break;}
+    if(current === preview) {selectTab("statement");break;}
+    const view=viewMap.get(current);
+    if(view) {selectTab(view);break;}
+  }
   node.setAttribute("tabindex","-1"); node.focus({preventScroll:true}); node.scrollIntoView({block:"center",behavior:"instant"});
 }
 function ledgerTarget(result,name) {
@@ -153,17 +236,13 @@ function attention(result) {
 }
 function statement(result) {
   $("preview").replaceChildren();
-  const unit=document.createElement("p"); unit.textContent="Amounts in INR · rupees"; $("preview").append(unit);
-  const money = value => {
-    if(value == null) return "—";
-    const negative=String(value).startsWith("-");
-    const [whole,fraction="00"] = String(value).replace(/^-/, "").split(".");
-    const grouped=whole.slice(0,-3).replace(/\B(?=(\d{2})+(?!\d))/g, ",");
-    return (negative ? "−" : "") + (grouped ? grouped + "," : "") + whole.slice(-3) + "." + fraction;
-  };
-  for (const node of [...result.sections, result.profit_and_loss, result.appropriation]) {
+  const unit=document.createElement("p"); unit.textContent="Amounts in INR · rupees"; $("preview").append(unit); viewMap.set(unit,"statement");
+  const parts=[...result.sections.map(section => [section,"statement"]), [result.profit_and_loss,"pl"], [result.appropriation,"appropriation"]];
+  const filled=new Set();
+  for (const [node, view] of parts) {
     if (!node) continue;
-    const h=document.createElement("h3"); h.textContent=node.name; $("preview").append(h);
+    filled.add(view);
+    const h=document.createElement("h3"); h.textContent=node.name; $("preview").append(h); viewMap.set(h,view);
     const table=document.createElement("table"), thead=table.createTHead(), headers=thead.insertRow();
     for (const title of ["Particulars", "CY", "PY"]) { const th=document.createElement("th"); th.textContent=title; th.scope="col"; if(title!=="Particulars") th.className="amount"; headers.append(th); }
     function row(n, depth) {
@@ -180,7 +259,7 @@ function statement(result) {
       }
       table.append(tr); for(const child of n.children || []) row(child, depth+1);
     }
-    row(node,0); $("preview").append(table);
+    row(node,0); $("preview").append(table); viewMap.set(table,view);
   }
   if(result.cash_flow) {
     const flow=result.cash_flow, section=document.createElement("section"), title=document.createElement("h3"), table=document.createElement("table");
@@ -194,13 +273,19 @@ function statement(result) {
       labelCell.textContent=label;value.textContent=money(flow[key]);value.className="amount";tr.append(labelCell,value);
     }
     for(const text of [flow.note,flow.review_reason].filter(Boolean)) {const p=document.createElement("p");p.textContent=text;section.append(p);}
-    $("preview").append(section);
+    $("preview").append(section); viewMap.set(section,"cash-flow"); filled.add("cash-flow");
+  }
+  for(const [view,text] of [["pl","No P&L section is available yet."],["appropriation","No appropriation section is available yet."],["cash-flow","No cash flow statement is available yet."]]) {
+    if(filled.has(view)) continue;
+    const empty=document.createElement("p"); empty.textContent=text; $("preview").append(empty); viewMap.set(empty,view);
   }
   attention(result);
+  applyView();
   $("mode").options[1].disabled = result.final_ready_reasons.length > 0 || assumptions.length > 0 || (result.warnings || []).length > 0 || ledgerNames().some(name => !overrides[name]?.head || !overrides[name]?.ca_approved);
 }
 async function compile(version) {
-  const result = await (await response(await fetch("/compile", json(body())))).json();
+  setStage("Compiling");
+  const result = await (await response(await track("/compile", fetch("/compile", json(body()))))).json();
   if (version === revision) statement(result);
   return result;
 }
@@ -216,10 +301,11 @@ async function edited() {
 async function exported(format) {
   const query = new URLSearchParams({allow_draft:$("mode").value === "draft" ? "true":"false"});
   if ($("layout").value) query.set("layout",$("layout").value);
-  return response(await fetch(`/export/${format}?${query}`, json(body())));
+  return response(await track(`/export/${format}?${query}`, fetch(`/export/${format}?${query}`, json(body()))));
 }
 async function refreshPDF() {
   const version=revision;
+  setStage("Rendering preview");
   $("pdf-state").textContent="Refreshing PDF…";
   let blob;
   try { blob = await (await exported("pdf")).blob(); }
@@ -228,22 +314,26 @@ async function refreshPDF() {
   const old=pdfURL; pdfURL=URL.createObjectURL(blob); pdfRevision=version;
   $("pdf-frame").src=pdfURL+"#navpanes=0&view=FitH";
   if(old) URL.revokeObjectURL(old);
-  $("pdf-state").textContent="PDF is up to date";
+  $("pdf-state").textContent="PDF is up to date"; setStage("Ready");
 }
 async function upload(file) {
   if(!file) return;
-  status("Reading Trial Balance…");
+  const drop=$("upload"); if(drop.classList) drop.classList.remove("retry");
+  status("Reading Trial Balance…"); setStage("Ingesting file");
   const data=new FormData(); data.set("file",file); data.set("source_doc_id",file.name); data.set("user_id",$("user").value.trim() || "local-ca");
   let r, incoming;
-  try {r=await response(await fetch("/ingest", {method:"POST",body:data})); incoming=await r.json();}
-  catch(e) {status(e.message); return;}
+  try {r=await track("/ingest", fetch("/ingest", {method:"POST",body:data})); incoming=await r.json();}
+  catch(e) {showRecovery(e.message); status(e.message); return;}
+  if(!r.ok) {status(showRecovery(incoming)); return;}
+  $("recovery-panel").hidden=true;
   enable(false); $("mode").options[1].disabled=true; revision++; tb=incoming;
   suggestions=[]; overrides={}; assumptions=[]; $("mode").value="draft";
   $("adjustments").value="[]"; $("partners").value="null"; $("layout").value="";
-  if(r.headers.get("X-FY-Assumed") === "true") assumptions.push("FY inferred · Confirm or edit April–March dates");
+  if(r.headers?.get?.("X-FY-Assumed") === "true") assumptions.push("FY inferred · Confirm or edit April–March dates");
   $("entity-name").value=tb.header.entity_name; $("fy-start").value=tb.header.financial_year_start; $("fy-end").value=tb.header.financial_year_end;
   $("source").textContent="Source · " + tb.lines[0].source_doc_id;
-  const detected=await (await response(await fetch("/detect-entity",json({trial_balance:tb})))).json();
+  setStage("Detecting entity");
+  const detected=await (await response(await track("/detect-entity", fetch("/detect-entity",json({trial_balance:tb}))))).json();
   schemas=detected.schemas; $("entity").value=detected.ambiguous ? "proprietorship" : detected.entity_type;
   if(detected.ambiguous || Number(detected.confidence)<0.90) assumptions.push("Entity needs confirmation · Provisional legal form · Confirm or edit entity");
   $("detection").textContent=detected.ambiguous ? "Provisional Proprietorship · legal form not inferable" : `${detected.entity_type} · confidence ${detected.confidence} · ${detected.reason}`;
@@ -254,6 +344,19 @@ $("upload").querySelector("input").onchange=e => action(() => upload(e.target.fi
 $("upload").ondragover=e => {e.preventDefault(); $("upload").classList.add("drag");};
 $("upload").ondragleave=() => $("upload").classList.remove("drag");
 $("upload").ondrop=e => {e.preventDefault(); $("upload").classList.remove("drag"); action(() => upload(e.dataTransfer.files[0]));};
+for(const view of views) $("tab-"+view).onclick=() => selectTab(view);
+$("recovery-retry").onclick=() => {
+  const input=$("upload").querySelector("input");
+  input.value="";
+  const drop=$("upload"); if(drop.classList) drop.classList.add("retry");
+  if(input.focus) input.focus();
+  if(drop.scrollIntoView) drop.scrollIntoView({block:"center",behavior:"smooth"});
+  status("Choose or drop a corrected Trial Balance to retry.");
+};
+$("recovery-override").onclick=() => {
+  $("recovery-panel").hidden=true;
+  status(tb ? "Upload rejected · previous statement retained." : "Recovery panel dismissed. Drop a corrected Trial Balance to begin.");
+};
 for(const id of ["entity-name","fy-start","fy-end","layout","adjustments","partners"]) $(id).onchange=() => action(async () => {if(tb) {render(); await edited();}});
 $("entity").onchange=() => action(async () => {
   if(!tb) return; suggestions=[]; overrides={};
@@ -265,11 +368,13 @@ $("refresh").onclick=() => action(refreshPDF);
 $("auto").onchange=() => {clearTimeout(refreshTimer); if($("auto").checked && tb && pdfRevision!==revision) action(refreshPDF);};
 $("mode").onchange=() => action(async () => {revision++; await compile(revision); $("pdf-state").textContent="PDF is stale · Refresh PDF to update"; if($("auto").checked) await refreshPDF();});
 $("suggest").onclick=() => action(async () => {
+  setStage("Suggesting mappings");
   const ledger_context=Object.fromEntries(tb.lines.map(l => [l.account_name,`CY debit ${l.current_year_debit}, credit ${l.current_year_credit}`]));
-  const result=await (await response(await fetch("/suggest-mappings",json({ledger_context, entity_type:$("entity").value,user_id:$("user").value.trim() || "local-ca",source_doc_id:tb.lines[0].source_doc_id})))).json();
+  const r=await track("/suggest-mappings", fetch("/suggest-mappings",json({ledger_context, entity_type:$("entity").value,user_id:$("user").value.trim() || "local-ca",source_doc_id:tb.lines[0].source_doc_id})));
+  const result=await (await response(r)).json();
   suggestions=result.suggestions;
   for(const s of suggestions) if(!overrides[s.ledger_name]?.ca_approved) delete overrides[s.ledger_name];
-  render(); await edited();
+  render(); await edited(); setStage("Ready");
 });
 for(const format of ["pdf","xlsx"]) $(format).onclick=() => action(async () => {
   const url=URL.createObjectURL(await (await exported(format)).blob()), a=document.createElement("a");
@@ -323,7 +428,7 @@ $("save-journal").onclick=async ()=>{
     const adjustments=[...JSON.parse($("adjustments").value),entry];
     savingJournal=true;$("save-journal").disabled=true;
     const version=revision, candidate={...body(),mode:"draft",adjustments};
-    await response(await fetch("/compile",json(candidate)));
+    await response(await track("/compile", fetch("/compile",json(candidate))));
     if(version!==revision) throw new Error("The statement changed. Review and save again.");
     $("adjustments").value=JSON.stringify(adjustments); render(); await edited();
     $("journal-editor").hidden=true;$("add-adjustment").focus();status("Year-end adjustment saved.");

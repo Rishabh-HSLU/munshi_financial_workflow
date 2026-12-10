@@ -775,6 +775,7 @@ def repair_stage4(
                     feature=STAGE4_AI_FEATURE,
                     validate_response=validate_crop,
                     response_format={"type": "json_object"},
+                    max_output_tokens=1024,
                 )
                 if not holder:
                     holder.append(_validate_crop_response(ai_resp.content, box=box, schema=schema))

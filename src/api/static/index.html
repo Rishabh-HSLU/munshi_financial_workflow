@@ -3,12 +3,25 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Munshi · CA review</title><link rel="stylesheet" href="/static/style.css">
 <header><div><strong>Munshi</strong> <span>CA review workspace</span></div><p id="attention" data-testid="attention-strip" aria-live="polite">Drop a Trial Balance to begin.</p></header>
+<section id="diagnostics" data-testid="diagnostics-bar" aria-live="polite">
+<span>Stage <span id="diagnostics-stage" data-testid="diagnostics-stage">Idle</span></span>
+<span>Route <span id="diagnostics-route" data-testid="diagnostics-route">—</span></span>
+<span>Latency <span id="diagnostics-latency" data-testid="diagnostics-latency">—</span></span>
+<span>Cost <span id="diagnostics-cost" data-testid="diagnostics-cost">₹0.00</span></span>
+</section>
 <main>
 <section data-testid="statement-pane" class="statement">
 <h1>Financial statements</h1>
 <form id="upload" data-testid="drop-zone">
 <label class="drop">Drop your Trial Balance here <span>or choose .xlsx, .xls or .pdf</span><input name="file" type="file" accept=".xlsx,.xls,.pdf" aria-label="Trial Balance file"></label>
 </form>
+<section id="recovery-panel" data-testid="recovery-panel" hidden role="alert" aria-labelledby="recovery-title">
+<h2 id="recovery-title">Upload rejected · CA review needed</h2>
+<p id="recovery-reason"></p>
+<p id="recovery-diff"></p>
+<button id="recovery-retry" data-testid="recovery-retry">Retry upload</button>
+<button id="recovery-override">Override · keep previous statement</button>
+</section>
 <p id="source">Source audit details stay with every ledger.</p>
 <div class="badges">
 <button id="badge-fy" data-testid="edit-fy" aria-controls="editor-fy">Edit FY</button>
@@ -21,12 +34,20 @@
 <p id="detection">Provisional Proprietorship · current Indian FY (Asia/Kolkata). Editable after upload.</p>
 <button id="confirm" disabled>Confirm FY / entity / layout</button>
 <div id="attention-list" data-testid="attention-list"></div>
+<div class="tabs" role="tablist" aria-label="Statement and working-notes views">
+<button id="tab-statement" data-testid="tab-statement" role="tab" aria-selected="true">Balance Sheet</button>
+<button id="tab-pl" data-testid="tab-pl" role="tab" aria-selected="false">P&amp;L</button>
+<button id="tab-appropriation" data-testid="tab-appropriation" role="tab" aria-selected="false">P&amp;L Appropriation</button>
+<button id="tab-cash-flow" data-testid="tab-cash-flow" role="tab" aria-selected="false">Cash Flow</button>
+<button id="tab-working-notes" data-testid="tab-working-notes" role="tab" aria-selected="false">Working Notes</button>
+</div>
 <div id="preview"><p>Your statement will appear here immediately after upload.</p></div>
-<details open><summary>Ledger classification · CA review</summary>
+<section id="working-notes-pane" data-testid="working-notes-pane" hidden aria-label="Working notes and ledger drilldown">
+<h2>Working notes · Ledger drilldown</h2>
 <p>Choose a head and approve each classification. Unresolved ledgers remain pending review.</p>
 <div class="scroll"><table><thead><tr><th>Ledger · Dr / Cr</th><th>Head</th><th>Sub-head</th><th>Reason</th><th>CA approved</th><th>Contra</th></tr></thead><tbody id="rows"></tbody></table></div>
 <label>User ID for optional AI suggestions <input id="user"></label><button id="suggest" disabled>Suggest mappings</button>
-</details>
+</section>
 <button id="add-adjustment" data-testid="add-year-end-adjustment" aria-controls="journal-editor">+ Year-End Adjustment</button>
 <section id="journal-editor" data-testid="adjustment-editor" hidden aria-label="Year-end adjustment">
 <label>Adjustment type <select id="journal-type"><option value="accrual_provision">Accrual or provision</option><option value="depreciation">Depreciation</option><option value="deferred_tax">Deferred tax</option></select></label>

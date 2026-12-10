@@ -1685,6 +1685,7 @@ def _call_stage2_llm_fallback(
         feature=STAGE2_AI_FEATURE,
         validate_response=validate,
         response_format={"type": "json_object"},
+        max_output_tokens=2048,
     )
     schema, rejection_reason, validated_payload = holder[0]
     _store_cached_payload(cache_key, validated_payload, cache=cache, cache_dir=cache_dir)

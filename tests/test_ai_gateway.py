@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from decimal import Decimal
@@ -5,8 +6,38 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import urllib.error
 
 from src.ai import AIGatewayError, UsageRecord, call_ai, suggest_head_mappings
+from src.ai.gateway import use_call_policy
+
+
+class _RecordingPolicy:
+    """Minimal CallPolicy that records reservations and settlements."""
+
+    mock = False
+    max_output_tokens = 4096
+
+    def __init__(self):
+        self.before = 0
+        self.settled = []
+
+    def observe_response(self, feature, content):
+        return None
+
+    def mock_response(self, feature):
+        return "{}"
+
+    def before_request(self, model, input_rate, output_rate, exchange_rate):
+        self.before += 1
+
+    def after_request(self, cost):
+        self.settled.append(cost)
+
+
+def _live_f6_env():
+    return {"AI_PROVIDER": "live", "AI_BASE_URL": "https://example.invalid/v1",
+            "AI_API_KEY": "test-key", "AI_MODEL_F6": "command-a-plus-05-2026"}
 
 
 class AIGatewayTests(unittest.TestCase):
@@ -115,6 +146,72 @@ class AIGatewayTests(unittest.TestCase):
         row = self.records()[0]
         self.assertEqual(Decimal(row["raw_usd_cost"]), Decimal("0.002"))
         self.assertEqual(Decimal(row["inr_cost"]), Decimal("0.17000"))
+
+    def test_explicit_output_cap_is_sent_to_provider(self):
+        os.environ.update(_live_f6_env())
+        completion = {"model": "provider-model", "choices": [{"message": {"content": "{}"}}],
+                      "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps(completion).encode()
+
+        with patch("src.ai.gateway.urllib.request.urlopen", return_value=Response()) as request:
+            call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=1234)
+        self.assertEqual(json.loads(request.call_args.args[0].data)["max_tokens"], 1234)
+
+    def test_invalid_output_cap_is_rejected_and_logged(self):
+        for invalid in (0, -1, True, "4096", 1.5):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "max_output_tokens"):
+                call_ai([], user_id="u", source_doc_id="d", feature="mapping", max_output_tokens=invalid)
+        self.assertEqual([row["status"] for row in self.records()], ["failure"] * 5)
+
+    def test_policy_bounds_requested_output_cap(self):
+        os.environ.update(_live_f6_env())
+        completion = {"choices": [{"message": {"content": "{}"}}],
+                      "usage": {"prompt_tokens": 10, "completion_tokens": 5}}
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self): return json.dumps(completion).encode()
+
+        policy = _RecordingPolicy()
+        with use_call_policy(policy), patch("src.ai.gateway.urllib.request.urlopen", return_value=Response()) as request:
+            call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=8192)
+        self.assertEqual(json.loads(request.call_args.args[0].data)["max_tokens"], 4096)
+        self.assertEqual(policy.before, 1)
+
+    def test_http_error_books_partial_provider_usage(self):
+        os.environ.update(_live_f6_env())
+        body = json.dumps({"message": "upstream timeout",
+                           "usage": {"prompt_tokens": 100, "completion_tokens": 50}}).encode()
+        error = urllib.error.HTTPError("https://example.invalid/v1/chat/completions", 504,
+                                       "Gateway Timeout", {}, io.BytesIO(body))
+        policy = _RecordingPolicy()
+        with use_call_policy(policy), patch("src.ai.gateway.urllib.request.urlopen", side_effect=error):
+            with self.assertRaisesRegex(AIGatewayError, "HTTP 504"):
+                call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=512)
+        row = self.records()[0]
+        self.assertEqual(row["status"], "failure")
+        self.assertEqual((row["input_tokens"], row["output_tokens"]), (100, 50))
+        self.assertEqual(Decimal(row["raw_usd_cost"]), Decimal("0.00075"))
+        self.assertEqual(Decimal(row["inr_cost"]), Decimal("0.06375"))
+        self.assertEqual(policy.settled, [Decimal("0.06375")])
+
+    def test_timeout_books_no_usage_and_settles_reservation(self):
+        os.environ.update(_live_f6_env())
+        policy = _RecordingPolicy()
+        with use_call_policy(policy), patch("src.ai.gateway.urllib.request.urlopen",
+                                            side_effect=TimeoutError("The read operation timed out")):
+            with self.assertRaisesRegex(AIGatewayError, "read operation timed out"):
+                call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=512)
+        row = self.records()[0]
+        self.assertEqual(row["status"], "failure")
+        self.assertEqual((row["input_tokens"], row["output_tokens"]), (0, 0))
+        self.assertEqual(Decimal(row["inr_cost"]), Decimal("0"))
+        self.assertEqual(policy.settled, [None])
 
 
 if __name__ == "__main__":

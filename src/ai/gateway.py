@@ -57,7 +57,17 @@ class UsageRecord:
 
 
 class AIGatewayError(RuntimeError):
-    """Raised when configuration or a provider request fails."""
+    """Raised when configuration or a provider request fails.
+
+    A failed request may still carry partial provider usage (for example when
+    the provider reports tokens in an error body before a timeout). ``call_ai``
+    books those known tokens on the append-only ledger row.
+    """
+
+    def __init__(self, message: str, *, input_tokens: int = 0, output_tokens: int = 0) -> None:
+        super().__init__(message)
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
 
 
 class CallPolicy(Protocol):
@@ -145,6 +155,49 @@ def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
     return os.getenv("AI_MODEL", default).strip() or default
 
 
+def _payload_usage(payload: object) -> tuple[int, int]:
+    """Return (prompt_tokens, completion_tokens) from a provider payload.
+
+    Accepts OpenAI-compatible usage plus Cohere-native token/billed unit shapes.
+    Unknown or malformed counters are reported as zero.
+    """
+    if not isinstance(payload, dict):
+        return 0, 0
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return 0, 0
+    candidates = [usage]
+    for key in ("tokens", "billed_units"):
+        nested = usage.get(key)
+        if isinstance(nested, dict):
+            candidates.append(nested)
+    for candidate in candidates:
+        prompt = candidate.get("prompt_tokens", candidate.get("input_tokens"))
+        completion = candidate.get("completion_tokens", candidate.get("output_tokens"))
+        if (type(prompt) is int and prompt >= 0 and type(completion) is int and completion >= 0
+                and (prompt or completion)):
+            return prompt, completion
+    return 0, 0
+
+
+def _failed_request_usage(exc: BaseException) -> tuple[int, int]:
+    """Salvage billed token usage from a failed provider request when present."""
+    reader = getattr(exc, "read", None)
+    if not callable(reader):
+        return 0, 0
+    try:
+        body = reader()
+    except Exception:
+        return 0, 0
+    if not isinstance(body, (bytes, bytearray)):
+        return 0, 0
+    try:
+        payload = json.loads(bytes(body).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        return 0, 0
+    return _payload_usage(payload)
+
+
 def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
                    max_output_tokens: int | None = None,
                    response_format: dict[str, str] | None = None) -> Any:
@@ -171,6 +224,14 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
     try:
         with urllib.request.urlopen(req, timeout=120) as response:
             return json.loads(response.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        # The provider rejected the request but may still have billed (and
+        # reported) tokens in the error body; keep that partial usage.
+        input_tokens, output_tokens = _failed_request_usage(exc)
+        raise AIGatewayError(
+            f"AI provider request failed: HTTP {exc.code}",
+            input_tokens=input_tokens, output_tokens=output_tokens,
+        ) from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise AIGatewayError(f"AI provider request failed: {exc}") from exc
 
@@ -200,12 +261,14 @@ def _completion(result: Any, model: str, input_tokens: int, output_tokens: int) 
 def call_ai(
     messages: list[dict[str, Any]], *, user_id: str | None, source_doc_id: str = "",
     feature: str, input_usd_per_1k: Decimal | None = None, output_usd_per_1k: Decimal | None = None,
+    max_output_tokens: int | None = None,
     validate_response: Callable[[str], None] | None = None,
     response_format: dict[str, str] | None = None,
 ) -> AIResponse:
     """Call mock or OpenAI-compatible provider and always append one usage row.
 
     Live token prices are exact Decimal USD per 1,000 tokens. Mock calls cost zero.
+    ``max_output_tokens`` caps the completion; an active call policy bounds it too.
     """
     policy = _call_policy.get()
     mock = policy.mock if policy else os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
@@ -213,6 +276,7 @@ def call_ai(
     response: AIResponse | None = None
     failure: Exception | None = None
     input_tokens = output_tokens = 0
+    input_rate = output_rate = exchange_rate = ZERO
     raw_usd = inr_cost = ZERO
     reserved = usage_known = False
     try:
@@ -222,6 +286,10 @@ def call_ai(
             raise ValueError("feature must be non-empty")
         if not isinstance(source_doc_id, str):
             raise ValueError("source_doc_id must be text")
+        if max_output_tokens is not None and (
+                isinstance(max_output_tokens, bool) or not isinstance(max_output_tokens, int)
+                or max_output_tokens <= 0):
+            raise ValueError("max_output_tokens must be a positive integer")
         exchange_rate = ZERO if mock else _decimal_env("USD_TO_INR_RATE", required=True)
         rates = MODEL_PRICES.get("mock-model" if mock else model)
         if not mock and (input_usd_per_1k is not None or output_usd_per_1k is not None):
@@ -241,11 +309,14 @@ def call_ai(
         elif policy:
             policy.before_request(model, input_rate, output_rate, exchange_rate)
             reserved = True
+            cap = policy.max_output_tokens
+            if max_output_tokens is not None:
+                cap = min(cap, max_output_tokens)
             result = _call_provider(messages, mock=False, model=model,
-                                    max_output_tokens=policy.max_output_tokens,
-                                    response_format=response_format)
+                                    max_output_tokens=cap, response_format=response_format)
         else:
-            result = _call_provider(messages, mock=mock, model=model, response_format=response_format)
+            result = _call_provider(messages, mock=mock, model=model,
+                                    max_output_tokens=max_output_tokens, response_format=response_format)
         input_tokens, output_tokens = _token_usage(result)
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate
@@ -257,6 +328,14 @@ def call_ai(
             validate_response(response.content)
     except Exception as exc:
         failure = exc
+        # A failed attempt can still carry billed provider usage (for example an
+        # HTTP error body before a timeout); book whatever is known.
+        salvaged = (getattr(exc, "input_tokens", 0), getattr(exc, "output_tokens", 0))
+        if all(type(count) is int and count >= 0 for count in salvaged) and any(salvaged):
+            input_tokens, output_tokens = salvaged
+            raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
+            inr_cost = raw_usd * exchange_rate
+            usage_known = True
     record = UsageRecord(
         user_id=user_id.strip() if isinstance(user_id, str) and user_id.strip() else "(missing)",
         source_doc_id=source_doc_id,
