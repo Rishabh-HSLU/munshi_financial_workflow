@@ -17,3 +17,4 @@ datasets/synth/
 # TB041.xlsx remain untracked for now and are verified by the eval suites.
 datasets/manifest.csv
 datasets/download_corpus.py
+ai_usage.jsonl
