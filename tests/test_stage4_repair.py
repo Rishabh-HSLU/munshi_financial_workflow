@@ -350,6 +350,41 @@ class Stage4RepairTests(unittest.TestCase):
             _assert_tight_png_crop(self, url, full_page_height=full_h)
         self.assertEqual(sum((l.current_year_debit for l in repaired_tb.lines), Decimal(0)), Decimal("1000.00"))
 
+    def test_residual_first_crop_ranking_and_low_confidence_suspects(self) -> None:
+        # 1. Largest Grand-Total/subtotal residual ranks first, even when its kind tier is lower.
+        boxes = (
+            FlaggedBox("imbalance_suspect", 1, 9, (40.0, 200.0, 500.0, 212.0), "r9", "suspect", residual=Decimal("100.00"), conf=80.0),
+            FlaggedBox("subtotal_mismatch", 1, 8, (40.0, 180.0, 500.0, 192.0), "r8", "sub", residual=Decimal("900.00"), conf=70.0),
+            FlaggedBox("low_confidence", 1, 6, (40.0, 150.0, 500.0, 162.0), "r6", "low", residual=Decimal("900.00"), conf=25.0),
+            FlaggedBox("unparseable_amount", 1, 4, (40.0, 110.0, 500.0, 122.0), "r4", "bad", residual=Decimal("100.00"), conf=95.0),
+            FlaggedBox("grand_total", 1, 10, (40.0, 220.0, 500.0, 232.0), "GT", "gt", residual=Decimal("50.00"), conf=99.0),
+        )
+        ranked = rank_flagged_boxes(boxes)
+        self.assertEqual(
+            [box.kind for box in ranked],
+            ["low_confidence", "subtotal_mismatch", "unparseable_amount", "imbalance_suspect", "grand_total"],
+        )
+        self.assertEqual([box.residual for box in ranked[:2]], [Decimal("900.00"), Decimal("900.00")])
+
+        # 2. Low-confidence suspects are ranked but do not exceed the mandatory-blocker budget, so
+        #    the crop loop still attempts the five largest-residual suspects and fails closed after.
+        low_conf_pdf = Path(self.temp.name) / "six_low_conf.pdf"
+        lc_geom, lc_schema = _make_synthetic_scanned_geometry(
+            low_conf_pdf,
+            [(f"Expense {i}", "10.00", None, 20.0) for i in range(6)] + [("Capital", None, "100.00", 100.0)],
+        )
+        lc_rep = reconcile_stage3(lc_geom, lc_schema, source_doc_id="six-low-conf")
+        self.assertIsInstance(lc_rep, Stage3FlagReport)
+        assert isinstance(lc_rep, Stage3FlagReport)
+        self.assertGreaterEqual(len(lc_rep.flagged_boxes), 6)
+        self.assertTrue(all(box.kind == "low_confidence" for box in lc_rep.flagged_boxes))
+
+        policy = _SequenceCallPolicy([json.dumps({"closing_dr": "10.00"}) for _ in range(7)])
+        with use_call_policy(policy), self.assertRaises(Stage4RepairError) as ctx:
+            repair_stage4(lc_geom, lc_schema, lc_rep)
+        self.assertEqual(ctx.exception.crop_count, 5)
+        self.assertEqual(len(ctx.exception.failure_record.repair_attempts), 5)
+
     def test_mocked_vision_crop_repair_on_real_scanned_pdfs_and_offline_cache(self) -> None:
         # Verify active gateway vision model resolution (never unverified IDs).
         with patch.dict(os.environ, {}, clear=True):

@@ -722,6 +722,115 @@ class Stage3ReconcileTests(unittest.TestCase):
         by_col2, _ = _project_row(data_row, columns, 595.0, "digital")
         self.assertFalse(_is_repeated_header_row(data_row, by_col2, schema))
 
+    def test_ocr_amount_repair_footer_wrapped_label_and_plain_total(self):
+        # 1. Deterministic OCR repairs: misgrouped decimal commas, stray leading marks, and a
+        #    garbled token printed before the real amount. Space-grouped Indian numbers stay whole.
+        self.assertEqual(parse_stage3_amount("61,30,390,00 Dr", expected_side="dr"), (Decimal("6130390.00"), "dr"))
+        self.assertEqual(parse_stage3_amount("2,11,000,00 Cr", expected_side="cr"), (Decimal("211000.00"), "cr"))
+        self.assertEqual(parse_stage3_amount("—1,39,230.00 Dr", expected_side="dr"), (Decimal("139230.00"), "dr"))
+        self.assertEqual(parse_stage3_amount("§,18,500.00 Cr", expected_side="cr"), (Decimal("18500.00"), "cr"))
+        self.assertEqual(parse_stage3_amount("4.00 15,914.82 Dr", expected_side="dr"), (Decimal("15914.82"), "dr"))
+        self.assertEqual(parse_stage3_amount("1 23 456"), (Decimal("123456"), None))
+        for bad in ("10O.00", "1e5", "abc 123", "152.00 abc"):
+            with self.subTest(bad=bad), self.assertRaises(AmountParseError):
+                parse_stage3_amount(bad)
+
+        def _mk_cell(text: str, x0: float, y0: float, x1: float, y1: float, band: int = 0) -> GeoCell:
+            tok = GeoToken(text, x0, y0, x1, y1, 100.0, "digital")
+            return GeoCell(text, x0, y0, x1, y1, 100.0, column_band=band, tokens=(tok,))
+
+        def _page(rows: tuple[GeoRow, ...]) -> PageGeometry:
+            return PageGeometry(1, 595.0, 842.0, "digital", None, (), rows)
+
+        def _schema() -> ColumnSchema:
+            return ColumnSchema(
+                table_start=(1, 1),
+                header_signature=("Particulars", "Debit", "Credit"),
+                layout="closing_pair",
+                schema_source="deterministic_fast_path",
+                particulars=(40.0, 260.0),
+                closing_dr=(320.0, 400.0),
+                closing_cr=(430.0, 510.0),
+                fy_start=date(2025, 4, 1),
+                fy_end=date(2026, 3, 31),
+            )
+
+        header_row = GeoRow(
+            1, 0, (40.0, 40.0, 510.0, 52.0),
+            (
+                _mk_cell("Particulars", 40.0, 40.0, 200.0, 52.0),
+                _mk_cell("Debit", 320.0, 40.0, 400.0, 52.0, 1),
+                _mk_cell("Credit", 430.0, 40.0, 510.0, 52.0, 2),
+            ),
+            40.0, font_role="bold",
+        )
+
+        # 2. A running footer containing "Page N of M" is furniture, not an unparseable closing cell.
+        footer_page = _page((
+            header_row,
+            GeoRow(1, 1, (40.0, 70.0, 510.0, 82.0), (
+                _mk_cell("Cash", 40.0, 70.0, 120.0, 82.0),
+                _mk_cell("100.00", 330.0, 70.0, 400.0, 82.0, 1),
+            ), 40.0),
+            GeoRow(1, 2, (40.0, 90.0, 510.0, 102.0), (
+                _mk_cell("Capital", 40.0, 90.0, 120.0, 102.0),
+                _mk_cell("100.00", 430.0, 90.0, 510.0, 102.0, 2),
+            ), 40.0),
+            GeoRow(1, 3, (300.0, 110.0, 510.0, 122.0), (
+                _mk_cell("General Ledger Trial balance Page 1 of 25", 300.0, 110.0, 510.0, 122.0),
+            ), 300.0),
+        ))
+        footer_tb = reconcile_stage3(DocumentGeometry(pages=(footer_page,)), _schema(), source_doc_id="footer-page")
+        self.assertIsInstance(footer_tb, TrialBalance)
+
+        # 3. An amount row whose ledger label wraps onto the line below keeps that label.
+        wrapped_page = _page((
+            header_row,
+            GeoRow(1, 1, (40.0, 70.0, 510.0, 82.0), (
+                _mk_cell("Cash", 40.0, 70.0, 120.0, 82.0),
+                _mk_cell("100.00", 330.0, 70.0, 400.0, 82.0, 1),
+            ), 40.0),
+            GeoRow(1, 2, (330.0, 90.0, 400.0, 102.0), (
+                _mk_cell("50.00", 330.0, 90.0, 400.0, 102.0, 1),
+            ), 40.0),
+            GeoRow(1, 3, (40.0, 110.0, 220.0, 122.0), (
+                _mk_cell("Wrapped Expense", 40.0, 110.0, 220.0, 122.0),
+            ), 40.0),
+            GeoRow(1, 4, (40.0, 130.0, 510.0, 142.0), (
+                _mk_cell("Capital", 40.0, 130.0, 120.0, 142.0),
+                _mk_cell("150.00", 430.0, 130.0, 510.0, 142.0, 2),
+            ), 40.0),
+        ))
+        wrapped_tb = reconcile_stage3(DocumentGeometry(pages=(wrapped_page,)), _schema(), source_doc_id="wrapped-label")
+        self.assertIsInstance(wrapped_tb, TrialBalance)
+        assert isinstance(wrapped_tb, TrialBalance)
+        self.assertEqual(
+            [(line.account_name, line.current_year_debit, line.current_year_credit) for line in wrapped_tb.lines],
+            [
+                ("Cash", Decimal("100.00"), Decimal("0.00")),
+                ("Wrapped Expense", Decimal("50.00"), Decimal("0.00")),
+                ("Capital", Decimal("0.00"), Decimal("150.00")),
+            ],
+        )
+
+        # 4. A plain "Total" row is diagnostic: balanced exact lines tie out even when the printed
+        #    pair disagrees, while an explicit "Grand Total" mismatch still fails closed.
+        plain_geom, plain_schema = _make_pair_geometry(
+            [("Cash", "500.00", None, 40.0, "regular"), ("Capital", None, "500.00", 40.0, "regular")],
+            grand_total=("Total", "600.00", "600.00"),
+        )
+        plain_tb = reconcile_stage3(plain_geom, plain_schema, source_doc_id="plain-total")
+        self.assertIsInstance(plain_tb, TrialBalance)
+
+        strict_geom, strict_schema = _make_pair_geometry(
+            [("Cash", "500.00", None, 40.0, "regular"), ("Capital", None, "500.00", 40.0, "regular")],
+            grand_total=("Grand Total", "600.00", "600.00"),
+        )
+        strict_rep = reconcile_stage3(strict_geom, strict_schema, source_doc_id="strict-total")
+        self.assertIsInstance(strict_rep, Stage3FlagReport)
+        assert isinstance(strict_rep, Stage3FlagReport)
+        self.assertEqual(strict_rep.flagged_boxes[0].kind, "grand_total")
+
     def test_blocked_socket_zero_rupee_execution_and_strict_ai_isolation(self):
         # Verify AST isolation on src/ingest/stage3_reconcile.py
         src_path = Path(__file__).resolve().parents[1] / "src/ingest/stage3_reconcile.py"

@@ -6,6 +6,7 @@ from base64 import b64encode
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
 import json
@@ -32,7 +33,6 @@ from src.ingest.stage1_geometry import (
 )
 from src.ingest.stage2_schema import ColumnSchema, map_column_schema
 from src.ingest.stage3_reconcile import (
-    LOW_CONF_THRESHOLD,
     AmountParseError,
     FlaggedBox,
     Stage3FlagReport,
@@ -129,12 +129,22 @@ class Stage4RepairError(ValueError):
         return self.failure_record.to_dict()
 
 
+def _box_residual(box: FlaggedBox) -> Decimal:
+    return box.residual if box.residual is not None else Decimal("0")
+
+
 def rank_flagged_boxes(boxes: Sequence[FlaggedBox]) -> tuple[FlaggedBox, ...]:
-    """Deterministically rank FlaggedBoxes from highest repair priority (1) to lowest (4)."""
+    """Rank FlaggedBoxes by largest Grand-Total/subtotal residual, then repair priority.
+
+    The dominant tie-out gap is explained by the box with the largest residual, so the
+    crop budget must spend its first crops there instead of on arbitrary row order. Kind
+    priority, OCR confidence, page, and row stay as deterministic tie-breakers.
+    """
     return tuple(
         sorted(
             boxes,
             key=lambda box: (
+                -_box_residual(box),
                 _FLAG_RANK_TIER.get(box.kind, 5),
                 float(box.conf),
                 box.page_number,
@@ -145,9 +155,13 @@ def rank_flagged_boxes(boxes: Sequence[FlaggedBox]) -> tuple[FlaggedBox, ...]:
 
 
 def _is_mandatory_blocker(box: FlaggedBox, report: Stage3FlagReport) -> bool:
+    """Return True for proven data-loss boxes that the crop budget must cover.
+
+    Unparseable cells, missing sides, straddles, and broken Grand Total anchors are
+    proven defects. A low-confidence cell is a suspect that ranking still prioritizes
+    (lowest confidence first), but it does not by itself exceed the crop budget check.
+    """
     if box.kind in _MANDATORY_BLOCKER_KINDS:
-        return True
-    if box.kind == "low_confidence" and box.conf < LOW_CONF_THRESHOLD:
         return True
     if box.kind == "grand_total":
         printed = report.printed_grand_total

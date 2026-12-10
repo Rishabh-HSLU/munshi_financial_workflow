@@ -426,6 +426,93 @@ class Stage2SchemaTests(unittest.TestCase):
 
         self.assertFalse(self.ledger.exists())
 
+    def test_header_subrows_absorbed_and_continuation_table_start(self):
+        with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
+            # 1. Sub-header rows ("Code", then a Dr/Cr band) are absorbed into the header band so the
+            #    first data row starts after them and the Dr/Cr labels are never projected as data.
+            subheader_pdf = Path(self.temp.name) / "subheaders.pdf"
+            with pymupdf.open() as doc:
+                page = doc.new_page(width=595, height=842)
+                page.insert_text((45, 60), "Synthetic Municipality", fontsize=11, fontname="hebo")
+                page.insert_text((45, 80), "Trial Balance", fontsize=11, fontname="hebo")
+                page.insert_text((45, 100), "Particulars", fontsize=10, fontname="hebo")
+                page.insert_text((250, 100), "Debit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((380, 100), "Credit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((45, 114), "Code", fontsize=10, fontname="hebo")
+                page.insert_text((250, 128), "Debit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((380, 128), "Credit(₹)", fontsize=10, fontname="hebo")
+                page.insert_text((45, 146), "Cash", fontsize=10, fontname="helv")
+                page.insert_text((255, 146), "100.00", fontsize=10, fontname="helv")
+                page.insert_text((385, 146), "0.00", fontsize=10, fontname="helv")
+                page.insert_text((45, 162), "Capital", fontsize=10, fontname="helv")
+                page.insert_text((255, 162), "0.00", fontsize=10, fontname="helv")
+                page.insert_text((385, 162), "100.00", fontsize=10, fontname="helv")
+                doc.save(subheader_pdf)
+            subheader_geom = extract_document_geometry(subheader_pdf)
+            subheader_schema = map_column_schema(subheader_geom, allow_ai=False)
+            self.assertEqual(subheader_schema.table_start, (1, 5))
+            self.assertEqual(subheader_schema.layout, "closing_pair")
+            subheader_tb = reconcile_stage3(
+                subheader_geom,
+                subheader_schema,
+                source_doc_id="subheaders",
+                financial_year_start=date(2025, 4, 1),
+                financial_year_end=date(2026, 3, 31),
+            )
+            self.assertIsInstance(subheader_tb, TrialBalance)
+            assert isinstance(subheader_tb, TrialBalance)
+            self.assertEqual(
+                [(line.account_name, line.current_year_debit, line.current_year_credit) for line in subheader_tb.lines],
+                [("Cash", Decimal("100.00"), Decimal("0.00")), ("Capital", Decimal("0.00"), Decimal("100.00"))],
+            )
+
+            # 2. A later-page schema whose table opens with "Brought Forward" and whose previous page
+            #    closes with "Carried Over" extends table_start back to that page's first data row.
+            def _cell(txt: str, x0: float, y0: float, x1: float, y1: float, band: int = 0) -> GeoCell:
+                tok = GeoToken(txt, x0, y0, x1, y1, 100.0, "digital")
+                return GeoCell(txt, x0, y0, x1, y1, 100.0, column_band=band, tokens=(tok,))
+
+            page1_rows = (
+                GeoRow(1, 0, (40.0, 50.0, 510.0, 64.0), (_cell("Synthetic Corp", 40.0, 50.0, 200.0, 64.0),), 40.0),
+                GeoRow(1, 1, (40.0, 70.0, 400.0, 84.0), (_cell("Ledger A", 40.0, 70.0, 160.0, 84.0), _cell("100.00", 340.0, 70.0, 400.0, 84.0, 1)), 40.0),
+                GeoRow(
+                    1, 2, (40.0, 90.0, 510.0, 104.0),
+                    (_cell("Ledger B", 40.0, 90.0, 160.0, 104.0), _cell("0.00", 340.0, 90.0, 400.0, 104.0, 1), _cell("100.00", 450.0, 90.0, 510.0, 104.0, 2)),
+                    40.0,
+                ),
+                GeoRow(1, 3, (40.0, 110.0, 200.0, 124.0), (_cell("Carried Over", 40.0, 110.0, 160.0, 124.0),), 40.0),
+            )
+            page2_rows = (
+                GeoRow(2, 0, (40.0, 50.0, 510.0, 64.0), (_cell("Synthetic Corp", 40.0, 50.0, 200.0, 64.0),), 40.0),
+                GeoRow(
+                    2, 1, (40.0, 70.0, 510.0, 84.0),
+                    (_cell("Particulars", 40.0, 70.0, 140.0, 84.0), _cell("Debit", 340.0, 70.0, 400.0, 84.0, 1), _cell("Credit", 450.0, 70.0, 510.0, 84.0, 2)),
+                    40.0,
+                ),
+                GeoRow(
+                    2, 2, (40.0, 90.0, 510.0, 104.0),
+                    (_cell("Brought Forward", 40.0, 90.0, 180.0, 104.0), _cell("100.00", 340.0, 90.0, 400.0, 104.0, 1), _cell("0.00", 450.0, 90.0, 510.0, 104.0, 2)),
+                    40.0,
+                ),
+                GeoRow(
+                    2, 3, (40.0, 110.0, 510.0, 124.0),
+                    (_cell("Ledger C", 40.0, 110.0, 160.0, 124.0), _cell("0.00", 340.0, 110.0, 400.0, 124.0, 1), _cell("100.00", 450.0, 110.0, 510.0, 124.0, 2)),
+                    40.0,
+                ),
+            )
+            bands = (
+                ColumnBand(0, 40.0, 240.0, 240.0, 4, is_numeric=False),
+                ColumnBand(1, 330.0, 410.0, 410.0, 4, is_numeric=True),
+                ColumnBand(2, 440.0, 520.0, 520.0, 4, is_numeric=True),
+            )
+            page1 = PageGeometry(1, 595.0, 842.0, "digital", None, (), page1_rows, column_bands=bands)
+            page2 = PageGeometry(2, 595.0, 842.0, "digital", None, (), page2_rows, column_bands=bands)
+            continuation_geom = DocumentGeometry(pages=(page1, page2), source_path="continuation.pdf", file_format="pdf")
+            continuation_schema = map_column_schema(continuation_geom, allow_ai=False)
+            self.assertEqual(continuation_schema.table_start, (1, 1))
+
+        self.assertFalse(self.ledger.exists())
+
     def test_fast_path_comparative_aux_and_signed_amount_headers(self):
         with patch("src.ingest.stage2_schema.call_ai", side_effect=AssertionError("Fast-path must not call AI")):
             # CY/PY comparative workbook with Schedule III head, derived net and status columns.
