@@ -8,7 +8,9 @@ the same compile body and layout, unit, and allow_draft query parameters.
 
 from dataclasses import replace
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
+import json
+import os
 from pathlib import Path
 import re
 from subprocess import CalledProcessError, run
@@ -36,6 +38,21 @@ from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 app = FastAPI()
 trial_balance_json = TypeAdapter(TrialBalance)
 statement_json = TypeAdapter(CompiledBalanceSheet)
+
+
+def _usage_cost_inr() -> str:
+    """Running F12 INR cost from the append-only usage ledger, as an exact Decimal string."""
+    ledger = Path(os.getenv("AI_USAGE_LEDGER", "ai_usage.jsonl"))
+    total = Decimal("0")
+    if ledger.is_file():
+        for line in ledger.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                total += Decimal(str(json.loads(line).get("inr_cost", "0")))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+    return str(total)
 
 
 @app.exception_handler(RequestValidationError)
@@ -202,12 +219,13 @@ def ingest(
     except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return Response(trial_balance_json.dump_json(result), media_type="application/json",
-                    headers={"X-FY-Assumed": str(fy_assumed).lower()})
+                    headers={"X-FY-Assumed": str(fy_assumed).lower(), "X-AI-Cost-INR": _usage_cost_inr()})
 
 
 @app.post("/compile", response_model=CompiledBalanceSheet)
 def compile_statements(body: CompileBody):
-    return Response(statement_json.dump_json(_compile(body)), media_type="application/json")
+    return Response(statement_json.dump_json(_compile(body)), media_type="application/json",
+                    headers={"X-AI-Cost-INR": _usage_cost_inr()})
 
 
 @app.post("/export/{file_format}")
@@ -223,6 +241,7 @@ def export(
     return Response(result.content, media_type=result.media_type, headers={
         "Content-Disposition": f'attachment; filename="financial-statements.{file_format}"',
         "X-Rounding-Warning-Count": str(len(result.rounding_warnings)),
+        "X-AI-Cost-INR": _usage_cost_inr(),
     })
 
 
@@ -264,12 +283,12 @@ def suggest(body: SuggestRequest):
         rows = suggest_head_mappings(**body.model_dump())
     except (ValueError, AIGatewayError) as exc:
         raise HTTPException(422, str(exc)) from exc
-    return {"suggestions": [
+    return JSONResponse({"suggestions": [
         {"ledger_name": row.ledger_name, "head": row.head, "sub_head": row.sub_head,
          "confidence": str(row.confidence), "rationale": row.rationale,
          "requires_review": row.requires_review}
         for row in rows
-    ]}
+    ]}, headers={"X-AI-Cost-INR": _usage_cost_inr()})
 
 
 # Explicit asset routes keep the offline boundary inspectable.

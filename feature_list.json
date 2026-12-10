@@ -227,6 +227,6 @@
     "name": "Functional UI recovery, tabs and diagnostics",
     "description": "Phase 3 sprint objective 4: ship an actionable 422 recovery panel, 1-click statement/working-notes tabs, and a live diagnostics bar (stage / route / latency / cost) with stable data-testid hooks documented in docs/references/UI_BLUEPRINT.md.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   }
 ]
