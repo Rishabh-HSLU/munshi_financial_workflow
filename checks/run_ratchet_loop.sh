@@ -14,6 +14,7 @@ SUITE="pdf_e2e"
 SUITE_EXPLICIT="0"
 MODE="mock"
 EVAL_K="1"
+EVAL_WORKERS=""
 BUDGET="${RATCHET_BUDGET:-50}"
 MAX_SECONDS="${RATCHET_MAX_SECONDS:-9000}"  # 2.5 hours = 9000s
 MAX_FLAT="${RATCHET_MAX_FLAT:-2}"
@@ -32,6 +33,7 @@ Options:
   --suite NAME         Eval suite name (default: pdf_e2e; any_file_e2e is supported)
   --mode mock|live     Eval mode (default: mock)
   --k N                Trials per case for eval harness (default: 1)
+  --workers N          Parallel eval workers (mock: processes; live: threads; default: runner default)
   --budget INR         Explicit F12 spend cap passed to the eval runner (default: 50)
   --objective-queue    Accept a commit when ./init.sh is green and either the eval score
                        improves OR a Phase 3 feature_list.json objective flips green
@@ -61,6 +63,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --k)
             EVAL_K="${2:?missing value for --k}"
+            shift 2
+            ;;
+        --workers)
+            EVAL_WORKERS="${2:?missing value for --workers}"
             shift 2
             ;;
         --budget)
@@ -117,6 +123,11 @@ raise SystemExit(0 if value.is_finite() and value >= 0 else 1)
 PY
 then
     echo "Error: --budget must be a finite non-negative decimal (got '$BUDGET')." >&2
+    exit 2
+fi
+
+if [[ -n "$EVAL_WORKERS" && ! "$EVAL_WORKERS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Error: --workers must be a positive integer (got '$EVAL_WORKERS')." >&2
     exit 2
 fi
 
@@ -297,6 +308,18 @@ progress_path.write_text("\n".join(final_lines) + "\n", encoding="utf-8")
 PY
 }
 
+stage_accepted_changes() {
+    # `git add -A` tries to stage the git-ignored reports/ tree and exits 1;
+    # stage tracked edits with `-u` and new files via ls-files, which never
+    # lists ignored paths.
+    git add -u
+    git ls-files --others --exclude-standard -- ':!datasets/' ':!reports/' | while IFS= read -r path; do
+        if [[ -n "$path" ]]; then
+            git add -- "$path"
+        fi
+    done
+}
+
 reset_to_base() {
     local base_commit="$1"
     git reset --hard "$base_commit" >/dev/null
@@ -332,12 +355,16 @@ run_eval_deck() {
     if [[ "$MODE" == "live" ]]; then
         eval_provider="live"
     fi
+    local worker_args=()
+    if [[ -n "$EVAL_WORKERS" ]]; then
+        worker_args=(--workers "$EVAL_WORKERS")
+    fi
     AI_PROVIDER="$eval_provider" USD_TO_INR_RATE=85.00 \
-        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K" --budget "$BUDGET"
+        uv run python -m checks.evals --suite "$SUITE" --mode "$MODE" --k "$EVAL_K" --budget "$BUDGET" "${worker_args[@]}"
 }
 
 echo "=== Ratchet Loop Start ==="
-echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K | Budget: INR $BUDGET"
+echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K | Budget: INR $BUDGET | Workers: ${EVAL_WORKERS:-auto}"
 echo "Objective queue: $OBJECTIVE_QUEUE | Caps: max_seconds=${MAX_SECONDS}s (2.5h=9000s), max_flat=${MAX_FLAT}"
 
 echo "[baseline] Running initial Decision Deck evaluation..."
@@ -516,10 +543,10 @@ PY
         FLAT_ITERS=0
         record_progress_log "keep" "$ITER" "$ACCEPT_REASON"
         if [[ "$(git rev-parse HEAD)" == "$ITER_BASE_COMMIT" ]]; then
-            git add -A -- ':!datasets/' ':!reports/'
+            stage_accepted_changes
             git commit -m "Ratchet iter ${ITER}: ${ACCEPT_REASON}"
         elif ! git diff --quiet || ! git diff --cached --quiet; then
-            git add -A -- ':!datasets/' ':!reports/'
+            stage_accepted_changes
             git commit --amend --no-edit
         fi
         ITER_BASE_COMMIT="$(git rev-parse HEAD)"

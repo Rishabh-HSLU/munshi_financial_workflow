@@ -7,13 +7,36 @@ methods for loading test cases and executing them.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 from fastapi.testclient import TestClient
+
+# Per-trial AI usage ledger path. Parallel live trials share one process, where a
+# shared ``AI_USAGE_LEDGER`` environment variable races between threads; the
+# runner installs a gateway hook that prefers this context value, which
+# TestClient copies into endpoint worker threads.
+usage_ledger_context: ContextVar[Optional[str]] = ContextVar("eval_usage_ledger", default=None)
+
+
+@contextmanager
+def route_ai_usage_ledger(ledger_path: Path) -> Iterator[None]:
+    """Pin the AI usage ledger for the current trial context."""
+    token = usage_ledger_context.set(str(ledger_path))
+    try:
+        yield
+    finally:
+        usage_ledger_context.reset(token)
+
+
+def current_usage_ledger() -> Optional[str]:
+    """Return the context-pinned AI usage ledger path, if any."""
+    return usage_ledger_context.get()
 
 
 class BaseSuite:

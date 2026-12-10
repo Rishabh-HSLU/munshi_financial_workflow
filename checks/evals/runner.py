@@ -9,14 +9,17 @@ credit grading, unbiased pass@k computation, and 4-panel Decision Decks.
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, ThreadPoolExecutor, as_completed, wait
+from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 import inspect
 import os
 from pathlib import Path
 import sys
+import threading
 import traceback
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -27,6 +30,7 @@ if str(ROOT) not in sys.path:
 from checks.evals.graders import PDF_E2E_Grader
 from checks.evals.graders.pdf_e2e import compute_task_pass_k, compute_task_pass_pow_k, render_pass_k_plot
 from checks.evals.suites import get_suite
+from checks.evals.suites.base import current_usage_ledger
 from src.ai.gateway import use_call_policy
 
 REPORTS_DIR = Path("reports")
@@ -47,7 +51,8 @@ class _EvalBudgetPolicy:
 
     Settles priced calls with the provider's exact Decimal cost and charges an
     unpriced failure (for example a read timeout) at its full reservation so the
-    ledger can never silently undercount a failed call.
+    ledger can never silently undercount a failed call. Safe for concurrent live
+    trials: reservations are tracked per thread while totals sit under one lock.
     """
 
     def __init__(self, limit: Decimal) -> None:
@@ -58,26 +63,44 @@ class _EvalBudgetPolicy:
         self.unpriced = Decimal("0")
         self.reserved = Decimal("0")
         self.stopped: Optional[str] = None
+        self._lock = threading.Lock()
+        self._local = threading.local()
+
+    def _thread_reservations(self) -> List[Decimal]:
+        stack = getattr(self._local, "reservations", None)
+        if stack is None:
+            stack = []
+            self._local.reservations = stack
+        return stack
 
     def _reserve(self, worst_case: Decimal) -> None:
-        if self.stopped:
-            raise EvalBudgetStop(self.stopped)
-        if self.reserved:
+        stack = self._thread_reservations()
+        if stack:
             raise EvalBudgetStop("Previous live request has an unsettled F12 usage record")
-        if self.spent + self.reserved + worst_case > self.limit:
-            self.stopped = (
-                f"F12 budget stop: next request can cost up to INR {worst_case:f}; "
-                f"remaining INR {self.limit - self.spent:f}"
-            )
-            raise EvalBudgetStop(self.stopped)
-        self.reserved = worst_case
+        with self._lock:
+            if self.stopped:
+                raise EvalBudgetStop(self.stopped)
+            if self.spent + self.reserved + worst_case > self.limit:
+                self.stopped = (
+                    f"F12 budget stop: next request can cost up to INR {worst_case:f}; "
+                    f"remaining INR {self.limit - self.spent:f}"
+                )
+                raise EvalBudgetStop(self.stopped)
+            self.reserved += worst_case
+        stack.append(worst_case)
 
     def _settle(self, cost: Optional[Decimal]) -> None:
+        stack = self._thread_reservations()
+        reservation = stack.pop() if stack else Decimal("0")
         if cost is None:
-            cost = self.reserved
-            self.unpriced += cost
-        self.spent += cost
-        self.reserved = Decimal("0")
+            cost = reservation
+            with self._lock:
+                self.unpriced += cost
+        with self._lock:
+            self.spent += cost
+            self.reserved -= reservation
+            if self.reserved < 0:
+                self.reserved = Decimal("0")
 
     # CallPolicy protocol
     def observe_response(self, feature: str, content: str) -> None:
@@ -117,7 +140,15 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="Disable Stage-1 SHA-256 OCR cache under reports/ocr_cache/",
     )
-    parser.add_argument("--workers", type=int, default=None, help="Parallel worker count for mock mode")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help=(
+            "Parallel worker count: process pool for mock mode (default: CPU count), "
+            "shared-process thread pool for live mode (default: 1)"
+        ),
+    )
     parser.add_argument("--output", help="Output file for results JSON")
     return parser.parse_args(argv)
 
@@ -234,6 +265,61 @@ def _run_trial_worker(
         }
 
 
+def _job_priority(item: Tuple[int, Dict[str, Any], int]) -> Tuple[int, int]:
+    """Schedule larger inputs first so parallel workers drain together."""
+    path_str = item[1].get("path")
+    size_prio = -Path(path_str).stat().st_size if (path_str and Path(path_str).is_file()) else 0
+    return (item[2], size_prio)
+
+
+def _run_live_trial_worker(
+    suite_name: str,
+    test_case: Dict[str, Any],
+    mode: str,
+    trial_index: int,
+    ocr_cache: bool,
+    budget_policy: Optional[_EvalBudgetPolicy],
+) -> Dict[str, Any]:
+    """Execute one live trial inside a worker thread under the shared F12 policy."""
+    if budget_policy is None:
+        return _run_trial_worker(suite_name, test_case, mode, trial_index, ocr_cache)
+    with use_call_policy(budget_policy):
+        return _run_trial_worker(suite_name, test_case, mode, trial_index, ocr_cache)
+
+
+@contextmanager
+def _route_usage_ledger_to_context() -> Iterator[None]:
+    """Make the gateway prefer the per-trial ContextVar usage ledger.
+
+    Parallel live trials share one process, so the per-trial ``AI_USAGE_LEDGER``
+    environment variable races between threads. The suite pins the ledger in a
+    ContextVar that TestClient copies into endpoint worker threads; this hook
+    swaps the environment value under a lock only for the duration of a write.
+    """
+    from src.ai import gateway
+
+    original = gateway._append_record
+    write_lock = threading.RLock()
+
+    def _routed_append(record: Any) -> None:
+        target = current_usage_ledger()
+        with write_lock:
+            if target is None:
+                return original(record)
+            previous = os.environ.get("AI_USAGE_LEDGER")
+            os.environ["AI_USAGE_LEDGER"] = target
+            try:
+                return original(record)
+            finally:
+                if previous is None:
+                    os.environ.pop("AI_USAGE_LEDGER", None)
+                else:
+                    os.environ["AI_USAGE_LEDGER"] = previous
+
+    with patch.object(gateway, "_append_record", _routed_append):
+        yield
+
+
 def run_suite(
     suite_name: str,
     mode: str,
@@ -265,7 +351,7 @@ def run_suite(
     if workers is None:
         workers = min(8, os.cpu_count() or 1) if (mode == "mock" and test_client is None) else 1
     workers = max(1, workers)
-    if mode == "live" or test_client is not None:
+    if test_client is not None:
         workers = 1
 
     ordered_results: List[Optional[Dict[str, Any]]] = [None] * total_jobs
@@ -273,12 +359,75 @@ def run_suite(
     budget_cap = Decimal(str(budget)) if (mode == "live" and budget is not None) else None
     budget_policy = _EvalBudgetPolicy(budget_cap) if budget_cap is not None else None
 
-    if workers > 1 and total_jobs > 1:
-        def _job_priority(item: Tuple[int, Dict[str, Any], int]) -> Tuple[int, int]:
-            path_str = item[1].get("path")
-            size_prio = -Path(path_str).stat().st_size if (path_str and Path(path_str).is_file()) else 0
-            return (item[2], size_prio)
+    if mode == "live" and workers > 1 and total_jobs > 1:
+        # Live trials share one process, so they run in a thread pool while the
+        # thread-safe F12 reservation policy gates every provider call.
+        completed = 0
+        pending: Dict[Future, Tuple[int, Dict[str, Any], int]] = {}
+        remaining_jobs = iter(sorted(jobs, key=_job_priority))
+        max_in_flight = max(workers, min(total_jobs, workers * 2))
 
+        def _budget_exhausted() -> bool:
+            if budget_policy is None:
+                return False
+            return budget_policy.stopped is not None or budget_policy.spent >= budget_cap
+
+        with _route_usage_ledger_to_context(), ThreadPoolExecutor(max_workers=workers) as pool:
+            def _submit_next() -> bool:
+                job = next(remaining_jobs, None)
+                if job is None:
+                    return False
+                future = pool.submit(
+                    _run_live_trial_worker,
+                    suite_name,
+                    job[1],
+                    mode,
+                    job[2],
+                    ocr_cache,
+                    budget_policy,
+                )
+                pending[future] = job
+                return True
+
+            while len(pending) < max_in_flight and not _budget_exhausted():
+                if not _submit_next():
+                    break
+            while pending:
+                done, _ = wait(set(pending), return_when=FIRST_COMPLETED)
+                for future in done:
+                    job_idx, tc, t_idx = pending.pop(future)
+                    completed += 1
+                    try:
+                        res = future.result()
+                    except Exception as exc:
+                        res = {
+                            "id": tc.get("id"),
+                            "trial_index": t_idx,
+                            "type": tc.get("type", "unknown"),
+                            "mode": mode,
+                            "stage": "ingest",
+                            "status": "failed",
+                            "failure_type": "worker_crash",
+                            "passed": False,
+                            "score": 0.0,
+                            "errors": [{"type": "exception", "message": str(exc)}],
+                            "cost_inr": "0",
+                            "trace_id": suite._generate_trace_id(str(tc.get("id", "unknown"))),
+                        }
+                    ordered_results[job_idx] = res
+                    print(
+                        f"[{completed}/{total_jobs}] {res.get('id')} (t{t_idx}/{k}): "
+                        f"stage={res.get('stage')} status={res.get('status')} score={res.get('score', 0.0):.2f}/5.0",
+                        flush=True,
+                    )
+                while len(pending) < max_in_flight and not _budget_exhausted():
+                    if not _submit_next():
+                        break
+        if budget_policy is not None:
+            spent_inr = budget_policy.spent
+            if budget_policy.stopped:
+                print(budget_policy.stopped, flush=True)
+    elif workers > 1 and total_jobs > 1:
         with ProcessPoolExecutor(max_workers=workers) as pool:
             future_map = {
                 pool.submit(_run_trial_worker, suite_name, tc, mode, t_idx, ocr_cache): (job_idx, tc, t_idx)
@@ -479,6 +628,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"Total AI Spend: INR {graded_results.get('total_cost_inr', '0')}")
         print(f"Results saved to: {output_file}")
         print(f"Deck saved to: {deck_file}")
+        html_deck = REPORTS_DIR / "eval_deck.html"
+        if html_deck.is_file():
+            print(f"HTML deck saved to: {html_deck}")
         return 0
     except Exception as exc:
         print(f"Error: {exc}", file=sys.stderr)
