@@ -22,6 +22,12 @@ MODEL_PRICES = {
     "command-a-vision-07-2025": (Decimal("0.0025"), Decimal("0.010")),
     "command-a-plus-05-2026": (Decimal("0.0025"), Decimal("0.010")),
     "command-a-03-2025": (Decimal("0.0025"), Decimal("0.010")),
+    "gemini-2.5-flash": (Decimal("0.0003"), Decimal("0.0025")),
+    "gemini-2.5-flash-lite": (Decimal("0.0001"), Decimal("0.0004")),
+    "gemini-3-flash-preview": (Decimal("0.00075"), Decimal("0.00375")),
+    "gemini-3.1-flash-lite": (Decimal("0.0003"), Decimal("0.0025")),
+    "gemini-3.5-flash-lite": (Decimal("0.0003"), Decimal("0.0025")),
+    "gemini-3.8-flash": (Decimal("0.00075"), Decimal("0.00375")),
     "mock-model": (ZERO, ZERO),
 }
 
@@ -243,7 +249,8 @@ def _failed_request_usage(exc: BaseException, *, body: bytes | None = None) -> t
 
 def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
                    max_output_tokens: int | None = None,
-                   response_format: dict[str, str] | None = None) -> Any:
+                   response_format: dict[str, str] | None = None,
+                   feature: str | None = None) -> Any:
     if mock:
         return {
             "choices": [{
@@ -252,8 +259,15 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
             }],
             "usage": {"prompt_tokens": 0, "completion_tokens": 0},
         }
-    base_url = os.getenv("AI_BASE_URL", "").strip().rstrip("/")
-    api_key = os.getenv("AI_API_KEY", "").strip()
+    feature_key = feature.strip().upper() if feature else ""
+    base_url = (
+        (os.getenv(f"AI_BASE_URL_{feature_key}", "") if feature_key else "")
+        or os.getenv("AI_BASE_URL", "")
+    ).strip().rstrip("/")
+    api_key = (
+        (os.getenv(f"AI_API_KEY_{feature_key}", "") if feature_key else "")
+        or os.getenv("AI_API_KEY", "")
+    ).strip()
     if not base_url or not api_key or not model:
         raise AIGatewayError("Live AI requires AI_BASE_URL, AI_API_KEY, and a resolved model (AI_MODEL or AI_MODEL_F3/AI_MODEL_F6)")
     body = {"model": model, "messages": messages}
@@ -397,10 +411,10 @@ def call_ai(
             if max_output_tokens is not None:
                 cap = min(cap, max_output_tokens)
             result = _call_provider(messages, mock=False, model=model,
-                                    max_output_tokens=cap, response_format=response_format)
+                                    max_output_tokens=cap, response_format=response_format, feature=feature)
         else:
             result = _call_provider(messages, mock=mock, model=model,
-                                    max_output_tokens=max_output_tokens, response_format=response_format)
+                                    max_output_tokens=max_output_tokens, response_format=response_format, feature=feature)
         input_tokens, output_tokens = _token_usage(result)
         raw_usd = (Decimal(input_tokens) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(1000)
         inr_cost = raw_usd * exchange_rate

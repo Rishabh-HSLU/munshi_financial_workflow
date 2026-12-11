@@ -5,7 +5,7 @@ from __future__ import annotations
 from base64 import b64encode
 from collections.abc import Mapping, MutableMapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
 from io import BytesIO
@@ -22,7 +22,7 @@ import pymupdf
 
 from src.ai import AIGatewayError, TableOCRError, call_ai, decode_json_response, parse_pdf_tables, table_ocr_enabled
 from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
-from src.engine.trial_balance import TrialBalance
+from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.ingest.stage1_geometry import (
     DEFAULT_SCANNED_DPI,
     DocumentGeometry,
@@ -864,6 +864,266 @@ def repair_stage4(
     )
 
 
+VISUAL_FALLBACK_MAX_PAGES = 10
+VISUAL_FALLBACK_MAX_OUTPUT_TOKENS = 8192
+VISUAL_FALLBACK_DPI = 150
+
+
+def _parse_iso_date(raw: object) -> date | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        return date.fromisoformat(raw.strip()[:10])
+    except ValueError:
+        return None
+
+
+_VISUAL_DASH_CHARS = frozenset({"-", "–", "—"})
+_VISUAL_FALLBACK_FAILURE_KEY = "visual_pdf_fallback_failure"
+_VISUAL_FAILURE_DETAIL_KEYS = ("actual_pages", "max_pages", "line_count", "sum_dr", "sum_cr", "diff")
+
+
+def _is_blank_amount_cell(value: object) -> bool:
+    """Return True for JSON null, blank, or dash-only amount placeholders."""
+    if value is None:
+        return True
+    if not isinstance(value, str):
+        return False
+    stripped = value.strip()
+    return not stripped or all(ch in _VISUAL_DASH_CHARS for ch in stripped)
+
+
+def _parse_visual_amount_cell(value: object) -> Decimal:
+    """Parse a JSON amount cell, normalizing null/blank/dash placeholders to Decimal("0").
+
+    parse_stage3_amount is checked first and stays the authority for every other
+    cell: it validates currency symbols, Indian grouping, Dr/Cr tags, and exact
+    Decimal parsing.
+    """
+    try:
+        parsed, _ = parse_stage3_amount(value)
+    except (AmountParseError, TypeError):
+        if _is_blank_amount_cell(value):
+            return Decimal("0")
+        raise
+    return parsed
+
+
+def _record_visual_fallback_failure(
+    inference_metadata: dict[str, object] | None,
+    reason: str,
+    **details: object,
+) -> None:
+    """Record the exact Tier-2 visual fallback failure on inference_metadata."""
+    if inference_metadata is None:
+        return
+    entry: dict[str, object] = {"reason": reason}
+    entry.update(details)
+    inference_metadata[_VISUAL_FALLBACK_FAILURE_KEY] = entry
+
+
+def _visual_fallback_failure_entry(inference_metadata: dict[str, object] | None) -> dict[str, object] | None:
+    if not isinstance(inference_metadata, dict):
+        return None
+    entry = inference_metadata.get(_VISUAL_FALLBACK_FAILURE_KEY)
+    return entry if isinstance(entry, dict) else None
+
+
+def _visual_fallback_failure_text(inference_metadata: dict[str, object] | None) -> str:
+    """Render the surfaced Tier-2 failure reason and its exact details."""
+    entry = _visual_fallback_failure_entry(inference_metadata)
+    if entry is None:
+        return ""
+    reason = str(entry.get("reason", "unknown"))
+    details = [f"{key}={entry[key]}" for key in _VISUAL_FAILURE_DETAIL_KEYS if key in entry]
+    if not details:
+        return reason
+    return f"{reason} ({'; '.join(details)})"
+
+
+def _visual_fallback_rejection_detail(inference_metadata: dict[str, object] | None) -> str:
+    text = _visual_fallback_failure_text(inference_metadata)
+    if not text:
+        return ""
+    return f" visual_pdf_fallback failure: {text}"
+
+
+def _visual_pdf_fallback(
+    target: Path,
+    *,
+    source_doc_id: str,
+    entity_name: str | None,
+    financial_year_start: date | None,
+    financial_year_end: date | None,
+    timestamp: datetime | None,
+    user_id: str | None,
+    inference_metadata: dict[str, object] | None,
+) -> TrialBalance | None:
+    """Universal Tier-2 visual PDF extraction verified by exact Decimal Dr == Cr tie-out."""
+    try:
+        doc = pymupdf.open(str(target))
+    except Exception:
+        _record_visual_fallback_failure(inference_metadata, "ai_or_json_error")
+        return None
+    try:
+        page_count = len(doc)
+        if page_count == 0 or page_count > VISUAL_FALLBACK_MAX_PAGES:
+            _record_visual_fallback_failure(
+                inference_metadata,
+                "max_pages",
+                actual_pages=page_count,
+                max_pages=VISUAL_FALLBACK_MAX_PAGES,
+            )
+            return None
+        content_parts: list[dict[str, object]] = [
+            {
+                "type": "text",
+                "text": (
+                    "Extract the closing Trial Balance from these PDF pages as one strict JSON object with keys: "
+                    "entity_name (string or null), financial_year_start (YYYY-MM-DD or null), "
+                    "financial_year_end (YYYY-MM-DD or null), opening_difference (decimal string, '0' if none), "
+                    "and lines (array of {account_name, debit, credit}). "
+                    "Rules: (1) Include ONLY leaf ledger accounts—exclude parent group subtotals, Carried Over, "
+                    "Brought Forward, and Grand Total rows. (2) Use exact printed closing balances as non-negative "
+                    "decimal strings without commas ('0' for the empty side). (3) If a single Closing column uses "
+                    "Dr/Cr or unsigned Tally layout, place each leaf balance on its correct debit or credit side. "
+                    "(4) If a non-zero Difference in Opening Balances row is printed, put its amount in "
+                    "opening_difference and do not invent plug lines. (5) Never fabricate or alter numbers."
+                ),
+            }
+        ]
+        scale = VISUAL_FALLBACK_DPI / 72.0
+        matrix = pymupdf.Matrix(scale, scale)
+        for page_index in range(page_count):
+            pix = doc[page_index].get_pixmap(matrix=matrix, alpha=False)
+            png_bytes = pix.tobytes("png")
+            b64 = b64encode(png_bytes).decode("ascii")
+            content_parts.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/png;base64,{b64}"},
+            })
+    finally:
+        doc.close()
+
+    try:
+        response = call_ai(
+            [{"role": "user", "content": content_parts}],
+            user_id=user_id,
+            source_doc_id=source_doc_id,
+            feature=STAGE4_AI_FEATURE,
+            max_output_tokens=VISUAL_FALLBACK_MAX_OUTPUT_TOKENS,
+            response_format={"type": "json_object"},
+        )
+        payload = decode_json_response(response.content)
+    except (AIGatewayError, ValueError):
+        _record_visual_fallback_failure(inference_metadata, "ai_or_json_error")
+        return None
+
+    if not isinstance(payload, dict):
+        _record_visual_fallback_failure(inference_metadata, "ai_or_json_error")
+        return None
+    raw_open_diff = payload.get("opening_difference", "0")
+    try:
+        open_diff = _parse_visual_amount_cell(raw_open_diff)
+    except (AmountParseError, TypeError):
+        _record_visual_fallback_failure(inference_metadata, "amount_parse_error")
+        return None
+    if open_diff != Decimal("0"):
+        raise OpeningDifferenceError(f"Difference in opening balances detected: {open_diff}")
+
+    raw_lines = payload.get("lines")
+    if not isinstance(raw_lines, list) or not raw_lines:
+        _record_visual_fallback_failure(inference_metadata, "ai_or_json_error")
+        return None
+
+    resolved_ts = timestamp or datetime.now(timezone.utc)
+    if resolved_ts.tzinfo is None or resolved_ts.utcoffset() is None:
+        resolved_ts = resolved_ts.replace(tzinfo=timezone.utc)
+
+    parsed_lines: list[LedgerAccountLine] = []
+    for item in raw_lines:
+        if not isinstance(item, dict):
+            _record_visual_fallback_failure(inference_metadata, "ai_or_json_error")
+            return None
+        name = str(item.get("account_name") or "").strip()
+        if not name:
+            continue
+        try:
+            dr = _parse_visual_amount_cell(item.get("debit", "0"))
+            cr = _parse_visual_amount_cell(item.get("credit", "0"))
+        except (AmountParseError, TypeError):
+            _record_visual_fallback_failure(inference_metadata, "amount_parse_error")
+            return None
+        if dr == Decimal("0") and cr == Decimal("0"):
+            continue
+        if dr < Decimal("0") or cr < Decimal("0"):
+            _record_visual_fallback_failure(inference_metadata, "amount_parse_error")
+            return None
+        reject_opening_difference(name)
+        parsed_lines.append(
+            LedgerAccountLine(
+                account_name=name,
+                current_year_debit=dr,
+                current_year_credit=cr,
+                source_doc_id=source_doc_id,
+                timestamp=resolved_ts,
+            )
+        )
+
+    if not parsed_lines:
+        _record_visual_fallback_failure(inference_metadata, "ai_or_json_error")
+        return None
+
+    fy_start = financial_year_start or _parse_iso_date(payload.get("financial_year_start"))
+    fy_end = financial_year_end or _parse_iso_date(payload.get("financial_year_end"))
+    if fy_start is None or fy_end is None or fy_end < fy_start:
+        today = date.today()
+        start_year = today.year if today.month >= 4 else today.year - 1
+        fy_start = date(start_year, 4, 1)
+        fy_end = date(start_year + 1, 3, 31)
+        if inference_metadata is not None:
+            inference_metadata["fy_assumed"] = True
+
+    resolved_entity = (
+        (entity_name or "").strip()
+        or (str(payload.get("entity_name") or "").strip())
+        or target.stem
+        or source_doc_id
+    )
+    sum_dr = sum((line.current_year_debit for line in parsed_lines), Decimal("0"))
+    sum_cr = sum((line.current_year_credit for line in parsed_lines), Decimal("0"))
+    diff = sum_dr - sum_cr
+    try:
+        return TrialBalance(
+            header=TrialBalanceHeader(
+                entity_name=resolved_entity,
+                financial_year_start=fy_start,
+                financial_year_end=fy_end,
+            ),
+            lines=tuple(parsed_lines),
+        )
+    except ValueError:
+        if diff != Decimal("0"):
+            _record_visual_fallback_failure(
+                inference_metadata,
+                "tie_out_failed",
+                line_count=len(parsed_lines),
+                sum_dr=sum_dr,
+                sum_cr=sum_cr,
+                diff=diff,
+            )
+        else:
+            _record_visual_fallback_failure(
+                inference_metadata,
+                "trial_balance_invalid",
+                line_count=len(parsed_lines),
+                sum_dr=sum_dr,
+                sum_cr=sum_cr,
+                diff=diff,
+            )
+        return None
+
+
 def ingest_trial_balance(
     path: str | Path,
     *,
@@ -922,9 +1182,9 @@ def ingest_trial_balance(
             )
             if isinstance(det_stage3, TrialBalance):
                 return det_stage3
-        except (MetadataSheetError, OpeningDifferenceError):
+        except OpeningDifferenceError:
             raise
-        except SchemaMappingError:
+        except (MetadataSheetError, SchemaMappingError):
             pass
 
         try:
@@ -952,18 +1212,46 @@ def ingest_trial_balance(
             )
             if isinstance(ocr_stage3, TrialBalance):
                 return ocr_stage3
+            visual_tb = _visual_pdf_fallback(
+                target,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+                user_id=user_id,
+                inference_metadata=inference_metadata,
+            )
+            if visual_tb is not None:
+                return visual_tb
             raise _fail_closed(
                 ocr_stage3,
                 layer="ai",
                 nature="probabilistic_miss",
                 crop_count=0,
                 repair_attempts=(),
-                rejection_reason=f"Table-OCR extracted grid failed exact Dr == Cr tie-out: {ocr_stage3.rejection_reason}",
+                rejection_reason=(
+                    f"Table-OCR extracted grid failed exact Dr == Cr tie-out: {ocr_stage3.rejection_reason}"
+                    + _visual_fallback_rejection_detail(inference_metadata)
+                ),
                 failure_log_path=failure_log_path,
             )
         except (MetadataSheetError, OpeningDifferenceError, Stage4RepairError):
             raise
         except (TableOCRError, SchemaMappingError) as exc:
+            visual_tb = _visual_pdf_fallback(
+                target,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+                user_id=user_id,
+                inference_metadata=inference_metadata,
+            )
+            if visual_tb is not None:
+                return visual_tb
+            surface = _visual_fallback_rejection_detail(inference_metadata)
             empty_report = Stage3FlagReport(
                 source_doc_id=resolved_doc_id,
                 debit_sum=Decimal("0"),
@@ -987,7 +1275,7 @@ def ingest_trial_balance(
                 nature="probabilistic_miss",
                 crop_count=0,
                 repair_attempts=(),
-                rejection_reason=empty_report.rejection_reason,
+                rejection_reason=f"{empty_report.rejection_reason}{surface}",
                 failure_log_path=failure_log_path,
             ) from exc
 

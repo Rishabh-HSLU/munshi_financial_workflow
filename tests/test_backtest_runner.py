@@ -266,7 +266,7 @@ class BacktestRunnerTests(unittest.TestCase):
                         call_ai([], user_id="system", feature="F3")
                     provider.assert_called_once_with(
                         [], mock=False, model="command-a-vision-07-2025", max_output_tokens=8192,
-                        response_format=None,
+                        response_format=None, feature="F3",
                     )
             self.assertEqual(budget.spent, Decimal("2.125"))
             records = [json.loads(line) for line in ledger.read_text().splitlines()]
