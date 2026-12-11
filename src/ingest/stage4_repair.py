@@ -20,7 +20,7 @@ from typing import Literal
 from PIL import Image, ImageDraw
 import pymupdf
 
-from src.ai import AIGatewayError, call_ai, decode_json_response
+from src.ai import AIGatewayError, TableOCRError, call_ai, decode_json_response, parse_pdf_tables, table_ocr_enabled
 from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
 from src.engine.trial_balance import TrialBalance
 from src.ingest.stage1_geometry import (
@@ -31,7 +31,8 @@ from src.ingest.stage1_geometry import (
     extract_document_geometry,
     remove_color_ink_stamps,
 )
-from src.ingest.stage2_schema import ColumnSchema, map_column_schema
+from src.ingest.html_table_geometry import html_tables_to_geometry
+from src.ingest.stage2_schema import ColumnSchema, MetadataSheetError, SchemaMappingError, map_column_schema
 from src.ingest.stage3_reconcile import (
     AmountParseError,
     FlaggedBox,
@@ -887,6 +888,109 @@ def ingest_trial_balance(
     resolved_doc_id = source_doc_id.strip() or target.name
 
     geometry = extract_document_geometry(target, dpi=dpi)
+
+    use_table_ocr = (
+        target.suffix.lower() == ".pdf"
+        and allow_ai
+        and table_ocr_enabled()
+        and not bool(crop_cache)
+        and crop_cache_dir is None
+        and page_images is None
+    )
+
+    if use_table_ocr:
+        try:
+            det_schema = map_column_schema(
+                geometry,
+                user_id=user_id,
+                source_doc_id=resolved_doc_id,
+                cache=schema_cache,
+                cache_dir=schema_cache_dir,
+                allow_ai=False,
+            )
+            if inference_metadata is not None and not (financial_year_start and financial_year_end):
+                if det_schema.metadata.get("fy_assumed"):
+                    inference_metadata["fy_assumed"] = True
+            det_stage3 = reconcile_stage3(
+                geometry,
+                det_schema,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+            )
+            if isinstance(det_stage3, TrialBalance):
+                return det_stage3
+        except (MetadataSheetError, OpeningDifferenceError):
+            raise
+        except SchemaMappingError:
+            pass
+
+        try:
+            ocr_pages = parse_pdf_tables(target)
+            ocr_geometry = html_tables_to_geometry(ocr_pages, source_path=str(target))
+            if not ocr_geometry.pages:
+                raise MetadataSheetError("Table-OCR extracted no readable Trial Balance tables")
+            ocr_schema = map_column_schema(
+                ocr_geometry,
+                user_id=user_id,
+                source_doc_id=resolved_doc_id,
+                allow_ai=True,
+            )
+            if inference_metadata is not None and not (financial_year_start and financial_year_end):
+                if ocr_schema.metadata.get("fy_assumed"):
+                    inference_metadata["fy_assumed"] = True
+            ocr_stage3 = reconcile_stage3(
+                ocr_geometry,
+                ocr_schema,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+            )
+            if isinstance(ocr_stage3, TrialBalance):
+                return ocr_stage3
+            raise _fail_closed(
+                ocr_stage3,
+                layer="ai",
+                nature="probabilistic_miss",
+                crop_count=0,
+                repair_attempts=(),
+                rejection_reason=f"Table-OCR extracted grid failed exact Dr == Cr tie-out: {ocr_stage3.rejection_reason}",
+                failure_log_path=failure_log_path,
+            )
+        except (MetadataSheetError, OpeningDifferenceError, Stage4RepairError):
+            raise
+        except (TableOCRError, SchemaMappingError) as exc:
+            empty_report = Stage3FlagReport(
+                source_doc_id=resolved_doc_id,
+                debit_sum=Decimal("0"),
+                credit_sum=Decimal("0"),
+                debit_minus_credit=Decimal("0"),
+                printed_grand_total=None,
+                debit_minus_printed=None,
+                credit_minus_printed=None,
+                residual=Decimal("0"),
+                flagged_boxes=(),
+                candidate_lines=(),
+                table_end=None,
+                rejection_reason=f"Table-OCR ingestion failed: {exc}",
+                entity_name=(entity_name or target.stem).strip() or resolved_doc_id,
+                fy_start=financial_year_start,
+                fy_end=financial_year_end,
+            )
+            raise _fail_closed(
+                empty_report,
+                layer="ai",
+                nature="probabilistic_miss",
+                crop_count=0,
+                repair_attempts=(),
+                rejection_reason=empty_report.rejection_reason,
+                failure_log_path=failure_log_path,
+            ) from exc
+
     schema = map_column_schema(
         geometry,
         user_id=user_id,

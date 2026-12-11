@@ -42,7 +42,7 @@ from src.ingest.stage1_geometry import (
     PageGeometry,
     extract_document_geometry,
 )
-from src.ingest.stage2_schema import ColumnSchema, map_column_schema
+from src.ingest.stage2_schema import ColumnSchema, SchemaMappingError, map_column_schema
 from src.ingest.stage3_reconcile import FlaggedBox, Stage3FlagReport, reconcile_stage3
 
 
@@ -767,6 +767,11 @@ class Stage4RepairTests(unittest.TestCase):
             "AI_PROVIDER": "live",
             "AI_BASE_URL": "https://example.invalid/v1",
             "AI_API_KEY": "offline-test-key",
+            "AI_MODEL_F3": "command-a-vision-07-2025",
+            # Keep the mocked Vision envelope on the gateway path even when the
+            # shell exports a LlamaParse key or backend.
+            "LLAMA_CLOUD_API_KEY": "",
+            "PDF_OCR_BACKEND": "none",
             "USD_TO_INR_RATE": "85.00",
         }
         with patch.dict(os.environ, live_env), patch("src.ai.gateway.urllib.request.urlopen", return_value=FakeResp()) as req:
@@ -782,6 +787,69 @@ class Stage4RepairTests(unittest.TestCase):
         self.assertEqual([p["type"] for p in user_content], ["text", "image_url"])
         napc_geom = extract_document_geometry(napc_pdf)
         _assert_tight_png_crop(self, user_content[1]["image_url"]["url"], full_page_height=napc_geom.pages[0].height)
+
+    def test_table_ocr_fail_closed_raises_stage4_error_without_type_error(self) -> None:
+        from src.ai.table_ocr import TableOCRError
+
+        sample_pdf = FIXTURES / "multipage_trial_balance.pdf"
+        log_path = Path(self.temp.name) / "table_ocr_failures.jsonl"
+        unbalanced_html = (
+            "<table>"
+            "<tr><th>Particulars</th><th>Debit</th><th>Credit</th></tr>"
+            "<tr><td>Cash</td><td>100.00</td><td>0.00</td></tr>"
+            "<tr><td>Capital</td><td>0.00</td><td>90.00</td></tr>"
+            "<tr><td>Grand Total</td><td>100.00</td><td>100.00</td></tr>"
+            "</table>"
+        )
+        # Case 1: Table-OCR returns an unbalanced HTML table -> Stage3FlagReport -> _fail_closed raises Stage4RepairError.
+        real_map = map_column_schema
+        call_count = {"n": 0}
+
+        def map_side_effect(*args, **kwargs):
+            call_count["n"] += 1
+            if call_count["n"] == 1:
+                raise SchemaMappingError("force table-ocr")
+            return real_map(*args, **kwargs)
+
+        with (
+            patch("src.ingest.stage4_repair.table_ocr_enabled", return_value=True),
+            patch("src.ingest.stage4_repair.parse_pdf_tables", return_value=[(1, unbalanced_html)]),
+            patch("src.ingest.stage4_repair.map_column_schema", side_effect=map_side_effect),
+        ):
+            with self.assertRaises(Stage4RepairError) as ctx1:
+                ingest_trial_balance(
+                    sample_pdf,
+                    source_doc_id="ocr-unbalanced",
+                    financial_year_start=date(2025, 4, 1),
+                    financial_year_end=date(2026, 3, 31),
+                    failure_log_path=log_path,
+                )
+        rec1 = ctx1.exception.failure_record
+        self.assertEqual(rec1.layer, "ai")
+        self.assertEqual(rec1.nature, "probabilistic_miss")
+        self.assertEqual(rec1.crop_count, 0)
+        self.assertEqual(rec1.debit_sum, "100.00")
+        self.assertEqual(rec1.credit_sum, "90.00")
+        self.assertIn("Table-OCR extracted grid failed", rec1.rejection_reason)
+
+        # Case 2: parse_pdf_tables raises TableOCRError -> _fail_closed raises Stage4RepairError cleanly.
+        with (
+            patch("src.ingest.stage4_repair.table_ocr_enabled", return_value=True),
+            patch("src.ingest.stage4_repair.parse_pdf_tables", side_effect=TableOCRError("upstream 502")),
+            patch("src.ingest.stage4_repair.map_column_schema", side_effect=SchemaMappingError("force table-ocr")),
+        ):
+            with self.assertRaises(Stage4RepairError) as ctx2:
+                ingest_trial_balance(
+                    sample_pdf,
+                    source_doc_id="ocr-error",
+                    financial_year_start=date(2025, 4, 1),
+                    financial_year_end=date(2026, 3, 31),
+                    failure_log_path=log_path,
+                )
+        rec2 = ctx2.exception.failure_record
+        self.assertEqual(rec2.layer, "ai")
+        self.assertIn("upstream 502", rec2.rejection_reason)
+        self.assertEqual(len(log_path.read_text(encoding="utf-8").splitlines()), 2)
 
 
 if __name__ == "__main__":

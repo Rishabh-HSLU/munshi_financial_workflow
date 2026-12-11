@@ -917,8 +917,10 @@ class Stage2SchemaTests(unittest.TestCase):
         self.assertEqual(Decimal(rows[0]["inr_cost"]), Decimal("0"))
 
         # Verify live-mode request builds valid payload using gateway's active text model (mocked urlopen).
+        # Pin the Stage 2 model inside the test so a shell-exported AI_MODEL_STAGE2 cannot alter the envelope.
+        stage2_model = "command-a-03-2025"
         completion = {
-            "model": "command-a-plus-05-2026",
+            "model": stage2_model,
             "choices": [{"message": {"content": json.dumps(llm_payload, ensure_ascii=False)}}],
             "usage": {"prompt_tokens": 200, "completion_tokens": 100},
         }
@@ -937,13 +939,14 @@ class Stage2SchemaTests(unittest.TestCase):
             "AI_PROVIDER": "live",
             "AI_BASE_URL": "https://example.invalid/v1",
             "AI_API_KEY": "offline-test-key",
+            "AI_MODEL_STAGE2": stage2_model,
             "USD_TO_INR_RATE": "85.00",
         }
         with patch.dict(os.environ, live_env), patch("src.ai.gateway.urllib.request.urlopen", return_value=FakeResp()) as req:
             live_res = map_column_schema(hindi, user_id="offline", source_doc_id="h-live")
         self.assertEqual(live_res.schema_source, "command_a_live")
         body = json.loads(req.call_args.args[0].data)
-        self.assertEqual(body["model"], "command-a-plus-05-2026")
+        self.assertEqual(body["model"], stage2_model)
         self.assertEqual(body["response_format"], {"type": "json_object"})
 
     def test_column_schema_invariants_reject_invalid_construction(self):
@@ -966,6 +969,75 @@ class Stage2SchemaTests(unittest.TestCase):
                 particulars=(0.0, 100.0),
                 closing_dr=(100.0, 200.0),
             )
+
+    def test_stacked_rowspan_header_text_is_deduplicated_case_insensitively(self):
+        from src.ingest.stage2_schema import _build_excel_header_items
+
+        def _row(row_idx: int, values: list[str]) -> GeoRow:
+            cells = tuple(
+                GeoCell(
+                    text=val,
+                    x0=float(col * 120),
+                    y0=float(row_idx * 18),
+                    x1=float(col * 120 + 110),
+                    y1=float(row_idx * 18 + 16),
+                    conf=100.0,
+                    column_band=col,
+                    tokens=(
+                        GeoToken(
+                            text=val,
+                            x0=float(col * 120),
+                            y0=float(row_idx * 18),
+                            x1=float(col * 120 + 110),
+                            y1=float(row_idx * 18 + 16),
+                            conf=100.0,
+                            source_kind="excel",
+                        ),
+                    ),
+                )
+                for col, val in enumerate(values)
+                if val
+            )
+            return GeoRow(1, row_idx, (0.0, float(row_idx * 18), 600.0, float(row_idx * 18 + 16)), cells, 0.0)
+
+        band = (
+            _row(0, ["S.No", "Account Code", "Account Head Name", "Net Balance", "Net Balance"]),
+            _row(1, ["s.no", "account code", "account head name", "Debit(₹)", "Credit(₹)"]),
+        )
+        items = _build_excel_header_items(band)
+        self.assertIsNotNone(items)
+        assert items is not None
+        self.assertEqual(
+            [(item.text, role) for item, role in items],
+            [
+                ("S.No", "aux_sl_no"),
+                ("Account Code", "aux_code"),
+                ("Account Head Name", "particulars"),
+                ("Net Balance Debit(₹)", "closing_dr"),
+                ("Net Balance Credit(₹)", "closing_cr"),
+            ],
+        )
+
+        # Verify full deterministic Stage 2 fast-path succeeds at INR 0 on rowspan-duplicated headers.
+        rows = (
+            band[0],
+            band[1],
+            _row(2, ["1", "1101", "Cash", "100.00", "0.00"]),
+            _row(3, ["2", "3101", "Capital", "0.00", "100.00"]),
+        )
+        bands = tuple(
+            ColumnBand(ci, float(ci * 120), float(ci * 120 + 110), float(ci * 120 + 110), 4, is_numeric=(ci >= 3))
+            for ci in range(5)
+        )
+        geom = DocumentGeometry(
+            pages=(PageGeometry(1, 600.0, 100.0, "excel", None, (), rows, column_bands=bands),),
+            source_path="rowspan_tb.pdf",
+            file_format="pdf",
+        )
+        schema = map_column_schema(geom, user_id="offline", source_doc_id="rowspan", allow_ai=False)
+        self.assertEqual(schema.schema_source, "deterministic_fast_path")
+        self.assertEqual(schema.layout, "closing_pair")
+        self.assertEqual(schema.table_start, (1, 2))
 
 
 if __name__ == "__main__":

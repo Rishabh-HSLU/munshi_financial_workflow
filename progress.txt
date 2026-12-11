@@ -13,6 +13,7 @@
 - Ratchet iter 1 (2026-12-10): Stage 2 deterministic CY/PY, auxiliary and signed columns plus scientific-notation canonicalization; mock 8/41 -> 10/41 (TB042 5.00, TB044 4.75).
 
 # Ratchet Loop
-- [iter 1 keep] passed 8->10/41, avg 0.951200->1.189000 (2026-12-10T08:20:36Z)
-- [iter 1 keep] passed 10->11/41, avg 1.189000->1.304900 (2026-12-10T08:59:26Z)
 - [iter 1 keep] passed 3/10->6/10 (rate 0.300000->0.600000), avg 2.200000->3.100000 (2026-12-10T11:56:15Z)
+- [iter 1 flat] no improvement (5/10 rate=0.500000, avg=2.975000); reverted (2026-12-10T12:45:18Z)
+- [iter 2 reset] init.sh failed; reverted to 06365c5 (2026-12-10T13:08:55Z)
+- [iter 3 flat] no changes produced (exit=1) (2026-12-10T13:08:56Z)

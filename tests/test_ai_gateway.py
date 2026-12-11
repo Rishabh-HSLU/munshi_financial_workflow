@@ -341,6 +341,50 @@ class AIGatewayTests(unittest.TestCase):
         self.assertIn("raw_type=list", str(comp_ctx.exception))
         self.assertIn("raw_preview=", str(comp_ctx.exception))
 
+    def test_http_error_surfaces_sanitized_snippet_and_retry_after_reading_body_once(self):
+        os.environ.update(_live_f6_env())
+        secret = "cohere-secret-token-xyz"
+        os.environ["AI_API_KEY"] = secret
+        payload = {
+            "message": f"rate limited for Bearer {secret} " + ("x" * 260) + " TAIL_TRUNCATED",
+            "usage": {"prompt_tokens": 25, "completion_tokens": 5},
+        }
+        body_bytes = json.dumps(payload).encode("utf-8")
+
+        class SingleReadStream(io.BytesIO):
+            def __init__(self, data: bytes) -> None:
+                super().__init__(data)
+                self.read_calls = 0
+
+            def read(self, size: int | None = -1) -> bytes:
+                self.read_calls += 1
+                return super().read(size)
+
+        stream = SingleReadStream(body_bytes)
+        error = urllib.error.HTTPError(
+            "https://example.invalid/v1/chat/completions",
+            429,
+            "Too Many Requests",
+            {"retry-after": "17"},
+            stream,
+        )
+        with patch("src.ai.gateway.urllib.request.urlopen", side_effect=error):
+            with self.assertRaises(AIGatewayError) as ctx:
+                call_ai([], user_id="u", source_doc_id="d", feature="F6", max_output_tokens=256)
+
+        msg = str(ctx.exception)
+        self.assertEqual(stream.read_calls, 1)
+        self.assertIn("HTTP 429", msg)
+        self.assertIn("Retry-After=17", msg)
+        self.assertIn("detail=", msg)
+        self.assertNotIn(secret, msg)
+        self.assertNotIn("TAIL_TRUNCATED", msg)
+        self.assertIn("[REDACTED]", msg)
+        snippet = msg.split("detail=", 1)[1]
+        self.assertLessEqual(len(snippet), 200)
+        row = self.records()[0]
+        self.assertEqual((row["input_tokens"], row["output_tokens"]), (25, 5))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -226,7 +226,8 @@ class F6BatchingTests(unittest.TestCase):
         self.assertEqual(by_name["Y"].confidence, Decimal("0.85"))
 
     def test_batching_sends_at_most_20_ledgers_per_call_with_output_cap(self):
-        ledgers = {f"Ledger {index}": "" for index in range(95)}
+        total = F6_BATCH_LEDGERS * 2 + 15
+        ledgers = {f"Ledger {index}": "" for index in range(total)}
         calls = []
 
         def fake(messages, *, validate_response=None, **kwargs):
@@ -244,7 +245,7 @@ class F6BatchingTests(unittest.TestCase):
             )
         self.assertEqual(
             [len(call["chunk"]) for call in calls],
-            [F6_BATCH_LEDGERS] * 4 + [15],
+            [F6_BATCH_LEDGERS] * 2 + [15],
         )
         self.assertLessEqual(max(len(call["chunk"]) for call in calls), F6_BATCH_LEDGERS)
         self.assertEqual(
@@ -255,7 +256,7 @@ class F6BatchingTests(unittest.TestCase):
             [suggestion.ledger_name for suggestion in suggestions],
             list(ledgers),
         )
-        self.assertEqual(len(suggestions), 95)
+        self.assertEqual(len(suggestions), total)
 
     def test_chunk_response_missing_a_ledger_is_rejected(self):
         def fake(messages, *, validate_response=None, **kwargs):
@@ -391,13 +392,16 @@ class F6BatchRecoveryTests(unittest.TestCase):
         return list(json.loads(messages[1]["content"])["ledger_context"])
 
     def test_truncated_chunk_is_halved_and_recovered(self):
-        ledgers = {f"Ledger {index}": "" for index in range(45)}
+        half = F6_BATCH_LEDGERS // 2
+        other_half = F6_BATCH_LEDGERS - half
+        total = F6_BATCH_LEDGERS * 2 + 5
+        ledgers = {f"Ledger {index}": "" for index in range(total)}
         calls = []
 
         def fake(messages, *, validate_response=None, **kwargs):
             chunk = self._chunk_names(messages)
             calls.append(chunk)
-            if len(chunk) > 10:
+            if len(chunk) > half:
                 raise self._truncated()
             validate_response(_suggestion_response(chunk))
             return AIResponse("", "fake", 0, 900, "stop")
@@ -406,10 +410,13 @@ class F6BatchRecoveryTests(unittest.TestCase):
             suggestions = suggest_head_mappings(
                 ledgers, entity_type="company_schedule_iii", **IDENTITY
             )
-        self.assertEqual([len(chunk) for chunk in calls], [20, 10, 10, 20, 10, 10, 5])
+        self.assertEqual(
+            [len(chunk) for chunk in calls],
+            [F6_BATCH_LEDGERS, half, other_half, F6_BATCH_LEDGERS, half, other_half, 5],
+        )
         self.assertEqual([suggestion.ledger_name for suggestion in suggestions], list(ledgers))
         self.assertTrue(all(suggestion.head for suggestion in suggestions))
-        self.assertEqual(len(suggestions), 45)
+        self.assertEqual(len(suggestions), total)
 
     def test_max_tokens_finish_reason_is_also_split(self):
         calls = []
@@ -523,7 +530,7 @@ class F6BatchRecoveryTests(unittest.TestCase):
         with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
             with self.assertRaisesRegex(ValueError, "unapproved head"):
                 suggest_head_mappings(
-                    {f"Ledger {index}": "" for index in range(25)},
+                    {f"Ledger {index}": "" for index in range(F6_BATCH_LEDGERS + 5)},
                     entity_type="company_schedule_iii",
                     **IDENTITY,
                 )
@@ -553,11 +560,84 @@ class F6BatchRecoveryTests(unittest.TestCase):
         with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
             with self.assertRaisesRegex(ValueError, "JSON object"):
                 suggest_head_mappings(
-                    {f"Ledger {index}": "" for index in range(25)},
+                    {f"Ledger {index}": "" for index in range(F6_BATCH_LEDGERS + 5)},
                     entity_type="company_schedule_iii",
                     **IDENTITY,
                 )
         self.assertEqual(calls, [F6_BATCH_LEDGERS])
+
+    def test_tolerant_key_matching_avoids_top_up_on_dash_or_spacing_drift(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            calls.append(self._chunk_names(messages))
+            drifted = {
+                "Profession Tax - Employees": {
+                    "head": "Expenses", "sub_head": "General", "confidence": "0.90", "rationale": "Staff tax expense",
+                },
+                "Solid Waste Management": {
+                    "head": "Expenses", "sub_head": "General", "confidence": "0.88", "rationale": "Civic maintenance expense",
+                },
+            }
+            validate_response(json.dumps(drifted))
+            return AIResponse("", "fake", 0, 120, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            suggestions = suggest_head_mappings(
+                {"Profession Tax – Employees": "", "Solid Waste Management -": ""},
+                entity_type="company_schedule_iii",
+                **IDENTITY,
+            )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(
+            [s.ledger_name for s in suggestions],
+            ["Profession Tax – Employees", "Solid Waste Management -"],
+        )
+
+    def test_top_up_rounds_are_capped(self):
+        calls = []
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            chunk = self._chunk_names(messages)
+            calls.append(chunk)
+            validate_response(_suggestion_response(chunk[:1]))
+            return AIResponse("", "fake", 0, 100, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            with self.assertRaisesRegex(ValueError, "each input ledger name exactly once"):
+                suggest_head_mappings(
+                    {f"Alpha {i}": "" for i in range(5)},
+                    entity_type="company_schedule_iii",
+                    **IDENTITY,
+                )
+        self.assertEqual([len(c) for c in calls], [5, 4, 3])
+
+    def test_compact_ledger_context_strips_zero_side_noise(self):
+        captured = {}
+
+        def fake(messages, *, validate_response=None, **kwargs):
+            captured["ctx"] = json.loads(messages[1]["content"])["ledger_context"]
+            validate_response(_suggestion_response(list(captured["ctx"])))
+            return AIResponse("", "fake", 0, 100, "stop")
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            suggest_head_mappings(
+                {
+                    "Property Tax": "CY debit 0.00, credit 1005984.00",
+                    "Office Upkeep": "CY debit 4200, credit 0",
+                    "Custom Note": "credit",
+                },
+                entity_type="company_schedule_iii",
+                **IDENTITY,
+            )
+        self.assertEqual(
+            captured["ctx"],
+            {
+                "Property Tax": "Credit 1005984.00",
+                "Office Upkeep": "Debit 4200",
+                "Custom Note": "credit",
+            },
+        )
 
 
 class F6PurposeTests(unittest.TestCase):

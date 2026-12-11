@@ -21,6 +21,7 @@ ZERO = Decimal("0")
 MODEL_PRICES = {
     "command-a-vision-07-2025": (Decimal("0.0025"), Decimal("0.010")),
     "command-a-plus-05-2026": (Decimal("0.0025"), Decimal("0.010")),
+    "command-a-03-2025": (Decimal("0.0025"), Decimal("0.010")),
     "mock-model": (ZERO, ZERO),
 }
 
@@ -195,19 +196,46 @@ def _payload_usage(payload: object) -> tuple[int, int]:
     return 0, 0
 
 
-def _failed_request_usage(exc: BaseException) -> tuple[int, int]:
-    """Salvage billed token usage from a failed provider request when present."""
+def _read_error_body(exc: BaseException) -> bytes | None:
+    """Read an HTTP error body once when a readable response stream is attached."""
     reader = getattr(exc, "read", None)
     if not callable(reader):
-        return 0, 0
+        return None
     try:
         body = reader()
     except Exception:
-        return 0, 0
+        return None
     if not isinstance(body, (bytes, bytearray)):
+        return None
+    return bytes(body)
+
+
+def _extract_retry_after(exc: BaseException) -> str | None:
+    """Return a sanitized ``Retry-After`` header value when present on an HTTP error."""
+    headers = getattr(exc, "headers", None)
+    if headers is None:
+        return None
+    raw_retry: object = None
+    if hasattr(headers, "items"):
+        for key, val in headers.items():
+            if isinstance(key, str) and key.lower() == "retry-after":
+                raw_retry = val
+                break
+    elif hasattr(headers, "get"):
+        raw_retry = headers.get("Retry-After") or headers.get("retry-after")
+    if raw_retry is None:
+        return None
+    cleaned = _raw_preview(str(raw_retry), limit=64)
+    return cleaned or None
+
+
+def _failed_request_usage(exc: BaseException, *, body: bytes | None = None) -> tuple[int, int]:
+    """Salvage billed token usage from a failed provider request when present."""
+    raw = _read_error_body(exc) if body is None else body
+    if not raw:
         return 0, 0
     try:
-        payload = json.loads(bytes(body).decode("utf-8"))
+        payload = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError):
         return 0, 0
     return _payload_usage(payload)
@@ -243,11 +271,20 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
         with urllib.request.urlopen(req, timeout=120) as response:
             raw_bytes = response.read()
     except urllib.error.HTTPError as exc:
-        # The provider rejected the request but may still have billed (and
-        # reported) tokens in the error body; keep that partial usage.
-        input_tokens, output_tokens = _failed_request_usage(exc)
+        # Read the error body once so both token-usage salvaging and the
+        # sanitized error snippet see the stream before it is exhausted.
+        raw_body = _read_error_body(exc)
+        input_tokens, output_tokens = _failed_request_usage(exc, body=raw_body)
+        parts = [f"AI provider request failed: HTTP {exc.code}"]
+        retry_after = _extract_retry_after(exc)
+        if retry_after:
+            parts.append(f"Retry-After={retry_after}")
+        if raw_body:
+            snippet = _raw_preview(raw_body, limit=200)
+            if snippet:
+                parts.append(f"detail={snippet}")
         raise AIGatewayError(
-            f"AI provider request failed: HTTP {exc.code}",
+            "; ".join(parts),
             input_tokens=input_tokens, output_tokens=output_tokens,
         ) from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:

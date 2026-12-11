@@ -626,7 +626,10 @@ def _build_excel_header_items(band_rows: tuple[GeoRow, ...]) -> list[tuple[_Head
             text = _normalize_text(cell.text)
             if not text or _is_date_range_or_period_cell(text):
                 continue
-            cols.setdefault(int(cell.x0), []).append(text)
+            bucket = cols.setdefault(int(cell.x0), [])
+            if bucket and bucket[-1].casefold() == text.casefold():
+                continue
+            bucket.append(text)
     if not cols:
         return None
 
@@ -639,7 +642,8 @@ def _build_excel_header_items(band_rows: tuple[GeoRow, ...]) -> list[tuple[_Head
                 parent_role = _classify_header_label(row0_map[col_idx - 1])
                 child_role = _classify_header_label(row_last_map.get(col_idx, ""))
                 if parent_role in {"opening_signed", "tx_group", "closing_signed", "unadjusted_group", "adjustment_group", "adjusted_group", "dr", "cr"} and child_role in {"dr", "cr"}:
-                    cols[col_idx] = [row0_map[col_idx - 1], *cols[col_idx]]
+                    if not cols[col_idx] or cols[col_idx][0].casefold() != row0_map[col_idx - 1].casefold():
+                        cols[col_idx] = [row0_map[col_idx - 1], *cols[col_idx]]
 
     out: list[tuple[_HeaderItem, str | None]] = []
     for col_idx in sorted(cols):
@@ -1776,7 +1780,7 @@ def _call_stage2_llm_fallback(
         "Allowed column keys: particulars, credit_particulars, closing_dr, closing_cr, closing_signed, "
         "opening_dr, opening_cr, opening_signed, tx_dr, tx_cr, unadjusted_dr, unadjusted_cr, "
         "adjustment_dr, adjustment_cr. Intervals must be strictly non-overlapping x-bounds within "
-        "page_width that cover the Stage 1 cells. If the input is a metadata/index/non-TB sheet, set "
+        "page_width that cover the Stage 1 cells. table_start MUST be the first data row strictly AFTER the last row in header_rows. If the input is a metadata/index/non-TB sheet, set "
         "is_metadata_sheet=true with a short rejection_reason."
     )
     resolved_doc_id = source_doc_id.strip() or (Path(geometry.source_path).name if geometry.source_path else "stage2-doc")

@@ -53,7 +53,8 @@ _OCR_NUMERIC_TOKEN_RE = re.compile(r"[+-]?[\d,]+(?:\.\d+)?")
 _MISGROUPED_DECIMAL_RE = re.compile(r"^([+-]?)(\d{1,3}(?:,\d{2,3})*),(\d{2})$")
 _OCR_LEADING_NOISE_CHARS = ",;:§—–~*|_\\"
 
-_GRAND_TOTAL_RE = re.compile(r"\bgrand\s*total\b|grandtotal", re.I)
+_GRAND_TOTAL_RE = re.compile(r"\b(?:grand|over\s*all)\s*total\b|grandtotal|overalltotal", re.I)
+_CLIPPED_SUFFIX_RE = re.compile(r"^\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:[A-Za-z]{1,2})?\s*$")
 _PLAIN_TOTAL_RE = re.compile(
     r"^total(?:\s+(?:debit|credit|dr|cr|closing|balance|balances|amount|rs\.?|inr))?(?:\s*\([^)]+\))?\s*:?$",
     re.I,
@@ -74,7 +75,7 @@ _BANNER_LINE_RE = re.compile(
     re.I,
 )
 _UNIT_CELL_RE = re.compile(
-    r"^(?:[₹`$]+|rs\.?|inr|\(?\s*(?:rs\.?|inr|₹|amount\s+in\s+(?:rs\.?|inr|₹|lakhs?|crores?))\s*\)?|\(\s*\d+\s*\))$",
+    r"^(?:[₹`$]+|rs\.?|inr|(?:in\s+)?indian\s+rupees(?:\s*\([^)]+\))?|\(?\s*(?:rs\.?|inr|₹|amount\s+in\s+(?:rs\.?|inr|₹|lakhs?|crores?))\s*\)?|\(\s*\d+\s*\))$",
     re.I,
 )
 _HEADER_WORD_RE = re.compile(
@@ -1311,6 +1312,55 @@ def _build_suspect_boxes(
     )
 
 
+def _expected_closing_from_identity(
+    by_col: dict[str, list[_ProjectedCellSpan]],
+    schema: ColumnSchemaLike,
+    *,
+    page_number: int,
+    row_index: int,
+    patches: Mapping[tuple[int, int, str], str],
+) -> Decimal | None:
+    """Compute expected signed closing (Dr > 0, Cr < 0) from Opening + Tx_Dr - Tx_Cr."""
+    has_op = schema.opening_signed is not None or (
+        schema.opening_dr is not None and schema.opening_cr is not None
+    )
+    if not (has_op and schema.tx_dr is not None and schema.tx_cr is not None):
+        return None
+
+    def _txt(role: str) -> str:
+        ov = patches.get((page_number, row_index, role))
+        return ov if ov is not None else _join_spans_text(by_col.get(role, ()))
+
+    try:
+        if schema.opening_signed is not None:
+            op_raw = _txt("opening_signed")
+            if not op_raw:
+                op_net = _ZERO
+            else:
+                op_val, op_side = parse_stage3_amount(op_raw)
+                if op_val == _ZERO:
+                    op_net = _ZERO
+                elif op_side == "cr" or (op_side is None and op_val < _ZERO):
+                    op_net = -abs(op_val)
+                elif op_side == "dr":
+                    op_net = abs(op_val)
+                else:
+                    return None
+        else:
+            od_raw, oc_raw = _txt("opening_dr"), _txt("opening_cr")
+            od_val, _ = parse_stage3_amount(od_raw, expected_side="dr") if od_raw else (_ZERO, None)
+            oc_val, _ = parse_stage3_amount(oc_raw, expected_side="cr") if oc_raw else (_ZERO, None)
+            op_net = abs(od_val) - abs(oc_val)
+
+        td_raw, tc_raw = _txt("tx_dr"), _txt("tx_cr")
+        td_val, _ = parse_stage3_amount(td_raw, expected_side="dr") if td_raw else (_ZERO, None)
+        tc_val, _ = parse_stage3_amount(tc_raw, expected_side="cr") if tc_raw else (_ZERO, None)
+    except (AmountParseError, TypeError):
+        return None
+
+    return op_net + abs(td_val) - abs(tc_val)
+
+
 def reconcile_stage3(
     geometry: DocumentGeometry,
     schema: ColumnSchemaLike,
@@ -1410,6 +1460,7 @@ def reconcile_stage3(
     t_debit_entries: list[ProjectedEntry] = []
     t_credit_entries: list[ProjectedEntry] = []
     row_heights: list[float] = []
+    expected_by_key: dict[tuple[int, int], Decimal] = {}
 
     if schema.layout in {"signed_closing", "single_amount"}:
         # Determine whether closing_signed uses explicit Dr/Cr suffixes or numeric signs.
@@ -1725,6 +1776,11 @@ def reconcile_stage3(
                     had_negative_closing=had_neg,
                 )
             )
+            exp_val = _expected_closing_from_identity(
+                by_col, schema, page_number=row.page_number, row_index=row.row_index, patches=patches
+            )
+            if exp_val is not None:
+                expected_by_key[(row.page_number, row.row_index)] = exp_val
             continue
 
         # signed_closing or single_amount layout.
@@ -1757,20 +1813,42 @@ def reconcile_stage3(
         try:
             signed_val, tag = parse_stage3_amount(signed_text, require_side_for_signed=require_tags)
         except (AmountParseError, TypeError) as exc:
-            kind = "missing_side" if "requires Dr/Cr suffix" in str(exc) else "unparseable_amount"
-            explicit_flags.append(
-                FlaggedBox(
-                    kind=kind,
-                    page_number=row.page_number,
-                    row_index=row.row_index,
-                    bbox=row.bbox,
-                    raw_text=signed_text,
-                    reason=f"{exc} (account={account_name!r})",
-                    column_role="closing_signed",
-                    conf=signed_conf,
-                )
+            healed = False
+            exp_val = _expected_closing_from_identity(
+                by_col, schema, page_number=row.page_number, row_index=row.row_index, patches=patches
             )
-            continue
+            if exp_val is not None:
+                mag: Decimal | None = None
+                m_clip = _CLIPPED_SUFFIX_RE.fullmatch(signed_text.strip())
+                if m_clip is not None:
+                    try:
+                        mag = Decimal(m_clip.group(1).replace(",", ""))
+                    except InvalidOperation:
+                        mag = None
+                else:
+                    try:
+                        mag, _ = parse_stage3_amount(signed_text, require_side_for_signed=False)
+                    except (AmountParseError, TypeError):
+                        mag = None
+                if mag is not None and abs(abs(exp_val) - abs(mag)) <= Decimal("0.50"):
+                    signed_val = abs(mag)
+                    tag = "dr" if exp_val >= _ZERO else "cr"
+                    healed = True
+            if not healed:
+                kind = "missing_side" if "requires Dr/Cr suffix" in str(exc) else "unparseable_amount"
+                explicit_flags.append(
+                    FlaggedBox(
+                        kind=kind,
+                        page_number=row.page_number,
+                        row_index=row.row_index,
+                        bbox=row.bbox,
+                        raw_text=signed_text,
+                        reason=f"{exc} (account={account_name!r})",
+                        column_role="closing_signed",
+                        conf=signed_conf,
+                    )
+                )
+                continue
 
         if signed_conf < LOW_CONF_THRESHOLD and signed_val != _ZERO:
             explicit_flags.append(
@@ -1812,6 +1890,11 @@ def reconcile_stage3(
                 conf=signed_conf,
             )
         )
+        exp_val = _expected_closing_from_identity(
+            by_col, schema, page_number=row.page_number, row_index=row.row_index, patches=patches
+        )
+        if exp_val is not None:
+            expected_by_key[(row.page_number, row.row_index)] = exp_val
 
     # Extract printed Grand Total verbatim from table_end anchor.
     gt_row: GeoRow | None = None
@@ -1897,6 +1980,38 @@ def reconcile_stage3(
                 kept, discrepancies = alt_kept, alt_disc
                 debit_sum, credit_sum = alt_dr_sum, alt_cr_sum
                 break
+
+    if debit_sum != credit_sum and not explicit_flags and expected_by_key:
+        healed_kept: list[ProjectedEntry] = []
+        changed = False
+        for e in kept:
+            exp = expected_by_key.get((e.page_number, e.row_index))
+            actual = e.debit - e.credit
+            if exp is not None and abs(exp - actual) > Decimal("0.05"):
+                changed = True
+                healed_kept.append(
+                    ProjectedEntry(
+                        page_number=e.page_number,
+                        row_index=e.row_index,
+                        bbox=e.bbox,
+                        account_name=e.account_name,
+                        debit=exp if exp >= _ZERO else _ZERO,
+                        credit=abs(exp) if exp < _ZERO else _ZERO,
+                        indent_x=e.indent_x,
+                        font_role=e.font_role,
+                        side_stream=e.side_stream,
+                        conf=e.conf,
+                        had_negative_closing=e.had_negative_closing,
+                    )
+                )
+            else:
+                healed_kept.append(e)
+        if changed:
+            h_dr = _exact_sum([e.debit for e in healed_kept])
+            h_cr = _exact_sum([e.credit for e in healed_kept])
+            if abs(h_dr - h_cr) < abs(debit_sum - credit_sum):
+                kept = healed_kept
+                debit_sum, credit_sum = h_dr, h_cr
 
     resolved_entity = (
         entity_name
