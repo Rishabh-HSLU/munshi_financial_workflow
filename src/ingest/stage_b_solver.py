@@ -722,6 +722,8 @@ def solve_extracted_table(
             return True
         if dr_s == gt[0] and cr_s == gt[1]:
             return True
+        # Whole-rupee rounded Grand Total display (e.g. municipal ERPs): allow <= ₹1.00 display
+        # rounding ONLY when ledger lines already balance exactly (dr_s == cr_s > 0).
         if dr_s == cr_s and gt[0] == gt[1] and gt[0] == gt[0].to_integral_value():
             return abs(dr_s - gt[0]) <= _MAX_SUBTREE_ROUNDING_DRIFT
         return False
@@ -908,3 +910,158 @@ def apply_row_corrections(
         printed_grand_total=table.printed_grand_total,
         starts_with_brought_forward=table.starts_with_brought_forward,
     )
+
+
+def build_review_draft(
+    table: ExtractedTable,
+    *,
+    error: BaseException,
+    entity_name: str | None = None,
+    fy_start: date | None = None,
+    fy_end: date | None = None,
+) -> dict[str, object]:
+    """Build a structured, UI-ready CA review payload from a failed Stage B extraction.
+
+    Preserves all extracted candidate rows and pinpoints exact flagged rows (page number,
+    account name, reason, delta) so the UI can render the PDF side-by-side and let a CA
+    resolve 1-2 OCR digits or cropped Dr/Cr tags without losing the rest of the table.
+    """
+    from src.engine.suspense_validator import OpeningDifferenceError as _OpDiffErr
+
+    resolved_entity = (entity_name or table.entity_name or "").strip() or None
+    r_fy_start = (fy_start or table.fy_start).isoformat() if (fy_start or table.fy_start) else None
+    r_fy_end = (fy_end or table.fy_end).isoformat() if (fy_end or table.fy_end) else None
+
+    if isinstance(error, _OpDiffErr):
+        return {
+            "status": "hard_integrity_block",
+            "blocker_type": "opening_difference",
+            "plain_english_summary": (
+                "This Trial Balance contains an unreconciled 'Difference in Opening Balances' line. "
+                "Fix the opening balances in your accounting software before generating a Balance Sheet."
+            ),
+            "entity_name": resolved_entity,
+            "fy_start": r_fy_start,
+            "fy_end": r_fy_end,
+            "debit_sum": "0",
+            "credit_sum": "0",
+            "diff": "0",
+            "rows": [],
+            "flagged_rows": [],
+        }
+
+    if isinstance(error, TruncatedTrialBalanceError):
+        return {
+            "status": "hard_integrity_block",
+            "blocker_type": "truncated_brought_forward",
+            "plain_english_summary": (
+                "Page 1 starts with 'Brought Forward', which means earlier pages are missing. "
+                "Upload the complete PDF including page 1."
+            ),
+            "entity_name": resolved_entity,
+            "fy_start": r_fy_start,
+            "fy_end": r_fy_end,
+            "debit_sum": "0",
+            "credit_sum": "0",
+            "diff": "0",
+            "rows": [],
+            "flagged_rows": [],
+        }
+
+    mismatches = find_identity_mismatches(table)
+    mismatch_by_idx = {m.row_index: m for m in mismatches}
+    use_comparative = not _has_any_closing(table.rows) and _has_comparative(table.rows)
+
+    ui_rows: list[dict[str, object]] = []
+    flagged_rows: list[dict[str, object]] = []
+    dr_total = _ZERO
+    cr_total = _ZERO
+    has_cropped_side = False
+
+    for idx, row in enumerate(table.rows):
+        name = " ".join((row.account_name or "").split()).strip()
+        if not name or row.row_kind in ("header", "other", "bf", "cf"):
+            continue
+        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(name):
+            break
+        if _BROUGHT_FORWARD_RE.search(name) or _CARRIED_FORWARD_RE.search(name):
+            continue
+
+        cl_dr = _ZERO
+        cl_cr = _ZERO
+        needs_side = False
+        parse_note: str | None = None
+        try:
+            if use_comparative:
+                c_dr_val, _, _ = parse_decimal_cell(row.comparative_dr, expected_side="dr")
+                c_cr_val, _, _ = parse_decimal_cell(row.comparative_cr, expected_side="cr")
+                cl_dr, cl_cr = abs(c_dr_val), abs(c_cr_val)
+            else:
+                cl_dr, cl_cr, cl_unsigned = _parse_closing(row)
+                if cl_unsigned is not None and cl_unsigned > _ZERO:
+                    needs_side = True
+                    has_cropped_side = True
+                    cl_dr = cl_unsigned
+                    parse_note = "Cropped/missing Dr or Cr tag — choose Debit or Credit"
+        except StageBSolverError as parse_exc:
+            parse_note = f"Unreadable amount: {parse_exc}"
+
+        mm = mismatch_by_idx.get(idx)
+        flag_reason = parse_note
+        delta_str: str | None = None
+        if mm is not None:
+            flag_reason = f"Opening + Tx Dr - Tx Cr != Closing (off by {mm.delta})"
+            delta_str = str(mm.delta)
+
+        is_flagged = flag_reason is not None
+        dr_total += cl_dr
+        cr_total += cl_cr
+        entry = {
+            "row_index": idx,
+            "page_number": row.page_number,
+            "account_name": name,
+            "row_kind": row.row_kind,
+            "debit": str(cl_dr),
+            "credit": str(cl_cr),
+            "needs_side_choice": needs_side,
+            "flagged": is_flagged,
+            "flag_reason": flag_reason,
+        }
+        ui_rows.append(entry)
+        if is_flagged:
+            flagged_rows.append(
+                {
+                    "row_index": idx,
+                    "page_number": row.page_number,
+                    "account_name": name,
+                    "reason": flag_reason,
+                    "delta": delta_str,
+                }
+            )
+
+    err_dr = getattr(error, "debit_sum", None)
+    err_cr = getattr(error, "credit_sum", None)
+    final_dr = err_dr if err_dr is not None else dr_total
+    final_cr = err_cr if err_cr is not None else cr_total
+    diff = final_dr - final_cr
+    blocker_type = "cropped_dr_cr" if has_cropped_side else "tie_out_mismatch"
+    if has_cropped_side:
+        summary = "One or more rows have a cropped Dr/Cr tag. Choose Debit or Credit on the highlighted rows to balance."
+    elif diff == _ZERO:
+        summary = "Extracted rows balance (Dr == Cr), but differ from the printed Grand Total. Verify the highlighted rows or confirm."
+    else:
+        summary = f"Extracted rows are off by {abs(diff)} (Dr {final_dr} vs Cr {final_cr}). Review the highlighted rows against the PDF."
+
+    return {
+        "status": "needs_ca_review",
+        "blocker_type": blocker_type,
+        "plain_english_summary": summary,
+        "entity_name": resolved_entity,
+        "fy_start": r_fy_start,
+        "fy_end": r_fy_end,
+        "debit_sum": str(final_dr),
+        "credit_sum": str(final_cr),
+        "diff": str(diff),
+        "rows": ui_rows,
+        "flagged_rows": flagged_rows,
+    }

@@ -238,5 +238,191 @@ class StageABWiringTests(unittest.TestCase):
                 stage4_repair.ingest_trial_balance("TB020.pdf")
 
 
+    def test_cropped_dr_cr_error_with_none_sums_populates_review_draft_without_type_error(self) -> None:
+        p1 = _make_page(1, src="scanned")
+        triage = DocumentTriage(
+            source_path="TB011.pdf",
+            total_pages=1,
+            pages=(p1,),
+            segments=(
+                TBSegment(
+                    segment_index=0,
+                    page_numbers=(1,),
+                    pages=(p1,),
+                    entity_hint="Cropped Corp",
+                    fy_start=date(2024, 4, 1),
+                    fy_end=date(2025, 3, 31),
+                    has_grand_total=False,
+                    starts_with_brought_forward=False,
+                    route="vision_stage_b",
+                ),
+            ),
+            primary_index=0,
+            multi_tb_kind="single",
+        )
+        fake_seg_res = SegmentExtractionResult(
+            table=ExtractedTable(
+                entity_name="Cropped Corp",
+                rows=(
+                    ExtractedRow("Cash", page_number=1, closing_signed="500.00"),
+                    ExtractedRow("Capital", page_number=1, closing_cr="500.00"),
+                ),
+            ),
+            pages=(PageExtractionResult(page_number=1, rows=()),),
+            extractor_name="gemini-3.5-flash-lite",
+            model_name="gemini-3.5-flash-lite",
+            total_input_tokens=100,
+            total_output_tokens=50,
+            total_latency_s=1.0,
+        )
+        meta: dict[str, object] = {}
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "live"}),
+            patch.object(stage4_repair, "triage_pdf", return_value=triage),
+            patch.object(stage4_repair, "extract_segment_with_vision", return_value=fake_seg_res),
+        ):
+            with self.assertRaises(stage4_repair.Stage4RepairError):
+                stage4_repair.ingest_trial_balance("TB011.pdf", inference_metadata=meta)
+
+        self.assertIn("review_draft", meta)
+        draft = meta["review_draft"]
+        assert isinstance(draft, dict)
+        self.assertEqual(draft["status"], "needs_ca_review")
+        self.assertEqual(draft["blocker_type"], "cropped_dr_cr")
+        self.assertEqual(len(draft["rows"]), 2)
+        self.assertEqual(len(draft["flagged_rows"]), 1)
+        self.assertEqual(draft["flagged_rows"][0]["account_name"], "Cash")
+
+    def test_failed_reread_preserves_initial_extraction_and_populates_review_draft(self) -> None:
+        p1 = _make_page(1, src="scanned")
+        triage = DocumentTriage(
+            source_path="TB012.pdf",
+            total_pages=1,
+            pages=(p1,),
+            segments=(
+                TBSegment(
+                    segment_index=0,
+                    page_numbers=(1,),
+                    pages=(p1,),
+                    entity_hint="Reread Corp",
+                    fy_start=date(2024, 4, 1),
+                    fy_end=date(2025, 3, 31),
+                    has_grand_total=False,
+                    starts_with_brought_forward=False,
+                    route="vision_stage_b",
+                ),
+            ),
+            primary_index=0,
+            multi_tb_kind="single",
+        )
+        fake_seg_res = SegmentExtractionResult(
+            table=ExtractedTable(
+                entity_name="Reread Corp",
+                rows=(
+                    ExtractedRow("Cash", page_number=1, opening="100.00 Dr", tx_dr="400.00", tx_cr="0.00", closing_dr="521.00"),
+                    ExtractedRow("Capital", page_number=1, opening="500.00 Cr", tx_dr="0.00", tx_cr="0.00", closing_cr="500.00"),
+                ),
+            ),
+            pages=(PageExtractionResult(page_number=1, rows=()),),
+            extractor_name="gemini-3.5-flash-lite",
+            model_name="gemini-3.5-flash-lite",
+            total_input_tokens=100,
+            total_output_tokens=50,
+            total_latency_s=1.0,
+        )
+        meta: dict[str, object] = {}
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "live"}),
+            patch.object(stage4_repair, "triage_pdf", return_value=triage),
+            patch.object(stage4_repair, "extract_segment_with_vision", return_value=fake_seg_res),
+            patch.object(
+                stage4_repair,
+                "repair_segment_identity_mismatches",
+                side_effect=stage4_repair.VisionExtractionError("reread truncated"),
+            ),
+        ):
+            with self.assertRaises(stage4_repair.Stage4RepairError) as ctx:
+                stage4_repair.ingest_trial_balance("TB012.pdf", inference_metadata=meta)
+
+        self.assertIn("521.00", str(ctx.exception))
+        draft = meta["review_draft"]
+        assert isinstance(draft, dict)
+        self.assertEqual(draft["status"], "needs_ca_review")
+        self.assertEqual(draft["diff"], "21.00")
+        self.assertEqual(draft["flagged_rows"][0]["account_name"], "Cash")
+
+
+    def test_tier2_llamaparse_cascade_rescues_failed_primary_vision_tieout(self) -> None:
+        p1 = _make_page(1, src="scanned")
+        triage = DocumentTriage(
+            source_path="TB024clean.pdf",
+            total_pages=1,
+            pages=(p1,),
+            segments=(
+                TBSegment(
+                    segment_index=0,
+                    page_numbers=(1,),
+                    pages=(p1,),
+                    entity_hint="Cascade Corp",
+                    fy_start=date(2024, 4, 1),
+                    fy_end=date(2025, 3, 31),
+                    has_grand_total=True,
+                    starts_with_brought_forward=False,
+                    route="vision_stage_b",
+                ),
+            ),
+            primary_index=0,
+            multi_tb_kind="single",
+        )
+        bad_primary = SegmentExtractionResult(
+            table=ExtractedTable(
+                entity_name="Cascade Corp",
+                rows=(
+                    ExtractedRow("Cash", page_number=1, closing_dr="500.00"),
+                    ExtractedRow("Capital", page_number=1, closing_cr="521.00"),
+                ),
+            ),
+            pages=(PageExtractionResult(page_number=1, rows=()),),
+            extractor_name="gemini-3.5-flash-lite",
+            model_name="gemini-3.5-flash-lite",
+            total_input_tokens=100,
+            total_output_tokens=50,
+            total_latency_s=1.0,
+        )
+        good_fallback = SegmentExtractionResult(
+            table=ExtractedTable(
+                entity_name="Cascade Corp",
+                fy_start=date(2024, 4, 1),
+                fy_end=date(2025, 3, 31),
+                rows=(
+                    ExtractedRow("Cash", page_number=1, closing_dr="500.00"),
+                    ExtractedRow("Capital", page_number=1, closing_cr="500.00"),
+                ),
+            ),
+            pages=(PageExtractionResult(page_number=1, rows=()),),
+            extractor_name="llamaparse-agentic",
+            model_name="llamaparse:agentic+gemini-3.5-flash-lite",
+            total_input_tokens=60,
+            total_output_tokens=40,
+            total_latency_s=1.5,
+        )
+
+        def _fake_extract(pdf_source, tr, *, extractor_name="auto", **kwargs):
+            if extractor_name == "llamaparse-agentic":
+                return good_fallback
+            return bad_primary
+
+        meta: dict[str, object] = {}
+        with (
+            patch.dict(os.environ, {"AI_PROVIDER": "live", "LLAMA_CLOUD_API_KEY": "llx-test", "STAGE_B_EXTRACTOR": "gemini-3.5-flash-lite"}),
+            patch.object(stage4_repair, "triage_pdf", return_value=triage),
+            patch.object(stage4_repair, "extract_segment_with_vision", side_effect=_fake_extract),
+        ):
+            tb = stage4_repair.ingest_trial_balance("TB024clean.pdf", inference_metadata=meta)
+
+        self.assertEqual(tb.header.entity_name, "Cascade Corp")
+        self.assertEqual(len(tb.lines), 2)
+        self.assertEqual(meta["stage_b"]["fallback_extractor"], "llamaparse-agentic")
+
 if __name__ == "__main__":
     unittest.main()

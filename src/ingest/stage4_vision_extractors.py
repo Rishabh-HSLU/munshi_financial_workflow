@@ -32,7 +32,7 @@ from typing import Any, Callable, Iterator, Protocol
 
 from PIL import Image
 
-from src.ai import AIGatewayError, AIResponse, call_ai, decode_json_response
+from src.ai import AIGatewayError, AIResponse, TableOCRError, call_ai, decode_json_response, parse_pdf_tables
 from src.ingest.stage_a_triage import DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise
 from src.ingest.stage_b_solver import ExtractedRow, ExtractedTable, IdentityMismatch, apply_row_corrections
 
@@ -56,6 +56,17 @@ EXTRACTOR_PRESETS: dict[str, tuple[str | None, str | None]] = {
     "cohere-vision": ("command-a-vision-07-2025", "cohere"),
     "command-a-vision-07-2025": ("command-a-vision-07-2025", "cohere"),
 }
+
+LLAMAPARSE_TIERS: dict[str, str] = {
+    "llamaparse": "agentic",
+    "llamaparse-agentic": "agentic",
+    "llamaparse-agentic-plus": "agentic_plus",
+    "llamaparse-cost-effective": "cost_effective",
+}
+
+
+def is_llamaparse_extractor(name: str | None) -> bool:
+    return (name or "").strip().lower() in LLAMAPARSE_TIERS
 
 _RETRYABLE_STATUS_RE = re.compile(r"\bHTTP\s+(429|500|502|503|504)\b", re.I)
 _RETRY_AFTER_RE = re.compile(r"Retry-After\s*=\s*(\d+(?:\.\d+)?)", re.I)
@@ -577,6 +588,15 @@ def extract_segment_with_vision(
     segment: TBSegment = triage.segments[idx]
     page_by_num: dict[int, PageTriage] = {p.page_number: p for p in triage.pages}
 
+    if extractor is None and is_llamaparse_extractor(extractor_name):
+        return _extract_segment_with_llamaparse(
+            pdf_source,
+            segment,
+            extractor_name=extractor_name,
+            source_doc_id=source_doc_id,
+            user_id=user_id,
+        )
+
     active_extractor = extractor or get_vision_extractor(extractor_name)
     doc_id = source_doc_id or (Path(pdf_source).stem if isinstance(pdf_source, (str, Path)) else "upload")
 
@@ -793,3 +813,244 @@ def repair_segment_identity_mismatches(
 
     patched = apply_row_corrections(table, corrections)
     return patched, repaired_pages, extra_in, extra_out
+
+
+_MARKDOWN_STRUCTURER_SYSTEM_PROMPT = """You are a forensic Indian Chartered Accountant Trial Balance parser.
+You are given the OCR-extracted Markdown/HTML tables for ONE page of a Trial Balance (from LlamaParse OCRia-1).
+Convert every visible Trial Balance row on this page into the exact JSON schema requested.
+
+HARD RULES (NEVER VIOLATE):
+1. Do NOT perform arithmetic, invent missing numbers, or force totals to balance.
+2. Preserve EVERY ledger row, group/subtotal row, Brought Forward row, Carried Forward row, and Grand Total row in exact top-to-bottom order.
+3. Preserve account names verbatim, including "Difference in Opening Balances", "Opening Difference", or "Suspense" — NEVER omit or rename them.
+4. Copy numeric cells as raw strings exactly as printed (keep commas, decimals, parentheses, minus signs, and Dr/Cr suffixes). Use null for empty cells.
+5. Set "is_bold": true for bold/header/parent rows (e.g. **Name** or <b>/<th>) and set "indent_level" (0, 1, 2) from leading indentation or hierarchy cues when visible.
+6. Column mapping:
+   - "opening": single signed/tagged Opening Balance column if only one Opening column; otherwise "opening_dr" and "opening_cr".
+   - "tx_dr" / "tx_cr": Period / Transactions Debit and Credit columns (if present).
+   - "closing_dr" / "closing_cr": Primary Closing Balance Debit and Credit columns (for 2-column TBs, Debit -> "closing_dr", Credit -> "closing_cr").
+   - "closing_signed": single Closing Balance column when Closing is not split into Dr/Cr.
+   - "comparative_dr" / "comparative_cr": Previous Year / Comparative Debit and Credit columns (if present).
+7. Return ONLY a single valid JSON object with NO markdown fences and NO prose outside JSON."""
+
+
+def _call_text_structurer(
+    markdown_text: str,
+    *,
+    page_number: int,
+    band_note: str,
+    model_name: str,
+    source_doc_id: str,
+    user_id: str,
+) -> tuple[AIResponse, float]:
+    user_prompt = (
+        _USER_PROMPT_TEMPLATE.format(page_number=page_number, band_note=band_note)
+        + "\n\nOCR MARKDOWN/HTML FOR THIS PAGE:\n"
+        + markdown_text
+    )
+    messages = [
+        {"role": "system", "content": _MARKDOWN_STRUCTURER_SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+    t0 = time.perf_counter()
+    with _scoped_extractor_env(model_name):
+        try:
+            resp = call_ai(
+                messages,
+                task_name=f"stage_b_llamaparse_struct_p{page_number}",
+                model_override=model_name,
+                temperature=0.0,
+                max_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+                response_format={"type": "json_object"},
+                source_doc_id=source_doc_id or "stage_b_llamaparse",
+                user_id=user_id,
+            )
+        except AIGatewayError as exc:
+            raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {exc}") from exc
+    return resp, time.perf_counter() - t0
+
+
+def _structure_markdown_page_with_ai(
+    markdown_text: str,
+    *,
+    page_number: int,
+    source_doc_id: str,
+    user_id: str,
+    structurer_model: str,
+) -> PageExtractionResult:
+    if not markdown_text.strip():
+        return PageExtractionResult(page_number=page_number, rows=(), model_name=f"llamaparse+{structurer_model}")
+
+    resp, elapsed = _call_text_structurer(
+        markdown_text,
+        page_number=page_number,
+        band_note="",
+        model_name=structurer_model,
+        source_doc_id=source_doc_id,
+        user_id=user_id,
+    )
+    truncated = str(resp.finish_reason or "").lower() == "length"
+    if not truncated:
+        try:
+            parsed = parse_page_extraction_payload(resp.content, page_number=page_number)
+            return PageExtractionResult(
+                page_number=page_number,
+                rows=parsed.rows,
+                entity_name=parsed.entity_name,
+                fy_start=parsed.fy_start,
+                fy_end=parsed.fy_end,
+                printed_grand_total=parsed.printed_grand_total,
+                starts_with_brought_forward=parsed.starts_with_brought_forward,
+                input_tokens=resp.input_tokens,
+                output_tokens=resp.output_tokens,
+                model_name=f"llamaparse+{resp.model_name or structurer_model}",
+                latency_s=elapsed,
+                split_retries=0,
+            )
+        except (ValueError, VisionExtractionError):
+            truncated = True
+
+    lines = markdown_text.splitlines()
+    if len(lines) < 6:
+        raise VisionExtractionError(f"Page {page_number}: LlamaParse structuring returned invalid JSON")
+    mid = len(lines) // 2
+    overlap = min(3, mid)
+    top_md = "\n".join(lines[: mid + overlap])
+    bot_md = "\n".join(lines[max(0, mid - overlap) :])
+
+    top_resp, top_elapsed = _call_text_structurer(
+        top_md,
+        page_number=page_number,
+        band_note=" (TOP HALF ONLY)",
+        model_name=structurer_model,
+        source_doc_id=source_doc_id,
+        user_id=user_id,
+    )
+    bot_resp, bot_elapsed = _call_text_structurer(
+        bot_md,
+        page_number=page_number,
+        band_note=" (BOTTOM HALF ONLY)",
+        model_name=structurer_model,
+        source_doc_id=source_doc_id,
+        user_id=user_id,
+    )
+    try:
+        top_parsed = parse_page_extraction_payload(top_resp.content, page_number=page_number)
+        bot_parsed = parse_page_extraction_payload(bot_resp.content, page_number=page_number)
+    except (ValueError, VisionExtractionError) as exc:
+        raise VisionExtractionError(f"Page {page_number}: split LlamaParse structuring failed: {exc}") from exc
+
+    merged_rows = _merge_split_half_rows(top_parsed.rows, bot_parsed.rows)
+    return PageExtractionResult(
+        page_number=page_number,
+        rows=merged_rows,
+        entity_name=top_parsed.entity_name or bot_parsed.entity_name,
+        fy_start=top_parsed.fy_start or bot_parsed.fy_start,
+        fy_end=top_parsed.fy_end or bot_parsed.fy_end,
+        printed_grand_total=bot_parsed.printed_grand_total or top_parsed.printed_grand_total,
+        starts_with_brought_forward=top_parsed.starts_with_brought_forward,
+        input_tokens=resp.input_tokens + top_resp.input_tokens + bot_resp.input_tokens,
+        output_tokens=resp.output_tokens + top_resp.output_tokens + bot_resp.output_tokens,
+        model_name=f"llamaparse+{top_resp.model_name or structurer_model}",
+        latency_s=elapsed + top_elapsed + bot_elapsed,
+        split_retries=1,
+    )
+
+
+def _extract_segment_with_llamaparse(
+    pdf_source: str | Path | bytes,
+    segment: TBSegment,
+    *,
+    extractor_name: str = "llamaparse-agentic",
+    source_doc_id: str = "",
+    user_id: str = "system",
+) -> SegmentExtractionResult:
+    """Extract a Stage A segment using LlamaParse v2 (OCRia-1) + lightweight JSON structuring."""
+    import tempfile
+
+    tier = LLAMAPARSE_TIERS.get(extractor_name.strip().lower(), "agentic")
+    structurer_model = os.getenv("STAGE_B_STRUCTURER_MODEL", "gemini-3.5-flash-lite").strip() or "gemini-3.5-flash-lite"
+    doc_id = source_doc_id or (Path(pdf_source).stem if isinstance(pdf_source, (str, Path)) else "upload")
+
+    t0 = time.perf_counter()
+    tmp_path: Path | None = None
+    try:
+        if isinstance(pdf_source, bytes):
+            with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
+                tf.write(pdf_source)
+                tmp_path = Path(tf.name)
+            parsed_pages = parse_pdf_tables(tmp_path, backend="llamaparse", tier=tier)
+        else:
+            parsed_pages = parse_pdf_tables(pdf_source, backend="llamaparse", tier=tier)
+    except TableOCRError as exc:
+        raise VisionExtractionError(f"LlamaParse ({tier}) failed: {exc}") from exc
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+    ocr_elapsed = time.perf_counter() - t0
+
+    md_by_page = {page_no: md for page_no, md in parsed_pages}
+    page_results: list[PageExtractionResult] = []
+    all_rows: list[ExtractedRow] = []
+    entity_name: str | None = segment.entity_hint
+    fy_start: date | None = segment.fy_start
+    fy_end: date | None = segment.fy_end
+    printed_gt: tuple[str, str] | None = None
+    starts_with_bf: bool = segment.starts_with_brought_forward
+    total_in = 0
+    total_out = 0
+    total_lat = ocr_elapsed
+    trunc_retries = 0
+
+    for pos, page_num in enumerate(segment.page_numbers):
+        md = md_by_page.get(page_num, "")
+        res = _structure_markdown_page_with_ai(
+            md,
+            page_number=page_num,
+            source_doc_id=doc_id,
+            user_id=user_id,
+            structurer_model=structurer_model,
+        )
+        page_results.append(res)
+        all_rows.extend(res.rows)
+        total_in += res.input_tokens
+        total_out += res.output_tokens
+        total_lat += res.latency_s
+        trunc_retries += res.split_retries
+        if pos == 0:
+            if res.entity_name:
+                entity_name = res.entity_name
+            if res.starts_with_brought_forward:
+                first_data = next((r for r in res.rows if r.row_kind not in ("header", "other")), None)
+                if first_data is not None and (
+                    first_data.row_kind == "bf" or bool(_BF_ROW_RE.search(first_data.account_name))
+                ):
+                    starts_with_bf = True
+        if fy_start is None and res.fy_start is not None:
+            fy_start = res.fy_start
+        if fy_end is None and res.fy_end is not None:
+            fy_end = res.fy_end
+        if res.printed_grand_total is not None:
+            printed_gt = res.printed_grand_total
+
+    table = ExtractedTable(
+        rows=tuple(all_rows),
+        entity_name=entity_name,
+        fy_start=fy_start,
+        fy_end=fy_end,
+        printed_grand_total=printed_gt,
+        starts_with_brought_forward=starts_with_bf,
+    )
+    return SegmentExtractionResult(
+        table=table,
+        pages=tuple(page_results),
+        extractor_name=extractor_name,
+        model_name=f"llamaparse:{tier}+{structurer_model}",
+        total_input_tokens=total_in,
+        total_output_tokens=total_out,
+        total_latency_s=total_lat,
+        truncation_retries=trunc_retries,
+    )

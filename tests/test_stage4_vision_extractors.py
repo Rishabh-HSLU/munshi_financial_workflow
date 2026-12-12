@@ -374,5 +374,75 @@ class Stage4VisionExtractorTests(unittest.TestCase):
         self.assertEqual(sum(l.current_year_debit for l in tb.lines), Decimal("150.00"))
 
 
+    def test_llamaparse_agentic_extractor_slices_segment_and_structures_rows(self) -> None:
+        from datetime import date
+        from unittest.mock import patch
+        from src.ingest import stage4_vision_extractors as ve
+        from src.ingest.stage_a_triage import DocumentTriage, PageTriage, TBSegment
+
+        p2 = PageTriage(
+            page_number=2,
+            source_kind="scanned",
+            rotation_deg=0,
+            osd_confidence=None,
+            role="TB_START",
+            entity_hint="OCRia Corp",
+            fy_start=date(2024, 4, 1),
+            fy_end=date(2025, 3, 31),
+            has_tb_title=True,
+            has_tb_headers=True,
+            has_grand_total=True,
+            has_carried_forward=False,
+            starts_with_brought_forward=False,
+            numeric_row_count=2,
+        )
+        triage = DocumentTriage(
+            source_path="sample.pdf",
+            total_pages=2,
+            pages=(p2,),
+            segments=(
+                TBSegment(
+                    segment_index=0,
+                    page_numbers=(2,),
+                    pages=(p2,),
+                    entity_hint="OCRia Corp",
+                    fy_start=date(2024, 4, 1),
+                    fy_end=date(2025, 3, 31),
+                    has_grand_total=True,
+                    starts_with_brought_forward=False,
+                    route="vision_stage_b",
+                ),
+            ),
+            primary_index=0,
+            multi_tb_kind="single",
+        )
+        fake_resp = AIResponse(
+            content=(
+                '{"entity_name": "OCRia Corp", "fy_start": "2024-04-01", "fy_end": "2025-03-31", '
+                '"starts_with_brought_forward": false, "printed_grand_total": ["500.00", "500.00"], '
+                '"rows": ['
+                '{"account_name": "Cash", "indent_level": 0, "is_bold": false, "row_kind": "ledger", "closing_dr": "500.00", "closing_cr": null},'
+                '{"account_name": "Capital", "indent_level": 0, "is_bold": false, "row_kind": "ledger", "closing_dr": null, "closing_cr": "500.00"}'
+                ']}'
+            ),
+            model_name="gemini-3.5-flash-lite",
+            input_tokens=80,
+            output_tokens=60,
+            finish_reason="stop",
+        )
+        with (
+            patch.object(ve, "parse_pdf_tables", return_value=[(1, "Cover Page"), (2, "| Cash | 500.00 | |\n| Capital | | 500.00 |")]) as mock_lp,
+            patch.object(ve, "call_ai", return_value=fake_resp),
+        ):
+            seg = ve.extract_segment_with_vision(
+                "sample.pdf",
+                triage,
+                extractor_name="llamaparse-agentic",
+            )
+        mock_lp.assert_called_once_with("sample.pdf", backend="llamaparse", tier="agentic")
+        self.assertEqual(seg.extractor_name, "llamaparse-agentic")
+        self.assertEqual(len(seg.table.rows), 2)
+        self.assertEqual(seg.table.rows[0].account_name, "Cash")
+
 if __name__ == "__main__":
     unittest.main()

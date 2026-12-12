@@ -142,6 +142,7 @@ def ingest(
     kwargs = dict(source_doc_id=source_doc_id or Path(file.filename or "trial-balance").name, entity_name=entity_name,
                   financial_year_start=financial_year_start, financial_year_end=financial_year_end)
     fy_assumed = False
+    metadata: dict[str, object] = {}
     try:
         with TemporaryDirectory() as directory:
             path = Path(directory) / (Path(file.filename or f"trial_balance{extension}").stem + extension)
@@ -152,7 +153,6 @@ def ingest(
             year = today.year if today.month >= 4 else today.year - 1
             schema_cache: dict[str, object] = {}
             crop_cache: dict[str, object] = {}
-            metadata: dict[str, object] = {}
             if extension == ".pdf":
                 text = run(["pdftotext", "-layout", str(path), "-"], capture_output=True, check=True).stdout.decode("utf-8")
                 dates = []
@@ -215,8 +215,13 @@ def ingest(
                     )
                 fy_assumed = fy_assumed or bool(metadata.get("fy_assumed", False))
     except Stage4RepairError as exc:
-        return JSONResponse(status_code=422, content={"detail": str(exc), **exc.failure_record.to_dict()})
+        payload: dict[str, object] = {"detail": str(exc), **exc.failure_record.to_dict()}
+        if "review_draft" in metadata:
+            payload["review_draft"] = metadata["review_draft"]
+        return JSONResponse(status_code=422, content=payload)
     except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
+        if "review_draft" in metadata:
+            return JSONResponse(status_code=422, content={"detail": str(exc), "review_draft": metadata["review_draft"]})
         raise HTTPException(422, str(exc)) from exc
     return Response(trial_balance_json.dump_json(result), media_type="application/json",
                     headers={"X-FY-Assumed": str(fy_assumed).lower(), "X-AI-Cost-INR": _usage_cost_inr()})
