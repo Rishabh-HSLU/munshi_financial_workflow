@@ -857,13 +857,11 @@ def _call_text_structurer(
         try:
             resp = call_ai(
                 messages,
-                task_name=f"stage_b_llamaparse_struct_p{page_number}",
-                model_override=model_name,
-                temperature=0.0,
-                max_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                response_format={"type": "json_object"},
-                source_doc_id=source_doc_id or "stage_b_llamaparse",
                 user_id=user_id,
+                source_doc_id=source_doc_id or "stage_b_llamaparse",
+                feature="F3",
+                max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+                response_format={"type": "json_object"},
             )
         except AIGatewayError as exc:
             raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {exc}") from exc
