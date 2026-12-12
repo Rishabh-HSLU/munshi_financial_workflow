@@ -1,0 +1,176 @@
+{
+  "version": 1,
+  "corpus": "datasets/dev_corpus",
+  "pdf_count": 28,
+  "description": "Expected safe end-state per dev-corpus PDF (blind_holdout/ and holdout_test/ excluded). printed_total/min_rows omitted where not already known offline.",
+  "entries": [
+    {
+      "id": "TB001",
+      "file": "datasets/dev_corpus/digital_pdf/TB001.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB002",
+      "file": "datasets/dev_corpus/digital_pdf/TB002.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB003",
+      "file": "datasets/dev_corpus/digital_pdf/TB003.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB004",
+      "file": "datasets/dev_corpus/digital_pdf/TB004.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB005",
+      "file": "datasets/dev_corpus/digital_pdf/TB005.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB006",
+      "file": "datasets/dev_corpus/digital_pdf/TB006.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB007",
+      "file": "datasets/dev_corpus/digital_pdf/TB007.pdf",
+      "expected_outcome": "needs_ca_review",
+      "notes": "Genuine near-miss: off by INR 1 (progress.txt baseline)."
+    },
+    {
+      "id": "TB008",
+      "file": "datasets/dev_corpus/digital_pdf/TB008.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB009",
+      "file": "datasets/dev_corpus/digital_pdf/TB009.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB010",
+      "file": "datasets/dev_corpus/digital_pdf/TB010.pdf",
+      "expected_outcome": "needs_ca_review",
+      "notes": "Genuine near-miss: exact Dr==Cr differs from printed total (progress.txt baseline)."
+    },
+    {
+      "id": "TB011",
+      "file": "datasets/dev_corpus/digital_pdf/TB011.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB012",
+      "file": "datasets/dev_corpus/digital_pdf/TB012.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB013",
+      "file": "datasets/dev_corpus/digital_pdf/TB013.pdf",
+      "expected_outcome": "hard_integrity_block",
+      "notes": "Truncated PDF: page 1 starts with Brought Forward (missing preceding pages)."
+    },
+    {
+      "id": "TB014",
+      "file": "datasets/dev_corpus/digital_pdf/TB014.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB020clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB020clean.pdf",
+      "expected_outcome": "hard_integrity_block",
+      "notes": "Explicit Difference in Opening Balances line."
+    },
+    {
+      "id": "TB021clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB021clean.pdf",
+      "expected_outcome": "hard_integrity_block",
+      "notes": "Explicit Difference in Opening Balances line."
+    },
+    {
+      "id": "TB022clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB022clean.pdf",
+      "expected_outcome": "hard_integrity_block",
+      "notes": "Explicit Difference in Opening Balances line."
+    },
+    {
+      "id": "TB023clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB023clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB024clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB024clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB025clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB025clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB026clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB026clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB027clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB027clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB028clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB028clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB029clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB029clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB030clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB030clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB031clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB031clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB032clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB032clean.pdf",
+      "expected_outcome": "auto_verified",
+      "notes": ""
+    },
+    {
+      "id": "TB033clean",
+      "file": "datasets/dev_corpus/scanned_pdf/TB033clean.pdf",
+      "expected_outcome": "needs_ca_review",
+      "notes": "Genuine near-miss: off by INR 0.04 (progress.txt baseline)."
+    }
+  ]
+}

@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "count": 16,
+  "description": "16 currently verified passing/hard-reject PDFs: progress.txt post-Patch 3A baseline 16/28 = 28 PDFs minus the 12 listed remaining failures (TB002,TB007,TB010,TB011,TB012,TB025clean,TB027clean,TB028clean,TB029clean,TB030clean,TB031clean,TB033clean).",
+  "pdfs": {
+    "TB001": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB003": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB004": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB005": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB006": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB008": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB009": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB014": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB023clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB024clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB026clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB032clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB013": {
+      "expected_outcome": "hard_integrity_block",
+      "safe_end_state": "hard_integrity_block"
+    },
+    "TB020clean": {
+      "expected_outcome": "hard_integrity_block",
+      "safe_end_state": "hard_integrity_block"
+    },
+    "TB021clean": {
+      "expected_outcome": "hard_integrity_block",
+      "safe_end_state": "hard_integrity_block"
+    },
+    "TB022clean": {
+      "expected_outcome": "hard_integrity_block",
+      "safe_end_state": "hard_integrity_block"
+    }
+  }
+}

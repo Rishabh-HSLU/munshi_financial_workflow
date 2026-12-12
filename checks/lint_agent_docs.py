@@ -80,9 +80,10 @@ def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
 
 TOP_DIRECTORIES = {"checks", "datasets", "docs", "reports", "src", "tests"}
 MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/UI_BLUEPRINT.md"), Path("docs/references/STATUTORY_BLUEPRINT.md"),
-                  Path("docs/references/hybrid_ingestion_v2.md"), Path("tests/fixtures/backtest/README.md")}
+                  Path("docs/references/hybrid_ingestion_v2.md"), Path("docs/references/LOOP_OBJECTIVES.md"),
+                  Path("tests/fixtures/backtest/README.md")}
 DOC_FILES = {Path("docs/references/STATUTORY_BLUEPRINT.md"), Path("docs/references/UI_BLUEPRINT.md"),
-             Path("docs/references/hybrid_ingestion_v2.md"),
+             Path("docs/references/hybrid_ingestion_v2.md"), Path("docs/references/LOOP_OBJECTIVES.md"),
              Path("docs/references/balance_sheet_reference.png"),
              Path("docs/references/balance_sheet_ref.png"), Path("docs/references/note_2.png")}
 
@@ -118,8 +119,12 @@ def hygiene_violations(root: Path) -> list[str]:
         violations.append("reports/ must be a directory inside the repository.")
     tracked = subprocess.run(["git", "ls-files", "-z", "--", "reports"],
                              cwd=root, check=True, capture_output=True, text=True).stdout
+    # Exact-path exceptions: the benchmark harness and its regression lock are
+    # hand-maintained sources that live under reports/ (still git-ignored as a
+    # whole; only these two files are force-added).
+    tracked_exceptions = {"reports/benchmark_extractors.py", "reports/dev_regression_lock.json"}
     violations.extend(f"Remove generated file from the Git index: {path}"
-                      for path in tracked.split("\0") if path)
+                      for path in tracked.split("\0") if path and path not in tracked_exceptions)
 
     for directory, subdirectories, files in root.walk():
         excluded = {"__pycache__"}

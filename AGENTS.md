@@ -62,6 +62,7 @@ docs/
     ├── STATUTORY_BLUEPRINT.md
     ├── UI_BLUEPRINT.md
     ├── balance_sheet_ref.png
+    ├── LOOP_OBJECTIVES.md
     └── hybrid_ingestion_v2.md
 reports/
 src/
@@ -107,6 +108,7 @@ tests/
 ```
 ## Workflow
 - Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md): the shipped UI is the 2-page Warm-Stone dashboard/workspace with the 422 `review_draft` CA Review Cockpit (element-id shell, draggable split pane); the F15a/F15b/F15c and Phase 3 contracts there are gated-legibility history, while `checks/lint_gui_contract.py` is the fast offline contract. Catalog flags (`warm-stone-ui`, `patch3-422-ca-review`) track the shipped state.
+- Loop objectives (3 safe end-states, locked targets, Bucket A->B->C triage): [LOOP_OBJECTIVES.md](docs/references/LOOP_OBJECTIVES.md).
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.
 - `tests/` holds the unit suite (`test_*.py`, run by `unittest discover`) plus `tests/fixtures/`. Keep the map current for project directories, `checks/` modules, and `src/` modules.
