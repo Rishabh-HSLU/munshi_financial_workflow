@@ -28,10 +28,11 @@ docs/references/LOOP_OBJECTIVES.md for Bucket A/B/C semantics).
 from __future__ import annotations
 
 import argparse
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import time
 from typing import Any, Mapping, MutableMapping
@@ -68,8 +69,6 @@ NO_CACHE_ENV = {
 }
 
 _OUTAGE_MARKERS = (
-    "503",
-    "429",
     "timeout",
     "timed out",
     "unavailable",
@@ -116,6 +115,15 @@ def load_manifest(path: str | Path) -> dict[str, dict[str, Any]]:
             raise ValueError(f"manifest entry {pid}: invalid expected_outcome {expected!r}")
         if pid in manifest:
             raise ValueError(f"manifest duplicate id: {pid}")
+        if entry.get("printed_total") is not None:
+            try:
+                total = Decimal(str(entry["printed_total"]))
+            except InvalidOperation as exc:
+                raise ValueError(f"manifest entry {pid}: invalid printed_total") from exc
+            if not total.is_finite() or total <= 0:
+                raise ValueError(f"manifest entry {pid}: invalid printed_total")
+        if entry.get("min_rows") is not None and (type(entry["min_rows"]) is not int or entry["min_rows"] < 1):
+            raise ValueError(f"manifest entry {pid}: invalid min_rows")
         manifest[pid] = {**entry, "id": pid, "expected_outcome": expected}
     return manifest
 
@@ -169,7 +177,11 @@ def _flagged_row_count(meta: Mapping[str, Any]) -> int:
 
 def _draft_safe_end_state(meta: Mapping[str, Any]) -> str | None:
     status = str(_review_draft(meta).get("status") or "").strip()
-    return status if status in SAFE_END_STATES else None
+    if status == "hard_integrity_block":
+        return status
+    if status == "needs_ca_review" and 1 <= _flagged_row_count(meta) <= 5:
+        return status
+    return None
 
 
 def attribute_failure(
@@ -190,7 +202,7 @@ def attribute_failure(
     """
     text = (reason or "")[:500]
     low = text.lower()
-    if any(marker in low for marker in _OUTAGE_MARKERS):
+    if any(marker in low for marker in _OUTAGE_MARKERS) or re.search(r"\b(?:503|429)\b", low):
         layer, nature, bucket = "ai", "outage", "A"
     elif (
         safe_end_state == "hard_integrity_block"
@@ -224,8 +236,7 @@ def check_regression_lock(
 ) -> list[str]:
     """Return regression violations for locked PDFs (empty = lock holds).
 
-    A locked PDF holding its lock needs at least one trial (any extractor
-    in this run) with passed=True at the locked safe_end_state; a locked
+    Every trial for a locked PDF must pass at the locked safe_end_state. A locked
     PDF absent from the run is also a violation (lock runs are full runs).
     """
     by_id: dict[str, list[Mapping[str, Any]]] = {}
@@ -240,7 +251,7 @@ def check_regression_lock(
         if not trials:
             violations.append(f"{pid}: locked PDF not run (expected safe_end_state={locked})")
             continue
-        held = any(
+        held = all(
             t.get("passed", False) and str(t.get("safe_end_state")) == locked for t in trials
         )
         if not held:
@@ -272,13 +283,46 @@ def _read_ledger_cost_inr(ledger_path: Path, start_line: int) -> tuple[Decimal, 
 
 
 def _discover_dev_pdfs(corpus_dir: Path, only: set[str] | None) -> list[Path]:
-    pdfs = sorted(
-        p for p in corpus_dir.rglob("*.pdf")
-        if "blind_holdout" not in p.parts and "holdout_test" not in p.parts
-    )
-    if only:
-        pdfs = [p for p in pdfs if p.stem in only or p.name in only]
-    return pdfs
+    excluded = {"blind_holdout", "holdout_test"}
+    if excluded.intersection(corpus_dir.parts) or excluded.intersection(corpus_dir.resolve().parts):
+        return []
+    pdfs = []
+    for directory, subdirs, files in corpus_dir.walk():
+        subdirs[:] = [name for name in subdirs if name not in excluded]
+        for name in files:
+            path = directory / name
+            if path.suffix.lower() != ".pdf" or path.is_symlink():
+                continue
+            if not only or path.stem in only or name in only:
+                pdfs.append(path)
+    return sorted(pdfs)
+
+
+def _print_pdf_results(trials: list[dict[str, Any]]) -> dict[str, int]:
+    """Keep both the worst per-PDF result and the full cost and latency series."""
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in trials:
+        grouped.setdefault(record["id"], []).append(record)
+    print(f"{'PDF':<13} {'Pass':>4} {'safe_end_state':<25} {'Flags':>5} {'Ledger ₹/trial':>23} {'Seconds/trial':>27}")
+    counts = {"safe_pdfs": 0, "ca_review_pdfs": 0, "digital_pdfs": 0, "digital_ok": 0, "max_flagged_rows": 0}
+    for pid, records in grouped.items():
+        states = [r["safe_end_state"] or "unsafe" for r in records]
+        flags = max(r["flagged_row_count"] for r in records)
+        counts["safe_pdfs"] += int("unsafe" not in states)
+        counts["ca_review_pdfs"] += int(any(r["draft_status"] == "needs_ca_review" for r in records))
+        counts["max_flagged_rows"] = max(counts["max_flagged_rows"], flags)
+        if any(r["route"] == "digital_deterministic" for r in records):
+            counts["digital_pdfs"] += 1
+            counts["digital_ok"] += int(all(
+                r["route"] == "digital_deterministic" and Decimal(r["cost_inr"]) == 0
+                and r["digital_budget_ok"] for r in records
+            ))
+        costs = "/".join(f"{Decimal(r['cost_inr']):.2f}" for r in records)
+        times = "/".join(f"{r['elapsed_s']:.3f}" for r in records)
+        passed = f"{sum(r['passed'] for r in records)}/{len(records)}"
+        state = "/".join(dict.fromkeys(states))
+        print(f"{pid:<13} {passed:>4} {state:<25} {flags:5} {costs:>23} {times:>27}")
+    return counts
 
 
 def _run_one_extractor(
@@ -311,10 +355,8 @@ def _run_one_extractor(
         manifest_entry = manifest.get(stem) if manifest else None
         printed_total: Decimal | None = None
         if manifest_entry is not None and manifest_entry.get("printed_total") is not None:
-            try:
-                printed_total = Decimal(str(manifest_entry["printed_total"]))
-            except Exception:
-                printed_total = None
+            printed_total = Decimal(str(manifest_entry["printed_total"]))
+        min_rows = (manifest_entry or {}).get("min_rows") or 1
         for trial in range(1, k + 1):
             if no_cache:
                 # Re-assert per trial so k=3 trials never reuse a disk cache
@@ -339,7 +381,7 @@ def _run_one_extractor(
                 leaves = len(tb.lines)
                 dr = sum((l.current_year_debit for l in tb.lines), Decimal("0"))
                 cr = sum((l.current_year_credit for l in tb.lines), Decimal("0"))
-                ties_out = dr == cr and dr > Decimal("0")
+                ties_out = dr == cr and dr > Decimal("0") and leaves >= min_rows
                 if printed_total is not None:
                     ties_out = ties_out and dr == printed_total and cr == printed_total
                 if ties_out:
@@ -353,24 +395,19 @@ def _run_one_extractor(
                         status = "FAIL"
                     detail = f"dr={dr}"
                 else:
-                    safe_end_state = _draft_safe_end_state(meta)
-                    passed = _is_pass(safe_end_state, expected_outcome)
-                    status = "FAIL"
-                    detail = f"dr={dr} cr={cr}"
+                    detail = f"dr={dr} cr={cr} leaves={leaves} min_rows={min_rows}"
                     if printed_total is not None:
                         detail += f" printed_total={printed_total}"
             except OpeningDifferenceError as exc:
                 exc_name = type(exc).__name__
-                safe_end_state = _draft_safe_end_state(meta) or "hard_integrity_block"
+                if _draft_safe_end_state(meta) == "hard_integrity_block":
+                    safe_end_state = "hard_integrity_block"
                 passed = _is_pass(safe_end_state, expected_outcome)
                 status = "PASS_REJECT" if passed else "REJECT_OPDIFF"
                 detail = str(exc)
             except Stage4RepairError as exc:
                 exc_name = type(exc).__name__
-                is_bf = "Brought Forward" in str(exc)
-                safe_end_state = _draft_safe_end_state(meta) or (
-                    "hard_integrity_block" if is_bf else None
-                )
+                safe_end_state = _draft_safe_end_state(meta)
                 passed = _is_pass(safe_end_state, expected_outcome)
                 if passed and safe_end_state == "hard_integrity_block":
                     status = "PASS_REJECT"
@@ -381,15 +418,15 @@ def _run_one_extractor(
                 detail = str(exc)
             except Exception as exc:
                 exc_name = type(exc).__name__
-                safe_end_state = _draft_safe_end_state(meta)
-                passed = _is_pass(safe_end_state, expected_outcome)
-                if passed and safe_end_state == "hard_integrity_block":
-                    status = "PASS_REJECT"
-                elif passed and safe_end_state == "needs_ca_review":
-                    status = "PASS_REVIEW"
-                else:
-                    status = "ERROR"
+                status = "ERROR"
                 detail = f"{type(exc).__name__}: {exc}"
+
+            # An unexpected integrity classification or an auto-pass of a
+            # truncated source is unsafe even if the status itself is known.
+            if safe_end_state and (safe_end_state == "hard_integrity_block") != expect_reject:
+                safe_end_state = None
+                passed = False
+                status = "UNEXP_PASS" if expect_reject else "UNEXP_REJECT"
 
             elapsed = time.monotonic() - t0
             cost_inr, in_tok, out_tok = _read_ledger_cost_inr(ledger_path, start_lines)
@@ -427,6 +464,10 @@ def _run_one_extractor(
                     "expected_outcome": expected_outcome,
                     "safe_end_state": safe_end_state,
                     "flagged_row_count": flagged_row_count,
+                    "draft_status": _review_draft(meta).get("status"),
+                    "blocker_type": _review_draft(meta).get("blocker_type"),
+                    "digital_budget_ok": cost_inr == 0 and elapsed < 2 and not meta.get("stage_b"),
+                    "stage_b": meta.get("stage_b"),
                     "failure": failure,
                     "elapsed_s": round(elapsed, 3),
                     "latency_s": round(elapsed, 3),
@@ -450,6 +491,7 @@ def _run_one_extractor(
     safe_trials = sum(safe_counts.values())
     total_trials = len(trial_records)
     print("-" * 112)
+    by_pdf = _print_pdf_results(trial_records)
     print(
         f"SUMMARY {extractor:<22} | pass@1={pass_at_1:6.2%} | pass@{k}={pass_at_k:6.2%} | "
         f"pass^{k}={pass_pow_k:6.2%} | total_time={total_time:6.1f}s | total_cost=₹{total_cost:.2f}"
@@ -459,7 +501,14 @@ def _run_one_extractor(
         f"hard_integrity_block={safe_counts['hard_integrity_block']} "
         f"needs_ca_review={safe_counts['needs_ca_review']} unsafe={total_trials - safe_trials}"
     )
+    print(
+        f"PDFS safe_end_state={by_pdf['safe_pdfs']}/{len(pdfs)} "
+        f"CA-review={by_pdf['ca_review_pdfs']}/{len(pdfs)} ({by_pdf['ca_review_pdfs'] / len(pdfs):.2%}) "
+        f"max_flagged_rows={by_pdf['max_flagged_rows']} "
+        f"digital_₹0_<2s={by_pdf['digital_ok']}/{by_pdf['digital_pdfs']}"
+    )
     return {
+        **by_pdf,
         "extractor": extractor,
         "k": k,
         "no_cache": no_cache,
@@ -545,6 +594,14 @@ def main() -> int:
         print(f"ERROR: No PDFs found in {args.corpus_dir} (filter={only_set})", file=sys.stderr)
         return 2
 
+    if args.k < 1:
+        print("ERROR: --k must be positive", file=sys.stderr)
+        return 2
+    if manifest and not only_set:
+        found = {pdf.stem for pdf in pdfs}
+        if set(manifest) != found or len(pdfs) != len(found):
+            print("ERROR: corpus must contain each manifest PDF exactly once", file=sys.stderr)
+            return 2
     if args.no_cache:
         apply_no_cache_env()
 

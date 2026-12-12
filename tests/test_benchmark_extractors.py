@@ -137,7 +137,14 @@ class ManifestAttributionTest(unittest.TestCase):
         manifest = bench.load_manifest(ROOT / "datasets" / "dev_corpus_manifest.json")
         self.assertEqual(len(manifest), 28)
         lock = bench.load_regression_lock(ROOT / "reports" / "dev_regression_lock.json")
-        self.assertEqual(len(lock), 16)
+        # Promotions are monotonic. All original locked IDs must still be present.
+        original = {
+            "TB001", "TB003", "TB004", "TB005", "TB006", "TB008", "TB009", "TB014",
+            "TB023clean", "TB024clean", "TB026clean", "TB032clean",
+            "TB013", "TB020clean", "TB021clean", "TB022clean",
+        }
+        self.assertTrue(original <= set(lock))
+        self.assertEqual(len(lock), json.loads(bench.DEFAULT_REGRESSION_LOCK.read_text())["count"])
         self.assertTrue(set(lock) <= set(manifest))
         for pid, entry in lock.items():
             self.assertEqual(entry["safe_end_state"], manifest[pid]["expected_outcome"])
@@ -204,7 +211,65 @@ class ManifestAttributionTest(unittest.TestCase):
         self.assertEqual(miss_trial["failure"]["layer"], "ai")
 
 
+    def test_unsafe_review_and_unexpected_crashes_are_never_passes(self):
+        for count, raises in ((0, False), (6, False), (2, True)):
+            def ingest(pdf, _count=count, _raises=raises, **kwargs):
+                kwargs["inference_metadata"]["review_draft"] = {
+                    "status": "needs_ca_review",
+                    "flagged_rows": [{"row_index": i} for i in range(_count)],
+                }
+                if _raises:
+                    raise RuntimeError("broken after building a draft")
+                raise _stage4_error("unresolved closing rows")
+
+            with TemporaryDirectory() as tmp, patch.object(bench, "ingest_trial_balance", ingest):
+                summary = bench._run_one_extractor(
+                    "fake", [Path("ledger.pdf")], k=1, ledger_path=Path(tmp) / "ledger.jsonl",
+                    manifest={"ledger": {"expected_outcome": "needs_ca_review"}},
+                )
+            self.assertEqual(summary["safe_pdfs"], 0)
+            self.assertEqual(summary["ca_review_pdfs"], 1)
+            self.assertFalse(summary["trials"][0]["passed"])
+            self.assertIsNone(summary["trials"][0]["safe_end_state"])
+
+    def test_per_pdf_metrics_require_every_trial_within_limits(self):
+        def ingest(pdf, **kwargs):
+            kwargs["inference_metadata"]["stage_a"] = {
+                "primary_index": 0, "segments": [{"route": "digital_deterministic"}]
+            }
+            return _fake_tb()
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(bench, "ingest_trial_balance", ingest),
+            patch.object(bench.time, "monotonic", side_effect=[0, 1, 2, 4, 5, 6]),
+        ):
+            result = bench._run_one_extractor(
+                "fake", [Path("ledger.pdf")], k=3, ledger_path=Path(tmp) / "ledger.jsonl",
+                manifest={"ledger": {"expected_outcome": "auto_verified", "min_rows": 3}},
+            )
+        self.assertEqual((result["digital_ok"], result["digital_pdfs"]), (0, 1))
+        self.assertEqual(result["pass_pow_k"], 0)
+        self.assertEqual(result["safe_pdfs"], 0)
+
+    def test_reject_bad_manifest_numbers(self):
+        for fields in ({"printed_total": "oops"}, {"printed_total": "NaN"}, {"min_rows": "3"}):
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "manifest.json"
+                path.write_text(json.dumps([{"id": "case", "expected_outcome": "auto_verified", **fields}]))
+                with self.assertRaises(ValueError):
+                    bench.load_manifest(path)
+
+
 class RegressionLockTest(unittest.TestCase):
+    def test_one_success_cannot_hide_a_regressed_trial(self):
+        lock = {"case": {"safe_end_state": "auto_verified"}}
+        summary = {"trials": [
+            {"id": "case", "passed": True, "safe_end_state": "auto_verified"},
+            {"id": "case", "passed": False, "safe_end_state": "needs_ca_review"},
+        ]}
+        self.assertEqual(len(bench.check_regression_lock([summary], lock)), 1)
+
     def test_load_lock_and_check_pass_and_regression(self):
         with TemporaryDirectory() as tmp:
             lock_path = Path(tmp) / "lock.json"
