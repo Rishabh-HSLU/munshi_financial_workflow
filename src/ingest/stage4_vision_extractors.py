@@ -926,6 +926,12 @@ def table_period(markdown_pages: Sequence[str], *, comparative: bool, prior: boo
         else:
             if prior:
                 return None
+            if len(markdown_pages) == 1 and re.search(r"\btrial\s+balance\b", header, re.I):
+                dates = _AS_ON_DATE_RE.findall(header)
+                if len(dates) == 1 and not _DATE_RANGE_RE.search(header):
+                    start, end = _extract_fy_range(["As on " + dates[0]])
+                    if start and end:
+                        return start, end
             ranges = {m.group() for m in _DATE_RANGE_RE.finditer(header)}
             if len(ranges) != 1:
                 continue
@@ -997,7 +1003,11 @@ def _detect_html_table_layout(
     start = 0
     for index, row in enumerate(rows[:6]):
         text = " ".join(" ".join(c[0] for c in row).lower().split())
-        if not header and len(row) == 1 and not re.search(r"\d{3}", text):
+        # A full-width caption may include a date. Keep the numeric guard
+        # for unlabelled data and require a real column heading afterwards.
+        if not header and len(row) == 1 and (
+            not re.search(r"\d{3}", text) or re.search(r"\btrial\s+balance\b", text)
+        ):
             continue
         if not re.search(r"particulars|account head|opening balance|net balance|closing balance|actuals|transactions|debit|credit", text):
             break

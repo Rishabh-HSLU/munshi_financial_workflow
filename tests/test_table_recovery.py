@@ -199,3 +199,23 @@ class TableRecoveryTests(unittest.TestCase):
             self.assertRaises(vision.VisionExtractionError),
         ):
             vision._extract_segment_with_llamaparse(pdf, segment, only_segment=True)
+
+    def test_dated_caption_before_numbered_table_needs_no_structuring(self):
+        md = (
+            '<table><thead><tr><th colspan="5">Example Trust<br>Trial Balance as on 31.03.2023</th></tr>'
+            '<tr><th>SN</th><th>Particulars</th><th>Code</th><th>Debit</th><th>Credit</th></tr></thead>'
+            '<tbody><tr><td>1</td><td>Cash</td><td>600</td><td>17.08</td><td></td></tr>'
+            '<tr><td>2</td><td>Capital</td><td>900</td><td></td><td>17.08</td></tr>'
+            '<tr><td></td><td>Total</td><td></td><td>17.08</td><td>17.08</td></tr></tbody></table>'
+        )
+        segment = SimpleNamespace(
+            page_numbers=(1,), entity_hint=None, fy_start=None, fy_end=None, starts_with_brought_forward=False,
+        )
+        with patch.object(vision, "parse_pdf_tables", return_value=[(1, md)]), patch.object(
+            vision, "_structure_markdown_page_with_ai", side_effect=AssertionError("unavailable")
+        ):
+            result = vision._extract_segment_with_llamaparse("fake.pdf", segment)
+        tb = solve_extracted_table(result.table, source_doc_id="test")
+        self.assertEqual([r.account_name for r in tb.lines], ["Cash", "Capital"])
+        self.assertEqual(str(result.table.fy_end), "2023-03-31")
+        self.assertEqual(result.total_input_tokens, 0)
