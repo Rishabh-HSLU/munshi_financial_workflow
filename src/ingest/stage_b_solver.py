@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import re
-from typing import Literal
+from typing import Callable, Literal
 
 from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
@@ -517,6 +517,80 @@ def _deduplicate_tree_with_drift_tracking(
     return leaves, drifting_subtrees
 
 
+def _repair_closing_via_horizontal_identity(
+    rows: list[_NormalizedRow],
+    printed_gt: tuple[Decimal, Decimal] | None,
+    matches_gt_fn: Callable[[Decimal, Decimal, tuple[Decimal, Decimal] | None], bool],
+) -> list[_NormalizedRow] | None:
+    """Triple-locked accounting-identity repair for 4/6-column Trial Balances.
+
+    When raw Closing balances fail tie-out due to a few Closing-column OCR slips
+    (or stray values in both closing_dr and closing_cr), recompute Closing strictly
+    as ``Opening + Tx Dr - Tx Cr`` ONLY on rows violating the horizontal identity.
+
+    Accepts the repaired table ONLY when ALL THREE locks pass:
+    1. At least 80% of rows carry Opening/Tx evidence and <= max(5, 10%) of rows mismatch.
+    2. Recomputing Closing on those mismatched rows yields exact ``debit_sum == credit_sum > 0``.
+    3. Recomputed totals match ``printed_grand_total`` (when present) and the horizontal
+       Opening+Tx ledger itself sums to exact zero net drift.
+    """
+    if not rows:
+        return None
+    with_evidence = [
+        r for r in rows
+        if r.opening_signed is not None or r.tx_dr != _ZERO or r.tx_cr != _ZERO
+    ]
+    if len(with_evidence) < max(3, int(len(rows) * 0.8)):
+        return None
+
+    repaired: list[_NormalizedRow] = []
+    mismatch_count = 0
+    for r in rows:
+        if r.closing_unsigned_mag is not None:
+            return None
+        op_val = r.opening_signed if r.opening_signed is not None else _ZERO
+        expected_cl = op_val + r.tx_dr - r.tx_cr
+        actual_cl = r.closing_dr - r.closing_cr
+        has_both_sides = r.closing_dr > _ZERO and r.closing_cr > _ZERO
+        if actual_cl != expected_cl or has_both_sides:
+            mismatch_count += 1
+            new_dr = expected_cl if expected_cl > _ZERO else _ZERO
+            new_cr = -expected_cl if expected_cl < _ZERO else _ZERO
+            repaired.append(
+                _NormalizedRow(
+                    name=r.name,
+                    page_number=r.page_number,
+                    indent_level=r.indent_level,
+                    is_bold=r.is_bold,
+                    row_kind=r.row_kind,
+                    opening_signed=r.opening_signed,
+                    opening_unsigned_mag=r.opening_unsigned_mag,
+                    tx_dr=r.tx_dr,
+                    tx_cr=r.tx_cr,
+                    closing_dr=new_dr,
+                    closing_cr=new_cr,
+                    closing_unsigned_mag=None,
+                )
+            )
+        else:
+            repaired.append(r)
+
+    max_allowed = max(5, int(len(rows) * 0.10))
+    if mismatch_count == 0 or mismatch_count > max_allowed:
+        return None
+
+    cand_leaves, _ = _deduplicate_tree_with_drift_tracking(repaired)
+    if not cand_leaves:
+        return None
+    cand_dr = sum((r.closing_dr for r in cand_leaves), _ZERO)
+    cand_cr = sum((r.closing_cr for r in cand_leaves), _ZERO)
+    if cand_dr != cand_cr or cand_dr <= _ZERO:
+        return None
+    if not matches_gt_fn(cand_dr, cand_cr, printed_gt):
+        return None
+    return cand_leaves
+
+
 def _resolve_with_drifting_subtrees(
     rows: list[_NormalizedRow],
     base_leaves: list[_NormalizedRow],
@@ -734,6 +808,14 @@ def solve_extracted_table(
         fallback_leaves = _resolve_with_drifting_subtrees(normalized, leaves, drifting_subtrees, printed_gt)
         if fallback_leaves is not None:
             leaves = fallback_leaves
+            debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
+            credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
+            tied_out = True
+
+    if not tied_out:
+        identity_leaves = _repair_closing_via_horizontal_identity(normalized, printed_gt, _matches_printed_gt)
+        if identity_leaves is not None:
+            leaves = identity_leaves
             debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
             credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
             tied_out = True

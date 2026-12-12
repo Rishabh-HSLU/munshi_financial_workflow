@@ -23,6 +23,7 @@ import base64
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from html.parser import HTMLParser
 import io
 import os
 from pathlib import Path
@@ -71,7 +72,7 @@ def is_llamaparse_extractor(name: str | None) -> bool:
 _RETRYABLE_STATUS_RE = re.compile(r"\bHTTP\s+(429|500|502|503|504)\b", re.I)
 _RETRY_AFTER_RE = re.compile(r"Retry-After\s*=\s*(\d+(?:\.\d+)?)", re.I)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_BF_ROW_RE = re.compile(r"\b(?:brought\s+forward|brought\s+over|b\s*/\s*f|b\.?f\.?)\b", re.I)
+_BF_ROW_RE = re.compile(r"(?<![A-Za-z\.])\b(?:brought\s+forward|brought\s+over|b\s*/\s*f|b\s*/\s*o)\b", re.I)
 
 _VALID_ROW_KINDS = {"ledger", "group", "bf", "cf", "grand_total", "total", "header", "other"}
 
@@ -834,6 +835,262 @@ HARD RULES (NEVER VIOLATE):
 7. Return ONLY a single valid JSON object with NO markdown fences and NO prose outside JSON."""
 
 
+class _SimpleHTMLTableParser(HTMLParser):
+    """Lightweight stdlib HTML table parser preserving cell bold/header flags."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[list[list[tuple[str, bool, bool]]]] = []
+        self._in_table = 0
+        self._cur_table: list[list[tuple[str, bool, bool]]] | None = None
+        self._cur_row: list[tuple[str, bool, bool]] | None = None
+        self._cur_cell_parts: list[str] | None = None
+        self._cur_cell_bold = False
+        self._cur_cell_is_th = False
+        self._bold_depth = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        t = tag.lower()
+        if t == "table":
+            self._in_table += 1
+            if self._in_table == 1:
+                self._cur_table = []
+        elif t == "tr" and self._in_table == 1 and self._cur_table is not None:
+            self._cur_row = []
+        elif t in ("td", "th") and self._in_table == 1 and self._cur_row is not None:
+            self._cur_cell_parts = []
+            self._cur_cell_is_th = t == "th"
+            self._cur_cell_bold = self._cur_cell_is_th
+        elif t in ("b", "strong") and self._cur_cell_parts is not None:
+            self._bold_depth += 1
+            self._cur_cell_bold = True
+        elif t == "br" and self._cur_cell_parts is not None:
+            self._cur_cell_parts.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in ("b", "strong") and self._bold_depth > 0:
+            self._bold_depth -= 1
+        elif t in ("td", "th") and self._cur_cell_parts is not None and self._cur_row is not None:
+            text = " ".join("".join(self._cur_cell_parts).split()).strip()
+            self._cur_row.append((text, self._cur_cell_bold, self._cur_cell_is_th))
+            self._cur_cell_parts = None
+            self._cur_cell_bold = False
+            self._cur_cell_is_th = False
+            self._bold_depth = 0
+        elif t == "tr" and self._in_table == 1 and self._cur_row is not None and self._cur_table is not None:
+            if any(cell[0] for cell in self._cur_row):
+                self._cur_table.append(self._cur_row)
+            self._cur_row = None
+        elif t == "table" and self._in_table > 0:
+            if self._in_table == 1 and self._cur_table is not None:
+                if self._cur_table:
+                    self.tables.append(self._cur_table)
+                self._cur_table = None
+            self._in_table -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._cur_cell_parts is not None:
+            self._cur_cell_parts.append(data)
+
+
+_HTML_TOTAL_LABEL_RE = re.compile(r"^(?:grand\s+)?total\b", re.I)
+_HTML_NUMERIC_RE = re.compile(r"\d")
+
+
+def _detect_html_table_layout(
+    rows: list[list[tuple[str, bool, bool]]],
+) -> tuple[tuple[str, dict[str, int]] | None, int]:
+    """Detect canonical TB column layout from HTML header rows.
+
+    Returns ``((layout_kind, col_indices) | None, data_start_index)``.
+    """
+    header_texts: list[list[str]] = []
+    data_start = 0
+    for idx, row in enumerate(rows[:4]):
+        cells = [c[0] for c in row]
+        low = " ".join(cells).lower()
+        has_header_kw = any(
+            kw in low
+            for kw in (
+                "particulars",
+                "account head",
+                "account code",
+                "opening balance",
+                "net balance",
+                "closing balance",
+                "actuals",
+                "transactions",
+                "debit",
+                "credit",
+            )
+        )
+        has_big_num = any(re.search(r"\d{3,}", c) for c in cells)
+        if has_header_kw and not has_big_num:
+            header_texts.append(cells)
+            data_start = idx + 1
+        else:
+            break
+
+    if not header_texts:
+        return None, 0
+
+    top = header_texts[0]
+    low_all = " ".join(" ".join(r) for r in header_texts).lower()
+
+    # 9-col municipal: S.No | Account Code | Account Head Name | O_Dr | O_Cr | Tx_Dr | Tx_Cr | Cl_Dr | Cl_Cr
+    if (
+        "opening balance" in low_all
+        and ("actuals" in low_all or "transactions" in low_all)
+        and ("net balance" in low_all or "closing balance" in low_all)
+    ):
+        if any("s.no" in c.lower() or "sl" in c.lower() or "sr." in c.lower() for c in top):
+            return ("9col", {"name": 2, "o_dr": 3, "o_cr": 4, "t_dr": 5, "t_cr": 6, "c_dr": 7, "c_cr": 8}), data_start
+        if any("account code" in c.lower() for c in top):
+            return ("8col", {"name": 1, "o_dr": 2, "o_cr": 3, "t_dr": 4, "t_cr": 5, "c_dr": 6, "c_cr": 7}), data_start
+        # 5-col Tally: Particulars | Opening | Tx Dr | Tx Cr | Closing
+        if any("particulars" in c.lower() for c in top):
+            return ("5col_tally", {"name": 0, "op": 1, "t_dr": 2, "t_cr": 3, "cl_signed": 4}), data_start
+
+    # 4-col numbered: Sr. No. | Particulars | Debit | Credit
+    if (
+        any("sr." in c.lower() or "s.no" in c.lower() or "sl" in c.lower() for c in top)
+        and "debit" in low_all
+        and "credit" in low_all
+        and "opening balance" not in low_all
+    ):
+        return ("4col_sr", {"name": 1, "c_dr": 2, "c_cr": 3}), data_start
+
+    return None, data_start
+
+
+def _try_parse_llamaparse_html_page(
+    markdown_text: str,
+    *,
+    page_number: int,
+    inherited_layout: tuple[str, dict[str, int]] | None,
+) -> tuple[PageExtractionResult | None, tuple[str, dict[str, int]] | None]:
+    """Deterministically parse clean LlamaParse HTML tables at ₹0 LLM cost.
+
+    Returns ``(PageExtractionResult | None, resolved_layout)``. Returns ``None`` when
+    the page lacks a recognizable canonical HTML table so callers fall back to AI.
+    """
+    if "<table" not in markdown_text.lower():
+        return None, inherited_layout
+
+    parser = _SimpleHTMLTableParser()
+    parser.feed(markdown_text)
+    if not parser.tables:
+        return None, inherited_layout
+
+    active_layout = inherited_layout
+    extracted_rows: list[ExtractedRow] = []
+    printed_gt: tuple[str, str] | None = None
+    starts_with_bf = False
+
+    for tbl in parser.tables:
+        detected, data_start = _detect_html_table_layout(tbl)
+        if detected is not None:
+            active_layout = detected
+        if active_layout is None:
+            return None, None
+        kind, idx = active_layout
+        expected_min_cols = {"9col": 9, "8col": 8, "5col_tally": 5, "4col_sr": 4}.get(kind, 3)
+
+        for row in tbl[data_start:]:
+            cells = [c[0] for c in row]
+            if not any(cells):
+                continue
+            is_bold = any(c[1] for c in row[:3])
+            first_nonempty = next((c for c in cells if c), "")
+            if not extracted_rows and _BF_ROW_RE.search(first_nonempty):
+                starts_with_bf = True
+                extracted_rows.append(
+                    ExtractedRow(account_name=first_nonempty, page_number=page_number, is_bold=is_bold, row_kind="bf")
+                )
+                continue
+
+            is_total = bool(
+                _HTML_TOTAL_LABEL_RE.match(cells[0])
+                or (len(cells) > 1 and _HTML_TOTAL_LABEL_RE.match(cells[1]))
+            )
+            if is_total:
+                nums = [c for c in cells if _HTML_NUMERIC_RE.search(c)]
+                if kind in ("9col", "8col") and len(nums) >= 6:
+                    printed_gt = (nums[-2], nums[-1])
+                elif kind == "4col_sr" and len(nums) >= 2:
+                    printed_gt = (nums[-2], nums[-1])
+                extracted_rows.append(
+                    ExtractedRow(account_name="Grand Total", page_number=page_number, is_bold=True, row_kind="grand_total")
+                )
+                continue
+
+            if len(cells) < expected_min_cols:
+                # Row width mismatch (e.g. merged/wrapped cells or non-TB footer) -> skip non-data
+                # for 9/8-col municipal tables, or abort fast-path for 5-col Tally if many rows fail.
+                if kind in ("9col", "8col"):
+                    continue
+                if kind == "5col_tally" and len(cells) < 5:
+                    # Group header row in Tally (only account name populated, empty numbers)
+                    if cells[0] and not any(_HTML_NUMERIC_RE.search(c) for c in cells[1:]):
+                        extracted_rows.append(
+                            ExtractedRow(account_name=cells[0], page_number=page_number, is_bold=True, row_kind="group")
+                        )
+                    continue
+                continue
+
+            def _cell(key: str) -> str | None:
+                pos = idx.get(key)
+                if pos is None or pos >= len(cells):
+                    return None
+                val = cells[pos].strip()
+                return val if val else None
+
+            name = _cell("name")
+            if not name:
+                continue
+            if _BF_ROW_RE.search(name):
+                if not extracted_rows:
+                    starts_with_bf = True
+                extracted_rows.append(
+                    ExtractedRow(account_name=name, page_number=page_number, is_bold=is_bold, row_kind="bf")
+                )
+                continue
+
+            extracted_rows.append(
+                ExtractedRow(
+                    account_name=name,
+                    page_number=page_number,
+                    is_bold=is_bold,
+                    row_kind="ledger",
+                    opening=_cell("op"),
+                    opening_dr=_cell("o_dr"),
+                    opening_cr=_cell("o_cr"),
+                    tx_dr=_cell("t_dr"),
+                    tx_cr=_cell("t_cr"),
+                    closing_dr=_cell("c_dr"),
+                    closing_cr=_cell("c_cr"),
+                    closing_signed=_cell("cl_signed"),
+                )
+            )
+
+    if not extracted_rows:
+        return None, active_layout
+
+    return (
+        PageExtractionResult(
+            page_number=page_number,
+            rows=tuple(extracted_rows),
+            printed_grand_total=printed_gt,
+            starts_with_brought_forward=starts_with_bf,
+            model_name="llamaparse:html-fastpath",
+            latency_s=0.0,
+            split_retries=0,
+        ),
+        active_layout,
+    )
+
+
 def _call_text_structurer(
     markdown_text: str,
     *,
@@ -842,6 +1099,10 @@ def _call_text_structurer(
     model_name: str,
     source_doc_id: str,
     user_id: str,
+    max_retries: int = DEFAULT_MAX_RETRIES,
+    base_backoff_s: float = DEFAULT_BASE_BACKOFF_S,
+    call_ai_fn: Callable[..., AIResponse] | None = None,
+    sleep_fn: Callable[[float], None] | None = None,
 ) -> tuple[AIResponse, float]:
     user_prompt = (
         _USER_PROMPT_TEMPLATE.format(page_number=page_number, band_note=band_note)
@@ -852,20 +1113,29 @@ def _call_text_structurer(
         {"role": "system", "content": _MARKDOWN_STRUCTURER_SYSTEM_PROMPT},
         {"role": "user", "content": user_prompt},
     ]
+    active_call_ai = call_ai_fn or call_ai
+    active_sleep = sleep_fn or time.sleep
     t0 = time.perf_counter()
+    last_exc: Exception | None = None
     with _scoped_extractor_env(model_name):
-        try:
-            resp = call_ai(
-                messages,
-                user_id=user_id,
-                source_doc_id=source_doc_id or "stage_b_llamaparse",
-                feature="F3",
-                max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                response_format={"type": "json_object"},
-            )
-        except AIGatewayError as exc:
-            raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {exc}") from exc
-    return resp, time.perf_counter() - t0
+        for attempt in range(max_retries + 1):
+            try:
+                resp = active_call_ai(
+                    messages,
+                    user_id=user_id,
+                    source_doc_id=source_doc_id or "stage_b_llamaparse",
+                    feature="F3",
+                    max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+                    response_format={"type": "json_object"},
+                )
+                return resp, time.perf_counter() - t0
+            except AIGatewayError as exc:
+                last_exc = exc
+                if attempt < max_retries and _is_retryable_gateway_error(exc):
+                    active_sleep(_compute_backoff_delay(exc, attempt, base_backoff_s))
+                    continue
+                raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {exc}") from exc
+    raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {last_exc}")
 
 
 def _structure_markdown_page_with_ai(
@@ -1003,15 +1273,24 @@ def _extract_segment_with_llamaparse(
     total_lat = ocr_elapsed
     trunc_retries = 0
 
+    html_layout: tuple[str, dict[str, int]] | None = None
     for pos, page_num in enumerate(segment.page_numbers):
         md = md_by_page.get(page_num, "")
-        res = _structure_markdown_page_with_ai(
+        fast_res, html_layout = _try_parse_llamaparse_html_page(
             md,
             page_number=page_num,
-            source_doc_id=doc_id,
-            user_id=user_id,
-            structurer_model=structurer_model,
+            inherited_layout=html_layout,
         )
+        if fast_res is not None:
+            res = fast_res
+        else:
+            res = _structure_markdown_page_with_ai(
+                md,
+                page_number=page_num,
+                source_doc_id=doc_id,
+                user_id=user_id,
+                structurer_model=structurer_model,
+            )
         page_results.append(res)
         all_rows.extend(res.rows)
         total_in += res.input_tokens

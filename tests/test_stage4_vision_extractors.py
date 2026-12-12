@@ -444,5 +444,51 @@ class Stage4VisionExtractorTests(unittest.TestCase):
         self.assertEqual(len(seg.table.rows), 2)
         self.assertEqual(seg.table.rows[0].account_name, "Cash")
 
+    def test_llamaparse_text_structurer_retries_503_and_read_timeout(self) -> None:
+        from src.ingest import stage4_vision_extractors as ve
+        calls = {"n": 0}
+        sleeps: list[float] = []
+
+        def flaky_ai(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise AIGatewayError("AI provider request failed: HTTP 503; UNAVAILABLE")
+            if calls["n"] == 2:
+                raise AIGatewayError("AI provider request failed: The read operation timed out")
+            return AIResponse(content='{"rows": []}', model_name="gemini-3.5-flash-lite", input_tokens=10, output_tokens=5, finish_reason="stop")
+
+        resp, _ = ve._call_text_structurer(
+            "| Cash | 100 | |",
+            page_number=2,
+            band_note="",
+            model_name="gemini-3.5-flash-lite",
+            source_doc_id="retry-test",
+            user_id="u1",
+            call_ai_fn=flaky_ai,
+            sleep_fn=sleeps.append,
+        )
+        self.assertEqual(calls["n"], 3)
+        self.assertEqual(len(sleeps), 2)
+        self.assertEqual(resp.content, '{"rows": []}')
+
+    def test_llamaparse_html_fast_path_parses_9col_and_preserves_fbf_ledger(self) -> None:
+        from src.ingest import stage4_vision_extractors as ve
+        html_p1 = """<table>
+          <tr><th>S.No</th><th>Account Code</th><th>Account Head Name</th><th>Opening Balance</th><th>Actuals</th><th>Net Balance</th></tr>
+          <tr><th>Debit</th><th>Credit</th><th>Debit</th><th>Credit</th><th>Debit</th><th>Credit</th></tr>
+          <tr><td>1</td><td>3502006</td><td>F.B.F. / GROUP INSURANCE SCHEME RECOVERIES</td><td>0</td><td>100</td><td>0</td><td>50</td><td>0</td><td>150</td></tr>
+          <tr><td>2</td><td>4502101</td><td>Cash at Bank</td><td>100</td><td>0</td><td>50</td><td>0</td><td>150</td><td>0</td></tr>
+          <tr><td>Total</td><td>100</td><td>100</td><td>50</td><td>50</td><td>150</td><td>150</td></tr>
+        </table>"""
+        res, layout = ve._try_parse_llamaparse_html_page(html_p1, page_number=1, inherited_layout=None)
+        self.assertIsNotNone(res)
+        assert res is not None
+        self.assertEqual(layout[0], "9col")
+        self.assertFalse(res.starts_with_brought_forward)
+        ledger_names = [r.account_name for r in res.rows if r.row_kind == "ledger"]
+        self.assertIn("F.B.F. / GROUP INSURANCE SCHEME RECOVERIES", ledger_names)
+        self.assertEqual(res.printed_grand_total, ("150", "150"))
+
+
 if __name__ == "__main__":
     unittest.main()

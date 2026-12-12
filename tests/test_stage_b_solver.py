@@ -274,5 +274,32 @@ class StageBSolverTests(unittest.TestCase):
         self.assertEqual(sum(l.current_year_credit for l in tb.lines), Decimal("500.00"))
 
 
+    def test_horizontal_identity_repairs_closing_ocr_slip_when_triple_locked(self) -> None:
+        # Mirrors TB001: Opening + Actuals tie exactly, while 1 row has a stray Closing Cr OCR slip.
+        table = ExtractedTable(
+            rows=(
+                ExtractedRow("Tax Revenue", page_number=1, opening_dr="0", opening_cr="100.00", tx_dr="0", tx_cr="50.00", closing_dr="0", closing_cr="150.00"),
+                ExtractedRow("Receivable", page_number=1, opening_dr="100.00", opening_cr="0", tx_dr="50.00", tx_cr="0", closing_dr="150.00", closing_cr="99.00"),
+                ExtractedRow("Cleared Control", page_number=1, opening_dr="0", opening_cr="0", tx_dr="25.00", tx_cr="25.00", closing_dr="0", closing_cr="12.00"),
+                ExtractedRow("Grand Total", page_number=1, row_kind="grand_total", closing_dr="150", closing_cr="150"),
+            ),
+            printed_grand_total=("150", "150"),
+        )
+        tb = solve_extracted_table(table, source_doc_id="identity-locked")
+        self.assertEqual(sum(l.current_year_debit for l in tb.lines), Decimal("150.00"))
+        self.assertEqual(sum(l.current_year_credit for l in tb.lines), Decimal("150.00"))
+
+    def test_horizontal_identity_fails_closed_when_opening_and_tx_do_not_tie(self) -> None:
+        table = ExtractedTable(
+            rows=(
+                ExtractedRow("Cash", page_number=1, opening_dr="100.00", opening_cr="0", tx_dr="50.00", tx_cr="0", closing_dr="999.00", closing_cr="0"),
+                ExtractedRow("Capital", page_number=1, opening_dr="0", opening_cr="100.00", tx_dr="0", tx_cr="40.00", closing_dr="0", closing_cr="140.00"),
+                ExtractedRow("Bank", page_number=1, opening_dr="0", opening_cr="0", tx_dr="0", tx_cr="0", closing_dr="0", closing_cr="0"),
+            )
+        )
+        with self.assertRaises(StageBSolverError):
+            solve_extracted_table(table, source_doc_id="identity-unbalanced")
+
+
 if __name__ == "__main__":
     unittest.main()

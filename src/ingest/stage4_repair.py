@@ -1351,69 +1351,70 @@ def _ingest_pdf_stage_ab(
             )
         except StageBSolverError as first_err:
             active_err: StageBSolverError = first_err
-            # Universal targeted high-DPI re-read (only for image-based Vision extractors):
-            # pinpoint exact rows violating Opening + Tx Dr - Tx Cr == Closing, or retry 1-2 page scans at 240 DPI.
+            # Universal targeted high-DPI re-read:
+            # pinpoint exact rows violating Opening + Tx Dr - Tx Cr == Closing (works even after LlamaParse
+            # by re-reading flagged pages with Gemini Vision at 240 DPI), or retry 1-2 page Vision scans at 240 DPI.
             # Never discard the initial extraction if the re-read call fails or truncates.
-            if not is_llamaparse_extractor(extractor_name):
-                mismatches = find_identity_mismatches(seg_res.table)
-                if mismatches:
-                    try:
-                        patched_table, repaired_pages, extra_in, extra_out = repair_segment_identity_mismatches(
-                            target,
-                            triage,
-                            seg_res.table,
-                            mismatches,
-                            extractor_name=extractor_name,
-                            source_doc_id=resolved_doc_id,
-                            user_id=user_id or "system",
-                            dpi=HIGH_RES_REPAIR_DPI,
-                        )
-                        latest_table = patched_table
-                        if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
-                            inference_metadata["stage_b"]["identity_mismatches"] = len(mismatches)
-                            inference_metadata["stage_b"]["repaired_pages"] = repaired_pages
-                            inference_metadata["stage_b"]["input_tokens"] += extra_in
-                            inference_metadata["stage_b"]["output_tokens"] += extra_out
-                        return solve_extracted_table(
-                            patched_table,
-                            source_doc_id=resolved_doc_id,
-                            entity_name=entity_name,
-                            financial_year_start=financial_year_start,
-                            financial_year_end=financial_year_end,
-                            timestamp=timestamp,
-                        )
-                    except StageBSolverError as reread_err:
-                        active_err = reread_err
-                    except VisionExtractionError:
-                        pass
-                elif len(primary.page_numbers) <= 2:
-                    try:
-                        retry_res = extract_segment_with_vision(
-                            target,
-                            triage,
-                            segment_index=seg_idx,
-                            extractor_name=extractor_name,
-                            source_doc_id=resolved_doc_id,
-                            user_id=user_id or "system",
-                            dpi=HIGH_RES_REPAIR_DPI,
-                        )
-                        latest_table = retry_res.table
-                        if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
-                            inference_metadata["stage_b"]["high_dpi_retry"] = True
-                            inference_metadata["stage_b"]["input_tokens"] += retry_res.total_input_tokens
-                            inference_metadata["stage_b"]["output_tokens"] += retry_res.total_output_tokens
-                        return solve_extracted_table(
-                            retry_res.table,
-                            source_doc_id=resolved_doc_id,
-                            entity_name=entity_name,
-                            financial_year_start=financial_year_start,
-                            financial_year_end=financial_year_end,
-                            timestamp=timestamp,
-                        )
-                    except StageBSolverError as retry_err:
-                        active_err = retry_err
-                    except VisionExtractionError:
-                        pass
+            repair_vision_name = "gemini-3.5-flash-lite" if is_llamaparse_extractor(extractor_name) else extractor_name
+            mismatches = find_identity_mismatches(seg_res.table)
+            if mismatches:
+                try:
+                    patched_table, repaired_pages, extra_in, extra_out = repair_segment_identity_mismatches(
+                        target,
+                        triage,
+                        seg_res.table,
+                        mismatches,
+                        extractor_name=repair_vision_name,
+                        source_doc_id=resolved_doc_id,
+                        user_id=user_id or "system",
+                        dpi=HIGH_RES_REPAIR_DPI,
+                    )
+                    latest_table = patched_table
+                    if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
+                        inference_metadata["stage_b"]["identity_mismatches"] = len(mismatches)
+                        inference_metadata["stage_b"]["repaired_pages"] = repaired_pages
+                        inference_metadata["stage_b"]["input_tokens"] += extra_in
+                        inference_metadata["stage_b"]["output_tokens"] += extra_out
+                    return solve_extracted_table(
+                        patched_table,
+                        source_doc_id=resolved_doc_id,
+                        entity_name=entity_name,
+                        financial_year_start=financial_year_start,
+                        financial_year_end=financial_year_end,
+                        timestamp=timestamp,
+                    )
+                except StageBSolverError as reread_err:
+                    active_err = reread_err
+                except VisionExtractionError:
+                    pass
+            elif not is_llamaparse_extractor(extractor_name) and len(primary.page_numbers) <= 2:
+                try:
+                    retry_res = extract_segment_with_vision(
+                        target,
+                        triage,
+                        segment_index=seg_idx,
+                        extractor_name=extractor_name,
+                        source_doc_id=resolved_doc_id,
+                        user_id=user_id or "system",
+                        dpi=HIGH_RES_REPAIR_DPI,
+                    )
+                    latest_table = retry_res.table
+                    if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
+                        inference_metadata["stage_b"]["high_dpi_retry"] = True
+                        inference_metadata["stage_b"]["input_tokens"] += retry_res.total_input_tokens
+                        inference_metadata["stage_b"]["output_tokens"] += retry_res.total_output_tokens
+                    return solve_extracted_table(
+                        retry_res.table,
+                        source_doc_id=resolved_doc_id,
+                        entity_name=entity_name,
+                        financial_year_start=financial_year_start,
+                        financial_year_end=financial_year_end,
+                        timestamp=timestamp,
+                    )
+                except StageBSolverError as retry_err:
+                    active_err = retry_err
+                except VisionExtractionError:
+                    pass
 
             # Tier-2 Cascade: escalate only failed Vision tie-outs to LlamaParse Agentic (OCRia-1)
             # when LLAMA_CLOUD_API_KEY is available (disable with STAGE_B_FALLBACK_EXTRACTOR=none).
