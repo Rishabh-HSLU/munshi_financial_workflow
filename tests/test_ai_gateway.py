@@ -69,6 +69,20 @@ class AIGatewayTests(unittest.TestCase):
         self.assertEqual(Decimal(row["raw_usd_cost"]), Decimal("0"))
         self.assertEqual(Decimal(row["inr_cost"]), Decimal("0"))
 
+    def test_broken_responses_use_typed_provider_errors(self):
+        from http.client import IncompleteRead
+
+        from src.ai.table_ocr import TableOCRError, _http_json
+
+        os.environ.update(_live_f6_env())
+        for error in (TimeoutError("timeout"), ConnectionResetError("reset"), IncompleteRead(b"partial")):
+            with self.subTest(error=type(error)), patch("urllib.request.urlopen", side_effect=error):
+                with self.assertRaises(AIGatewayError):
+                    call_ai([], user_id="u", source_doc_id="d", feature="F6")
+                with self.assertRaises(TableOCRError):
+                    _http_json("https://example.invalid", method="GET", headers={})
+        self.assertEqual(len(self.records()), 3)
+
     def test_live_completion_exposes_finish_reason(self):
         os.environ.update(_live_f6_env())
         completion = {

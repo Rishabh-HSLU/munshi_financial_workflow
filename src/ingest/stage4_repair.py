@@ -42,6 +42,7 @@ from src.ingest.stage3_reconcile import (
 )
 from src.ingest.stage4_vision_extractors import (
     HIGH_RES_REPAIR_DPI,
+    SegmentExtractionResult,
     VisionExtractionError,
     extract_segment_with_vision,
     is_llamaparse_extractor,
@@ -49,6 +50,8 @@ from src.ingest.stage4_vision_extractors import (
 )
 from src.ingest.stage_a_triage import stitch_cross_page_wrapped_labels, triage_pdf
 from src.ingest.stage_b_solver import (
+    ExtractedRow,
+    ExtractedTable,
     StageBSolverError,
     TruncatedTrialBalanceError,
     build_review_draft,
@@ -93,7 +96,7 @@ class Stage4FailureRecord:
     source_doc_id: str
     stage: Literal["stage4"]
     layer: Literal["ingest", "ai", "engine", "export"]
-    nature: Literal["deterministic_bug", "probabilistic_miss"]
+    nature: Literal["deterministic_bug", "probabilistic_miss", "accounting_integrity"]
     reason: str
     crop_count: int
     flagged_boxes: tuple[dict[str, object], ...]
@@ -562,7 +565,7 @@ def _build_failure_record(
     report: Stage3FlagReport,
     *,
     layer: Literal["ingest", "ai", "engine", "export"],
-    nature: Literal["deterministic_bug", "probabilistic_miss"],
+    nature: Literal["deterministic_bug", "probabilistic_miss", "accounting_integrity"],
     crop_count: int,
     repair_attempts: Sequence[dict[str, object]],
     rejection_reason: str,
@@ -615,7 +618,7 @@ def _fail_closed(
     report: Stage3FlagReport,
     *,
     layer: Literal["ingest", "ai", "engine", "export"],
-    nature: Literal["deterministic_bug", "probabilistic_miss"],
+    nature: Literal["deterministic_bug", "probabilistic_miss", "accounting_integrity"],
     crop_count: int,
     repair_attempts: Sequence[dict[str, object]],
     rejection_reason: str,
@@ -1200,6 +1203,50 @@ def _stage_ab_fail_closed(
     )
 
 
+def _digital_control_review(report: Stage3FlagReport) -> dict[str, object]:
+    """Keep the Stage 3 leaf set and source pages, with the footer outside the ledger."""
+    assert report.printed_grand_total and report.table_end
+    rows = tuple(
+        ExtractedRow(
+            line.account_name, page_number=page,
+            closing_dr=str(line.current_year_debit), closing_cr=str(line.current_year_credit),
+        )
+        for line, (page, _) in zip(report.candidate_lines, report.candidate_positions, strict=True)
+    )
+    total = ExtractedRow("Grand Total", page_number=report.table_end[0], row_kind="grand_total")
+    return build_review_draft(
+        ExtractedTable(rows=(*rows, total)),
+        error=StageBSolverError(
+            report.rejection_reason, debit_sum=report.debit_sum, credit_sum=report.credit_sum,
+            printed_grand_total=report.printed_grand_total,
+        ),
+        entity_name=report.entity_name, fy_start=report.fy_start, fy_end=report.fy_end,
+    )
+
+
+def _fallback_extractor(primary: str) -> str | None:
+    """Resolve a distinct Tier 2 for both extraction and reconciliation failures."""
+    configured = os.getenv("STAGE_B_FALLBACK_EXTRACTOR", "auto").strip().lower()
+    if configured != "auto":
+        if configured in {"", "none", "off", "false", "0", primary.strip().lower()}:
+            return None
+        return configured
+    if not is_llamaparse_extractor(primary) and os.getenv("LLAMA_CLOUD_API_KEY", "").strip():
+        return "llamaparse-agentic"
+    return None
+
+
+def _review_gap(error: StageBSolverError) -> Decimal:
+    """Rank failed reads for review only. Include the printed controls even when Dr == Cr."""
+    dr, cr = error.debit_sum, error.credit_sum
+    if dr is None or cr is None:
+        return Decimal("Infinity")
+    if error.printed_grand_total is None:
+        return abs(dr - cr)
+    gt_dr, gt_cr = error.printed_grand_total
+    return max(abs(dr - cr), abs(dr - gt_dr), abs(cr - gt_cr))
+
+
 def _ingest_pdf_stage_ab(
     target: Path,
     *,
@@ -1282,7 +1329,7 @@ def _ingest_pdf_stage_ab(
     # Fast Path (₹0): clean digital segment -> slice geometry + cross-page wrap stitch -> Stage 2/3 offline.
     if primary.route == "digital_deterministic":
         try:
-            geometry = extract_document_geometry(target, dpi=dpi)
+            geometry = extract_document_geometry(target, dpi=dpi, page_numbers=primary.page_numbers)
             sliced = _slice_geometry_to_pages(geometry, primary.page_numbers)
             stitched = stitch_cross_page_wrapped_labels(sliced)
             det_schema = map_column_schema(
@@ -1307,7 +1354,27 @@ def _ingest_pdf_stage_ab(
             )
             if isinstance(det_stage3, TrialBalance):
                 return det_stage3
-        except OpeningDifferenceError:
+            # Fully readable digital amounts already disagree with the source
+            # control. OCR cannot resolve an exact, native-text discrepancy.
+            if (
+                det_stage3.printed_grand_total and det_stage3.table_end and det_stage3.candidate_lines
+                and len(det_stage3.candidate_positions) == len(det_stage3.candidate_lines)
+                and det_stage3.residual > 0
+                and all(box.kind in {"grand_total", "residual_match", "imbalance_suspect"}
+                        for box in det_stage3.flagged_boxes)
+            ):
+                if inference_metadata is not None:
+                    inference_metadata["review_draft"] = _digital_control_review(det_stage3)
+                raise _fail_closed(
+                    det_stage3, layer="ingest", nature="probabilistic_miss", crop_count=0,
+                    repair_attempts=(), rejection_reason=det_stage3.rejection_reason, failure_log_path=failure_log_path,
+                )
+        except OpeningDifferenceError as exc:
+            if inference_metadata is not None:
+                inference_metadata["review_draft"] = build_review_draft(
+                    ExtractedTable(rows=()), error=exc, entity_name=resolved_entity,
+                    fy_start=financial_year_start or primary.fy_start, fy_end=financial_year_end or primary.fy_end,
+                )
             raise
         except (MetadataSheetError, SchemaMappingError):
             pass
@@ -1319,156 +1386,96 @@ def _ingest_pdf_stage_ab(
         return None
 
     extractor_name = os.getenv("STAGE_B_EXTRACTOR", "auto").strip() or "auto"
-    latest_table = None
-    try:
-        seg_res = extract_segment_with_vision(
-            target,
-            triage,
-            segment_index=seg_idx,
-            extractor_name=extractor_name,
-            source_doc_id=resolved_doc_id,
-            user_id=user_id or "system",
-            dpi=min(dpi, 180),
+    fallback_name = _fallback_extractor(extractor_name)
+    latest_table: ExtractedTable | None = None
+    best_failure: tuple[ExtractedTable, StageBSolverError] | None = None
+    stage_b = {
+        "extractor": extractor_name,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "split_retries": 0,
+        "latency_s": 0.0,
+    }
+    if inference_metadata is not None:
+        inference_metadata["stage_b"] = stage_b
+
+    def read_segment(name: str, render_dpi: int) -> SegmentExtractionResult:
+        result = extract_segment_with_vision(
+            target, triage, segment_index=seg_idx, extractor_name=name,
+            source_doc_id=resolved_doc_id, user_id=user_id or "system", dpi=render_dpi,
         )
-        latest_table = seg_res.table
-        if inference_metadata is not None:
-            inference_metadata["stage_b"] = {
-                "extractor": seg_res.extractor_name,
-                "model": seg_res.model_name,
-                "input_tokens": seg_res.total_input_tokens,
-                "output_tokens": seg_res.total_output_tokens,
-                "split_retries": seg_res.truncation_retries,
-                "latency_s": round(seg_res.total_latency_s, 3),
-            }
+        stage_b.setdefault("model", result.model_name)
+        stage_b["input_tokens"] += result.total_input_tokens
+        stage_b["output_tokens"] += result.total_output_tokens
+        stage_b["split_retries"] += result.truncation_retries
+        stage_b["latency_s"] = round(stage_b["latency_s"] + result.total_latency_s, 3)
+        return result
+
+    def try_solve(table: ExtractedTable) -> TrialBalance | None:
+        nonlocal latest_table, best_failure
+        latest_table = table
         try:
             return solve_extracted_table(
-                seg_res.table,
-                source_doc_id=resolved_doc_id,
-                entity_name=entity_name,
-                financial_year_start=financial_year_start,
-                financial_year_end=financial_year_end,
+                table, source_doc_id=resolved_doc_id, entity_name=entity_name,
+                financial_year_start=financial_year_start, financial_year_end=financial_year_end,
                 timestamp=timestamp,
             )
-        except StageBSolverError as first_err:
-            active_err: StageBSolverError = first_err
-            # Universal targeted high-DPI re-read:
-            # pinpoint exact rows violating Opening + Tx Dr - Tx Cr == Closing (works even after LlamaParse
-            # by re-reading flagged pages with Gemini Vision at 240 DPI), or retry 1-2 page Vision scans at 240 DPI.
-            # Never discard the initial extraction if the re-read call fails or truncates.
-            repair_vision_name = "gemini-3.5-flash-lite" if is_llamaparse_extractor(extractor_name) else extractor_name
-            mismatches = find_identity_mismatches(seg_res.table)
-            if mismatches:
-                try:
-                    patched_table, repaired_pages, extra_in, extra_out = repair_segment_identity_mismatches(
-                        target,
-                        triage,
-                        seg_res.table,
-                        mismatches,
-                        extractor_name=repair_vision_name,
-                        source_doc_id=resolved_doc_id,
-                        user_id=user_id or "system",
-                        dpi=HIGH_RES_REPAIR_DPI,
-                    )
-                    latest_table = patched_table
-                    if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
-                        inference_metadata["stage_b"]["identity_mismatches"] = len(mismatches)
-                        inference_metadata["stage_b"]["repaired_pages"] = repaired_pages
-                        inference_metadata["stage_b"]["input_tokens"] += extra_in
-                        inference_metadata["stage_b"]["output_tokens"] += extra_out
-                    return solve_extracted_table(
-                        patched_table,
-                        source_doc_id=resolved_doc_id,
-                        entity_name=entity_name,
-                        financial_year_start=financial_year_start,
-                        financial_year_end=financial_year_end,
-                        timestamp=timestamp,
-                    )
-                except StageBSolverError as reread_err:
-                    active_err = reread_err
-                except VisionExtractionError:
-                    pass
-            elif not is_llamaparse_extractor(extractor_name) and len(primary.page_numbers) <= 2:
-                try:
-                    retry_res = extract_segment_with_vision(
-                        target,
-                        triage,
-                        segment_index=seg_idx,
-                        extractor_name=extractor_name,
-                        source_doc_id=resolved_doc_id,
-                        user_id=user_id or "system",
-                        dpi=HIGH_RES_REPAIR_DPI,
-                    )
-                    latest_table = retry_res.table
-                    if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
-                        inference_metadata["stage_b"]["high_dpi_retry"] = True
-                        inference_metadata["stage_b"]["input_tokens"] += retry_res.total_input_tokens
-                        inference_metadata["stage_b"]["output_tokens"] += retry_res.total_output_tokens
-                    return solve_extracted_table(
-                        retry_res.table,
-                        source_doc_id=resolved_doc_id,
-                        entity_name=entity_name,
-                        financial_year_start=financial_year_start,
-                        financial_year_end=financial_year_end,
-                        timestamp=timestamp,
-                    )
-                except StageBSolverError as retry_err:
-                    active_err = retry_err
-                except VisionExtractionError:
-                    pass
+        except TruncatedTrialBalanceError:
+            # Integrity decisions are terminal even when a later tier detects them.
+            raise
+        except StageBSolverError as error:
+            if best_failure is None or _review_gap(error) < _review_gap(best_failure[1]):
+                best_failure = (table, error)
+            return None
 
-            # Tier-2 Cascade: escalate only failed Vision tie-outs to LlamaParse Agentic (OCRia-1)
-            # when LLAMA_CLOUD_API_KEY is available (disable with STAGE_B_FALLBACK_EXTRACTOR=none).
-            fb_raw = os.getenv("STAGE_B_FALLBACK_EXTRACTOR", "auto").strip().lower()
-            fallback_name: str | None = None
-            if fb_raw in {"", "none", "off", "false", "0"}:
-                fallback_name = None
-            elif fb_raw == "auto":
-                if not is_llamaparse_extractor(extractor_name) and os.getenv("LLAMA_CLOUD_API_KEY", "").strip():
-                    fallback_name = "llamaparse-agentic"
-            elif fb_raw != extractor_name.strip().lower():
-                fallback_name = fb_raw
+    try:
+        extraction_error = None
+        for tier, name in enumerate((extractor_name, fallback_name), start=1):
+            if not name:
+                continue
+            if tier == 2:
+                stage_b["fallback_extractor"] = name
+            try:
+                result = read_segment(name, min(dpi, 180) if tier == 1 else HIGH_RES_REPAIR_DPI)
+            except VisionExtractionError as exc:
+                # A provider outage can happen before the solver ever sees rows.
+                extraction_error = exc
+                stage_b[f"tier_{tier}_extraction_failed"] = True
+                continue
 
-            if fallback_name:
-                try:
-                    fb_res = extract_segment_with_vision(
-                        target,
-                        triage,
-                        segment_index=seg_idx,
-                        extractor_name=fallback_name,
-                        source_doc_id=resolved_doc_id,
-                        user_id=user_id or "system",
-                        dpi=HIGH_RES_REPAIR_DPI,
+            solved = try_solve(result.table)
+            if solved is not None:
+                return solved
+            if tier == 2:
+                continue
+
+            mismatches = find_identity_mismatches(result.table)
+            try:
+                if mismatches:
+                    repair_name = "gemini-3.5-flash-lite" if is_llamaparse_extractor(name) else name
+                    patched, pages, extra_in, extra_out = repair_segment_identity_mismatches(
+                        target, triage, result.table, mismatches, extractor_name=repair_name,
+                        source_doc_id=resolved_doc_id, user_id=user_id or "system", dpi=HIGH_RES_REPAIR_DPI,
                     )
-                    if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
-                        inference_metadata["stage_b"]["fallback_extractor"] = fallback_name
-                        inference_metadata["stage_b"]["input_tokens"] += fb_res.total_input_tokens
-                        inference_metadata["stage_b"]["output_tokens"] += fb_res.total_output_tokens
-                    return solve_extracted_table(
-                        fb_res.table,
-                        source_doc_id=resolved_doc_id,
-                        entity_name=entity_name,
-                        financial_year_start=financial_year_start,
-                        financial_year_end=financial_year_end,
-                        timestamp=timestamp,
-                    )
-                except StageBSolverError as fb_err:
-                    # Keep whichever extraction is closer to tying out for the CA review draft.
-                    cur_gap = (
-                        abs(active_err.debit_sum - active_err.credit_sum)
-                        if active_err.debit_sum is not None and active_err.credit_sum is not None
-                        else None
-                    )
-                    fb_gap = (
-                        abs(fb_err.debit_sum - fb_err.credit_sum)
-                        if fb_err.debit_sum is not None and fb_err.credit_sum is not None
-                        else None
-                    )
-                    if fb_gap is not None and (cur_gap is None or fb_gap < cur_gap):
-                        latest_table = fb_res.table
-                        active_err = fb_err
-                except VisionExtractionError:
-                    pass
-            raise active_err from None
+                    stage_b["identity_mismatches"] = len(mismatches)
+                    stage_b["repaired_pages"] = pages
+                    stage_b["input_tokens"] += extra_in
+                    stage_b["output_tokens"] += extra_out
+                    solved = try_solve(patched)
+                elif not is_llamaparse_extractor(name) and len(primary.page_numbers) <= 2:
+                    stage_b["high_dpi_retry"] = True
+                    solved = try_solve(read_segment(name, HIGH_RES_REPAIR_DPI).table)
+                if solved is not None:
+                    return solved
+            except VisionExtractionError:
+                stage_b["repair_extraction_failed"] = True
+
+        if best_failure is not None:
+            latest_table, error = best_failure
+            raise error
+        if extraction_error is not None:
+            raise extraction_error
+        raise VisionExtractionError("No Stage B extractor available")
     except OpeningDifferenceError as exc:
         if inference_metadata is not None and latest_table is not None:
             inference_metadata["review_draft"] = build_review_draft(

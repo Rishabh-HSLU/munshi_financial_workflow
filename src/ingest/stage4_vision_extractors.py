@@ -1276,6 +1276,8 @@ def _extract_segment_with_llamaparse(
     html_layout: tuple[str, dict[str, int]] | None = None
     for pos, page_num in enumerate(segment.page_numbers):
         md = md_by_page.get(page_num, "")
+        if not md.strip():
+            raise VisionExtractionError(f"LlamaParse returned no content for requested page {page_num}")
         fast_res, html_layout = _try_parse_llamaparse_html_page(
             md,
             page_number=page_num,

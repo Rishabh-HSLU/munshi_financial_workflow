@@ -424,5 +424,111 @@ class StageABWiringTests(unittest.TestCase):
         self.assertEqual(len(tb.lines), 2)
         self.assertEqual(meta["stage_b"]["fallback_extractor"], "llamaparse-agentic")
 
+
+class ExtractionCascadeTests(unittest.TestCase):
+    def setUp(self):
+        page = _make_page(1, src="scanned")
+        segment = TBSegment(
+            0, (1,), (page,), page.entity_hint, page.fy_start, page.fy_end, True, False, "vision_stage_b",
+        )
+        self.triage = DocumentTriage("scan.pdf", 1, (page,), (segment,), 0, "single")
+        self.enterContext(patch.object(stage4_repair, "triage_pdf", return_value=self.triage))
+        self.enterContext(patch.dict(os.environ, {
+            "STAGE_B_EXTRACTOR": "primary", "AI_PROVIDER": "live",
+            "STAGE_B_FALLBACK_EXTRACTOR": "auto", "LLAMA_CLOUD_API_KEY": "test-only",
+        }))
+        self.extract = self.enterContext(patch.object(stage4_repair, "extract_segment_with_vision"))
+        self.meta = {}
+
+    @staticmethod
+    def result(*rows):
+        return SegmentExtractionResult(
+            table=ExtractedTable(rows=rows), pages=(), extractor_name="test", model_name="test",
+            total_input_tokens=100, total_output_tokens=20, total_latency_s=0.25,
+        )
+
+    def ingest(self):
+        return stage4_repair.ingest_trial_balance("scan.pdf", inference_metadata=self.meta)
+
+    def test_tier_one_outage_goes_straight_to_fallback(self):
+        self.extract.side_effect = [
+            stage4_repair.VisionExtractionError("HTTP 503"),
+            self.result(ExtractedRow("Bank", closing_dr="60"), ExtractedRow("Capital", closing_cr="60")),
+        ]
+        self.assertEqual(len(self.ingest().lines), 2)
+        self.assertEqual([c.kwargs["extractor_name"] for c in self.extract.call_args_list],
+                         ["primary", "llamaparse-agentic"])
+        self.assertTrue(self.meta["stage_b"]["tier_1_extraction_failed"])
+        self.assertEqual(self.meta["stage_b"]["input_tokens"], 100)
+
+    def test_fallback_disabled_or_unavailable_rejects_without_fake_draft(self):
+        for fallback, key in [("none", "configured"), ("auto", ""), ("primary", "configured")]:
+            self.extract.reset_mock()
+            self.extract.side_effect = stage4_repair.VisionExtractionError("HTTP 503")
+            with patch.dict(os.environ, {"STAGE_B_FALLBACK_EXTRACTOR": fallback, "LLAMA_CLOUD_API_KEY": key}):
+                with self.assertRaisesRegex(stage4_repair.Stage4RepairError, "503"):
+                    self.ingest()
+            self.extract.assert_called_once()
+            self.assertNotIn("review_draft", self.meta)
+
+    def test_earlier_review_survives_worse_reread_and_failed_tier_two(self):
+        self.extract.side_effect = [
+            self.result(ExtractedRow("Cash", closing_dr="10"), ExtractedRow("Capital", closing_cr="11")),
+            self.result(ExtractedRow("Other", closing_dr="100"), ExtractedRow("Debt", closing_cr="30")),
+            stage4_repair.VisionExtractionError("HTTP 503"),
+        ]
+        with self.assertRaises(stage4_repair.Stage4RepairError):
+            self.ingest()
+        self.assertEqual(self.meta["review_draft"]["diff"], "-1")
+        self.assertEqual(self.meta["review_draft"]["rows"][0]["account_name"], "Cash")
+        self.assertEqual(self.meta["stage_b"]["input_tokens"], 200)
+
+    def test_discovered_truncation_is_terminal_even_if_another_read_would_pass(self):
+        self.extract.side_effect = [
+            self.result(ExtractedRow("Brought Forward", row_kind="bf")),
+            self.result(ExtractedRow("Cash", closing_dr="60"), ExtractedRow("Capital", closing_cr="60")),
+        ]
+        with self.assertRaisesRegex(stage4_repair.Stage4RepairError, "Brought Forward"):
+            self.ingest()
+        self.extract.assert_called_once()
+        self.assertEqual(self.meta["review_draft"]["status"], "hard_integrity_block")
+
+    def test_fallback_integrity_block_carries_its_own_draft(self):
+        self.extract.side_effect = [
+            stage4_repair.VisionExtractionError("timeout"),
+            self.result(ExtractedRow("Difference in Opening Balances", closing_dr="7")),
+        ]
+        with self.assertRaises(OpeningDifferenceError):
+            self.ingest()
+        self.assertEqual(self.meta["review_draft"]["blocker_type"], "opening_difference")
+
+    def test_clean_digital_discrepancy_pins_footer_without_vision(self):
+        from dataclasses import replace
+        segment = replace(self.triage.segments[0], route="digital_deterministic")
+        triage = replace(self.triage, segments=(segment,))
+        sample = _sample_tb()
+        report = stage4_repair.Stage3FlagReport(
+            source_doc_id="digital", debit_sum=Decimal(100), credit_sum=Decimal(100),
+            debit_minus_credit=Decimal(0), printed_grand_total=(Decimal(101), Decimal(101)),
+            debit_minus_printed=Decimal(-1), credit_minus_printed=Decimal(-1), residual=Decimal(1),
+            flagged_boxes=(), candidate_lines=sample.lines, candidate_positions=((1, 2), (2, 3)),
+            table_end=(3, 7), rejection_reason="Ledger differs from printed control", entity_name="Client",
+        )
+        with (
+            patch.object(stage4_repair, "triage_pdf", return_value=triage),
+            patch.object(stage4_repair, "extract_document_geometry", return_value=DocumentGeometry(pages=())),
+            patch.object(stage4_repair, "map_column_schema", return_value=SimpleNamespace(metadata={})),
+            patch.object(stage4_repair, "reconcile_stage3", return_value=report),
+            self.assertRaises(stage4_repair.Stage4RepairError),
+        ):
+            self.ingest()
+        self.extract.assert_not_called()
+        draft = self.meta["review_draft"]
+        self.assertEqual(draft["status"], "needs_ca_review")
+        self.assertEqual([r["page_number"] for r in draft["rows"]], [1, 2])
+        self.assertEqual(draft["flagged_rows"][0]["page_number"], 3)
+        self.assertEqual(draft["printed_grand_total"]["debit"], "101")
+
+
 if __name__ == "__main__":
     unittest.main()

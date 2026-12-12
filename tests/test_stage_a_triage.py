@@ -444,6 +444,19 @@ class StageATriageTests(unittest.TestCase):
             self.assertEqual(triage.primary_segment.page_numbers, (1, 2))
             self.assertEqual(triage.primary_segment.fy_end, date(2018, 3, 31))
 
+    def test_damaged_repeated_title_is_not_a_new_fund_on_the_last_page(self):
+        from src.ingest.stage_a_triage import _detect_page_signals, _segment_pages
+        pages = [
+            _detect_page_signals(
+                ["Regional Board", title, "Particulars Debit Credit", "Cash 100", "Bank 200", "Staff 300"],
+                page_number=num, source_kind="scanned", rotation_deg=0, osd_confidence=None,
+            )
+            for num, title in enumerate(("Tria! Balance", "Tria‘ Balance", "Trial Balance 1-Apr-2023 to 31-Mar-2024"), 1)
+        ]
+        _, segments = _segment_pages(pages)
+        self.assertEqual([s.page_numbers for s in segments], [(1, 2, 3)])
+        self.assertEqual(segments[0].fy_end, date(2024, 3, 31))
+
     def test_fresh_banner_after_bannerless_continuations_splits_multi_fund(self) -> None:
         with TemporaryDirectory() as tmp:
             pdf_path = Path(tmp) / "multi_fund.pdf"

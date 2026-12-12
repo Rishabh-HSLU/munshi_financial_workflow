@@ -1145,8 +1145,34 @@ def build_review_draft(
     else:
         summary = f"Extracted rows are off by {abs(diff)} (Dr {final_dr} vs Cr {final_cr}). Review the highlighted rows against the PDF."
 
+    # A source can disagree with its footer even when every row satisfies
+    # its horizontal identity. Pin the printed control itself in that case.
+    printed = getattr(error, "printed_grand_total", None)
+    control = None
+    if printed is not None and printed != (final_dr, final_cr):
+        footer_idx = next((
+            i for i, row in enumerate(table.rows)
+            if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(row.account_name)
+        ), len(table.rows))
+        footer_page = table.rows[min(footer_idx, len(table.rows) - 1)].page_number if table.rows else 1
+        control = {
+            "page_number": footer_page, "row_index": footer_idx,
+            "debit": str(printed[0]), "credit": str(printed[1]),
+        }
+        summary = (
+            f"Ledger totals are Dr {final_dr} and Cr {final_cr}. "
+            f"Page {footer_page} prints Dr {printed[0]} and Cr {printed[1]}. "
+            "Verify the discrepancy against the source."
+        )
+        if not flagged_rows:
+            flagged_rows.append({
+                "row_index": footer_idx, "page_number": footer_page, "account_name": "Printed Grand Total",
+                "reason": summary, "delta": f"Dr {final_dr - printed[0]}, Cr {final_cr - printed[1]}",
+            })
+
     return {
         "status": "needs_ca_review",
+        "printed_grand_total": control,
         "blocker_type": blocker_type,
         "plain_english_summary": summary,
         "entity_name": resolved_entity,

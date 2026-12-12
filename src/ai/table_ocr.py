@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -76,7 +77,7 @@ def _http_json(
         except Exception:
             pass
         raise TableOCRError(f"Table-OCR HTTP {exc.code} from {url}: {detail}") from exc
-    except urllib.error.URLError as exc:
+    except (OSError, HTTPException) as exc:
         raise TableOCRError(f"Table-OCR network error calling {url}: {exc}") from exc
     try:
         payload = json.loads(raw.decode("utf-8"))

@@ -30,7 +30,6 @@ from src.ingest.stage1_geometry import (
     _looks_like_amount_text,
     _looks_like_compact_header_row,
     _page_image_coverage,
-    _tokens_from_digital_spans,
     remove_color_ink_stamps,
 )
 
@@ -64,7 +63,7 @@ _SPACED_LETTERS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
 _CID_TOKEN_RE = re.compile(r"\(cid:\d+\)", re.I)
 
 _TB_TITLE_RE = re.compile(
-    r"\b(?:detailed\s+|consolidated\s+|general\s+ledger\s+)?trial\s+bal(?:ance|\.?)\b|\bt\.?\s*b\.?\b",
+    r"\b(?:detailed\s+|consolidated\s+|general\s+ledger\s+)?tria[l1!|‘’']\s+bal(?:ance|\.?)\b|\bt\.?\s*b\.?\b",
     re.I,
 )
 _NON_TB_STATEMENT_RE = re.compile(
@@ -386,27 +385,24 @@ def _run_tesseract_tsv_lines(image_path: Path, tesseract_bin: str) -> tuple[list
 
 
 def _digital_lines_from_spans(spans: list[dict]) -> list[str]:
-    tokens = _tokens_from_digital_spans(spans)
-    if not tokens:
+    """Cluster whole spans in display order, without re-tokenizing every ledger."""
+    items = []
+    for item in spans:
+        x0, y0, _, y1 = item["bbox"]
+        if text := item["text"].strip():
+            items.append(((y0 + y1) / 2, x0, text, y1 - y0))
+    if not items:
         return []
-    med_h = max(1.0, statistics.median(t.height for t in tokens if t.height > 0))
-    y_tol = 0.45 * med_h
-    ordered = sorted(tokens, key=lambda t: (t.y_mid, t.x0))
-    groups: list[list] = []
-    for tok in ordered:
-        if not groups:
-            groups.append([tok])
-            continue
-        anchor_y = statistics.mean(t.y_mid for t in groups[-1])
-        if abs(tok.y_mid - anchor_y) <= y_tol:
-            groups[-1].append(tok)
-        else:
-            groups.append([tok])
-    lines = [
-        " ".join(t.text for t in sorted(group, key=lambda t: t.x0)).strip()
-        for group in groups
-    ]
-    return [ln for ln in lines if ln]
+    tolerance = 0.45 * max(1.0, statistics.median(height for _, _, _, height in items))
+    groups: list[list[tuple[float, str]]] = []
+    y_sum = 0.0
+    for y, x, text, _ in sorted(items):
+        if not groups or abs(y - y_sum / len(groups[-1])) > tolerance:
+            groups.append([])
+            y_sum = 0.0
+        groups[-1].append((x, text))
+        y_sum += y
+    return [" ".join(text for _, text in sorted(group)) for group in groups]
 
 
 def _parse_single_date(raw: str) -> date | None:
@@ -991,7 +987,7 @@ def triage_pdf(
             raise ValueError("PDF has no pages")
 
         for page_num, page in enumerate(document, start=1):
-            spans, visible_chars, invisible_chars = _collect_digital_spans(page)
+            spans, visible_chars, invisible_chars = _collect_digital_spans(page, with_chars=False)
             is_digital = _is_digital_page(page, visible_chars, invisible_chars)
 
             if is_digital:

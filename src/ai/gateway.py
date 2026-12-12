@@ -4,6 +4,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from decimal import Decimal, InvalidOperation
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -305,7 +306,7 @@ def _call_provider(messages: list[dict[str, Any]], *, mock: bool, model: str,
             "; ".join(parts),
             input_tokens=input_tokens, output_tokens=output_tokens,
         ) from exc
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+    except (OSError, HTTPException, ValueError) as exc:
         raise AIGatewayError(f"AI provider request failed: {exc}") from exc
     try:
         raw_text = raw_bytes if isinstance(raw_bytes, str) else raw_bytes.decode("utf-8")

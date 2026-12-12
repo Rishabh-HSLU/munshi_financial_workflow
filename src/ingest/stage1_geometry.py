@@ -284,7 +284,7 @@ def _page_image_coverage(page: pymupdf.Page) -> tuple[float, float]:
     return max_cov, min(1.0, total_cov)
 
 
-def _collect_digital_spans(page: pymupdf.Page) -> tuple[list[dict], int, int]:
+def _collect_digital_spans(page: pymupdf.Page, *, with_chars: bool = True) -> tuple[list[dict], int, int]:
     """Return horizontal visible spans after watermark/stamp filtering, plus visible/invisible char counts.
 
     Text extracted from a page with a non-zero ``/Rotate`` is returned by PyMuPDF in the
@@ -292,7 +292,12 @@ def _collect_digital_spans(page: pymupdf.Page) -> tuple[list[dict], int, int]:
     the displayed page frame (``page.rotation_matrix``) so rotated landscape TBs are read as
     normal horizontal tables instead of being misclassified as scanned images.
     """
-    raw = page.get_text("rawdict")
+    # Triage uses whole spans for headings. Only the selected table needs
+    # word-level character boxes, which are expensive on rotated pages.
+    raw = page.get_text(
+        "rawdict" if with_chars else "dict",
+        flags=pymupdf.TEXTFLAGS_RAWDICT & ~pymupdf.TEXT_PRESERVE_IMAGES,
+    )
     rotation = page.rotation % 360
     matrix = page.rotation_matrix if rotation else None
     raw_spans: list[dict] = []
@@ -1177,7 +1182,9 @@ def _build_pdf_page_geometry(
     )
 
 
-def extract_pdf_geometry(path: str | Path, *, dpi: int = DEFAULT_SCANNED_DPI) -> DocumentGeometry:
+def extract_pdf_geometry(
+    path: str | Path, *, dpi: int = DEFAULT_SCANNED_DPI, page_numbers: tuple[int, ...] | None = None,
+) -> DocumentGeometry:
     """Extract per-page (x, y) geometry from a digital, scanned, or mixed PDF."""
     pdf_path = Path(path)
     if not pdf_path.is_file():
@@ -1189,7 +1196,10 @@ def extract_pdf_geometry(path: str | Path, *, dpi: int = DEFAULT_SCANNED_DPI) ->
             raise ValueError("PDF has no pages")
         with TemporaryDirectory() as temp_dir:
             temp_root = Path(temp_dir)
+            selected = None if page_numbers is None else set(page_numbers)
             for idx, page in enumerate(document, start=1):
+                if selected is not None and idx not in selected:
+                    continue
                 spans, visible_chars, invisible_chars = _collect_digital_spans(page)
                 if _is_digital_page(page, visible_chars, invisible_chars):
                     tokens = _tokens_from_digital_spans(spans)
@@ -1359,12 +1369,14 @@ def extract_excel_geometry(path: str | Path) -> DocumentGeometry:
     )
 
 
-def extract_document_geometry(path: str | Path, *, dpi: int = DEFAULT_SCANNED_DPI) -> DocumentGeometry:
+def extract_document_geometry(
+    path: str | Path, *, dpi: int = DEFAULT_SCANNED_DPI, page_numbers: tuple[int, ...] | None = None,
+) -> DocumentGeometry:
     """Extract deterministic Stage 1 geometry for .pdf, .xlsx, or .xls Trial Balances."""
     target = Path(path)
     ext = target.suffix.lower()
     if ext == ".pdf":
-        return extract_pdf_geometry(target, dpi=dpi)
+        return extract_pdf_geometry(target, dpi=dpi, page_numbers=page_numbers)
     if ext in {".xlsx", ".xls"}:
         return extract_excel_geometry(target)
     raise ValueError(f"Unsupported Trial Balance format for Stage 1 geometry: {target.suffix or target.name}")

@@ -241,6 +241,7 @@ class Stage3FlagReport:
     entity_name: str
     fy_start: date | None = None
     fy_end: date | None = None
+    candidate_positions: tuple[tuple[int, int], ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -2240,6 +2241,7 @@ def reconcile_stage3(
         residual=residual,
         flagged_boxes=flagged_boxes,
         candidate_lines=candidate_lines,
+        candidate_positions=tuple((e.page_number, e.row_index) for e in kept),
         table_end=(gt_row.page_number, gt_row.row_index) if gt_row is not None else None,
         rejection_reason="; ".join(reasons) or "Stage 3 tie-out failed",
         entity_name=resolved_entity,
