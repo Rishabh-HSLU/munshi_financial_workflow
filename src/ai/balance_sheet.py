@@ -257,10 +257,51 @@ def _normalized_ledger_name(name: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", trimmed.casefold()).split())
 
 
+_DEBIT_NORMAL_HEADS = frozenset({
+    "Expenses", "Cash and cash equivalents", "Trade receivables", "Inventories",
+    "Investments", "Loans and advances", "Other current assets", "Other assets",
+    "Property, plant and equipment", "Capital work-in-progress", "Intangible assets",
+    "Partners' drawings", "Proprietor's drawings",
+})
+_CREDIT_NORMAL_HEADS = frozenset({
+    "Revenue", "Trade payables", "Long-term borrowings", "Short-term borrowings",
+    "Other current liabilities", "Other liabilities", "Provisions",
+    "Loans from partners", "Capital fund", "Share capital", "Reserves and surplus",
+    "Partners' capital accounts", "Proprietor's capital",
+})
+
+
+def _context_balance_side(context: str) -> Literal["debit", "credit"] | None:
+    """Return explicit Dr/Cr balance side when unambiguous, else None."""
+    text = (context or "").strip()
+    if not text:
+        return None
+    match = _CY_DR_CR.match(text)
+    if match:
+        try:
+            dr = Decimal(match.group(1).replace(",", ""))
+            cr = Decimal(match.group(2).replace(",", ""))
+        except InvalidOperation:
+            return None
+        if dr > 0 and cr == 0:
+            return "debit"
+        if cr > 0 and dr == 0:
+            return "credit"
+        return None
+    low = text.casefold()
+    has_dr = bool(re.search(r"\b(?:debit|dr)\b", low))
+    has_cr = bool(re.search(r"\b(?:credit|cr)\b", low))
+    if has_dr and not has_cr:
+        return "debit"
+    if has_cr and not has_dr:
+        return "credit"
+    return None
+
+
 def _fast_path_suggestions(
     ledgers: Mapping[str, str], entity_type: str,
 ) -> tuple[dict[str, HeadSuggestion], dict[str, str]]:
-    """Resolve obvious ledger heads at INR 0 and return the unresolved remainder."""
+    """Resolve obvious ledger heads at INR 0; route sign-mismatched ledgers to AI/CA review."""
     allowed_heads = approved_mapping_heads(entity_type)
     matched: dict[str, HeadSuggestion] = {}
     remaining: dict[str, str] = {}
@@ -268,6 +309,10 @@ def _fast_path_suggestions(
         entry = _F6_KEYWORD_HEADS.get(_normalized_ledger_name(name))
         head = next((candidate for candidate in entry[0] if candidate in allowed_heads), None) if entry else None
         if head is None:
+            remaining[name] = context
+            continue
+        side = _context_balance_side(context)
+        if (side == "credit" and head in _DEBIT_NORMAL_HEADS) or (side == "debit" and head in _CREDIT_NORMAL_HEADS):
             remaining[name] = context
             continue
         sub_head = entry[1] if head in PROFIT_HEADS else "General"

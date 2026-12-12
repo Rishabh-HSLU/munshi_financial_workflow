@@ -1039,11 +1039,11 @@ def _try_parse_llamaparse_html_page(
                     continue
                 continue
 
-            def _cell(key: str) -> str | None:
-                pos = idx.get(key)
-                if pos is None or pos >= len(cells):
+            def _cell(key: str, _idx=idx, _cells=cells) -> str | None:
+                pos = _idx.get(key)
+                if pos is None or pos >= len(_cells):
                     return None
-                val = cells[pos].strip()
+                val = _cells[pos].strip()
                 return val if val else None
 
             name = _cell("name")

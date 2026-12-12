@@ -1468,7 +1468,7 @@ def _ingest_pdf_stage_ab(
                         active_err = fb_err
                 except VisionExtractionError:
                     pass
-            raise active_err
+            raise active_err from None
     except OpeningDifferenceError as exc:
         if inference_metadata is not None and latest_table is not None:
             inference_metadata["review_draft"] = build_review_draft(
