@@ -7,7 +7,7 @@ const india = new Intl.DateTimeFormat("en-CA", {timeZone:"Asia/Kolkata",year:"nu
 const part = type => Number(india.find(p => p.type === type).value);
 const year = part("year") - (part("month") < 4 ? 1 : 0);
 $("fy-start").value = `${year}-04-01`; $("fy-end").value = `${year+1}-03-31`;
-let tb, schemas, suggestions = [], overrides = {}, assumptions = [], revision = 0, pdfURL, pdfRevision = -1, refreshTimer;
+let tb, schemas, suggestions = [], overrides = {}, assumptions = [], revision = 0, pdfURL, pdfRevision = -1, refreshTimer, uploadedFile = null, uploadedPdfURL = null, activeReviewDraft = null;
 let activeView = "statement";
 const viewMap = new Map();
 const views = ["statement", "pl", "appropriation", "cash-flow", "working-notes"];
@@ -59,6 +59,180 @@ function exactDiff(debit, credit) {
   const digits = (difference < 0n ? -difference : difference).toString().padStart(scale + 1, "0");
   return (difference < 0n ? "-" : "") + (scale ? digits.slice(0, -scale) + "." + digits.slice(-scale) : digits);
 }
+function jumpSourcePDF(pageNum) {
+  if (!uploadedFile || !/\.pdf$/i.test(uploadedFile.name || "")) return;
+  if (!uploadedPdfURL && typeof URL !== "undefined" && URL.createObjectURL) {
+    uploadedPdfURL = URL.createObjectURL(uploadedFile);
+  }
+  if (!uploadedPdfURL) return;
+  const page = Math.max(1, Number(pageNum) || 1);
+  const frame = $("pdf-frame");
+  if (frame) frame.src = `${uploadedPdfURL}#page=${page}&navpanes=0&view=FitH`;
+  const pdfState = $("pdf-state");
+  if (pdfState) pdfState.textContent = `Source PDF · Page ${page} (CA review)`;
+}
+function parseDecimalToScaled(str, scale) {
+  const s = String(str ?? "").trim().replaceAll(",", "");
+  if (!s) return 0n;
+  if (!/^\d+(?:\.\d+)?$/.test(s)) return null;
+  const [whole, frac = ""] = s.split(".");
+  return BigInt((whole || "0") + frac.padEnd(scale, "0"));
+}
+function formatScaled(val, scale) {
+  const neg = val < 0n;
+  const abs = neg ? -val : val;
+  const digits = abs.toString().padStart(scale + 1, "0");
+  const raw = scale ? digits.slice(0, -scale) + "." + digits.slice(-scale) : digits + ".00";
+  return (neg ? "-" : "") + raw;
+}
+function recomputeDraftTotals() {
+  const tbody = $("ca-review-rows"), totalsEl = $("ca-review-totals"), confirmBtn = $("ca-review-confirm");
+  if (!tbody || !totalsEl || !confirmBtn) return;
+  const rows = [...tbody.querySelectorAll("tr")];
+  const rawVals = [];
+  let valid = true;
+  for (const tr of rows) {
+    const dr = tr.querySelector(".ca-dr").value.trim().replaceAll(",", "");
+    const cr = tr.querySelector(".ca-cr").value.trim().replaceAll(",", "");
+    if ((dr && !/^\d+(?:\.\d+)?$/.test(dr)) || (cr && !/^\d+(?:\.\d+)?$/.test(cr))) valid = false;
+    rawVals.push(dr || "0", cr || "0");
+  }
+  const scale = Math.max(2, ...rawVals.map(v => (v.split(".")[1] || "").length));
+  let drSum = 0n, crSum = 0n;
+  if (valid) {
+    for (const tr of rows) {
+      const dr = parseDecimalToScaled(tr.querySelector(".ca-dr").value, scale);
+      const cr = parseDecimalToScaled(tr.querySelector(".ca-cr").value, scale);
+      if (dr === null || cr === null) { valid = false; break; }
+      if (dr > 0n && cr > 0n) valid = false;
+      drSum += dr; crSum += cr;
+    }
+  }
+  if (!valid) {
+    totalsEl.textContent = "Invalid amount — enter non-negative decimals on only one side per row.";
+    totalsEl.classList.remove("balanced");
+    confirmBtn.disabled = true;
+    return;
+  }
+  const diff = drSum - crSum;
+  const balanced = diff === 0n && drSum > 0n;
+  totalsEl.textContent = `Live totals · Dr ₹${money(formatScaled(drSum, scale))} · Cr ₹${money(formatScaled(crSum, scale))} · Diff ₹${money(formatScaled(diff, scale))}` + (balanced ? " (Balanced)" : "");
+  totalsEl.classList.toggle("balanced", balanced);
+  confirmBtn.disabled = !balanced;
+}
+function renderReviewDraft(draft) {
+  const wrap = $("ca-review-draft"), panel = $("recovery-panel"), title = $("recovery-title");
+  if (!wrap || !panel) return;
+  activeReviewDraft = draft || null;
+  if (!draft) {
+    wrap.hidden = true;
+    if (panel.classList) panel.classList.remove("hard-block");
+    if (title) title.textContent = "Upload rejected · CA review needed";
+    return;
+  }
+  if (draft.status === "hard_integrity_block") {
+    wrap.hidden = true;
+    if (panel.classList) panel.classList.add("hard-block");
+    if (title) title.textContent = "Accounting integrity block · Cannot compile";
+    if (draft.plain_english_summary) $("recovery-reason").textContent = "Why · " + draft.plain_english_summary;
+    return;
+  }
+  if (panel.classList) panel.classList.remove("hard-block");
+  if (title) title.textContent = "CA review needed · Fix highlighted rows to balance";
+  if (draft.plain_english_summary) $("recovery-reason").textContent = "Why · " + draft.plain_english_summary;
+  const flagsEl = $("ca-review-flags"), tbody = $("ca-review-rows");
+  if (!tbody) return;
+  tbody.replaceChildren();
+  if (flagsEl) flagsEl.replaceChildren();
+  const flagged = Array.isArray(draft.flagged_rows) ? draft.flagged_rows : [];
+  if (flagged.length && flagsEl) {
+    for (const f of flagged) {
+      const btn = document.createElement("button");
+      btn.type = "button"; btn.className = "ca-flag-pill";
+      btn.textContent = `p.${f.page_number || 1} · ${f.account_name}${f.delta ? " (off " + f.delta + ")" : ""}`;
+      btn.onclick = () => {
+        jumpSourcePDF(f.page_number || 1);
+        const rowEl = document.getElementById(`ca-row-${f.row_index}`);
+        if (rowEl && rowEl.scrollIntoView) rowEl.scrollIntoView({block:"center", behavior:"smooth"});
+      };
+      flagsEl.append(btn);
+    }
+  }
+  const firstPage = flagged[0]?.page_number || draft.rows?.[0]?.page_number || 1;
+  jumpSourcePDF(firstPage);
+  for (const row of draft.rows || []) {
+    const tr = document.createElement("tr");
+    tr.id = `ca-row-${row.row_index}`;
+    if (row.flagged) tr.className = "ca-flagged";
+    const tdPg = document.createElement("td");
+    const pgBtn = document.createElement("button");
+    pgBtn.type = "button"; pgBtn.className = "ca-pg-btn"; pgBtn.textContent = `p.${row.page_number || 1}`;
+    pgBtn.onclick = () => jumpSourcePDF(row.page_number || 1);
+    tdPg.append(pgBtn);
+    const tdName = document.createElement("td");
+    const nameIn = document.createElement("input");
+    nameIn.className = "ca-name"; nameIn.value = row.account_name || "";
+    tdName.append(nameIn);
+    const tdDr = document.createElement("td"); tdDr.className = "amount";
+    const drIn = document.createElement("input");
+    drIn.className = "ca-num ca-dr"; drIn.value = row.debit && row.debit !== "0" ? row.debit : "0";
+    drIn.oninput = recomputeDraftTotals;
+    tdDr.append(drIn);
+    const tdCr = document.createElement("td"); tdCr.className = "amount";
+    const crIn = document.createElement("input");
+    crIn.className = "ca-num ca-cr"; crIn.value = row.credit && row.credit !== "0" ? row.credit : "0";
+    crIn.oninput = recomputeDraftTotals;
+    tdCr.append(crIn);
+    const tdAct = document.createElement("td");
+    if (row.needs_side_choice) {
+      const swap = document.createElement("button");
+      swap.type = "button"; swap.className = "ca-side-btn"; swap.textContent = "Swap Dr / Cr";
+      swap.onclick = () => { const tmp = drIn.value; drIn.value = crIn.value; crIn.value = tmp; recomputeDraftTotals(); };
+      tdAct.append(swap);
+    }
+    if (row.flag_reason) {
+      const note = document.createElement("span"); note.className = "ca-note"; note.textContent = row.flag_reason;
+      tdAct.append(note);
+    }
+    tr.append(tdPg, tdName, tdDr, tdCr, tdAct);
+    tbody.append(tr);
+  }
+  wrap.hidden = false;
+  recomputeDraftTotals();
+}
+async function confirmReviewDraft() {
+  const tbody = $("ca-review-rows");
+  if (!tbody || !activeReviewDraft) return;
+  const nowIso = new Date().toISOString();
+  const docId = uploadedFile?.name || "ca-reviewed.pdf";
+  const lines = [];
+  for (const tr of tbody.querySelectorAll("tr")) {
+    const account_name = tr.querySelector(".ca-name").value.trim();
+    const dr = tr.querySelector(".ca-dr").value.trim().replaceAll(",", "") || "0";
+    const cr = tr.querySelector(".ca-cr").value.trim().replaceAll(",", "") || "0";
+    if (!account_name || (dr === "0" && cr === "0")) continue;
+    lines.push({account_name, current_year_debit: dr, current_year_credit: cr, source_doc_id: docId, timestamp: nowIso});
+  }
+  if (!lines.length) throw new Error("Add at least one balanced ledger row.");
+  const fyStart = activeReviewDraft.fy_start || $("fy-start").value;
+  const fyEnd = activeReviewDraft.fy_end || $("fy-end").value;
+  const entityName = activeReviewDraft.entity_name || (uploadedFile?.name || "Reviewed Trial Balance").replace(/\.pdf$/i, "");
+  tb = {header: {entity_name: entityName, financial_year_start: fyStart, financial_year_end: fyEnd}, lines};
+  $("recovery-panel").hidden = true;
+  if ($("ca-review-draft")) $("ca-review-draft").hidden = true;
+  enable(false); $("mode").options[1].disabled = true; revision++;
+  suggestions = []; overrides = {}; assumptions = []; $("mode").value = "draft";
+  $("adjustments").value = "[]"; $("partners").value = "null"; $("layout").value = "";
+  $("entity-name").value = tb.header.entity_name; $("fy-start").value = tb.header.financial_year_start; $("fy-end").value = tb.header.financial_year_end;
+  $("source").textContent = "Source · " + docId + " (CA verified)";
+  setStage("Detecting entity");
+  const detected = await (await response(await track("/detect-entity", fetch("/detect-entity", json({trial_balance: tb}))))).json();
+  schemas = detected.schemas; $("entity").value = detected.ambiguous ? "proprietorship" : detected.entity_type;
+  if (detected.ambiguous || Number(detected.confidence) < 0.90) assumptions.push("Entity needs confirmation · Provisional legal form · Confirm or edit entity");
+  $("detection").textContent = detected.ambiguous ? "Provisional Proprietorship · legal form not inferable" : `${detected.entity_type} · confidence ${detected.confidence} · ${detected.reason}`;
+  render(); await compile(revision); enable(true); await refreshPDF();
+  status("CA-reviewed Trial Balance compiled. Review attention items alongside your statement.");
+}
 function showRecovery(data) {
   const names = tb?.lines.map(line => line.account_name) || [];
   const detail = typeof data === "string" ? data
@@ -70,6 +244,7 @@ function showRecovery(data) {
   $("recovery-reason").textContent = "Why · " + message;
   const pair = drCrPair(data);
   $("recovery-diff").textContent = pair ? "Exact Dr / Cr difference · Dr " + money(pair[0]) + " − Cr " + money(pair[1]) + " = " + money(exactDiff(pair[0], pair[1])) : "";
+  renderReviewDraft(data && typeof data === "object" ? data.review_draft : null);
   $("recovery-panel").hidden = false;
   setStage("Upload rejected");
   return message;
@@ -318,6 +493,8 @@ async function refreshPDF() {
 }
 async function upload(file) {
   if(!file) return;
+  uploadedFile = file;
+  if (uploadedPdfURL && typeof URL !== "undefined" && URL.revokeObjectURL) { URL.revokeObjectURL(uploadedPdfURL); uploadedPdfURL = null; }
   const drop=$("upload"); if(drop.classList) drop.classList.remove("retry");
   status("Reading Trial Balance…"); setStage("Ingesting file");
   const data=new FormData(); data.set("file",file); data.set("source_doc_id",file.name); data.set("user_id",$("user").value.trim() || "local-ca");
@@ -435,3 +612,5 @@ $("save-journal").onclick=async ()=>{
   } catch(e) {$("journal-error").textContent=e.message;}
   finally {savingJournal=false;$("save-journal").disabled=false;}
 };
+
+if ($("ca-review-confirm")) $("ca-review-confirm").onclick = () => action(confirmReviewDraft);

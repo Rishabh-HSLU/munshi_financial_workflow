@@ -301,5 +301,19 @@ class StageBSolverTests(unittest.TestCase):
             solve_extracted_table(table, source_doc_id="identity-unbalanced")
 
 
+    def test_null_and_lone_side_tokens_and_contra_cr_in_dr_column(self) -> None:
+        table = ExtractedTable(
+            rows=(
+                ExtractedRow("Bank OD", page_number=1, closing_dr="500.00 Cr", closing_cr="null"),
+                ExtractedRow("Cash", page_number=1, closing_dr="500.00", closing_cr="D"),
+                ExtractedRow("Empty Marker", page_number=1, closing_dr="C", closing_cr="none"),
+            )
+        )
+        tb = solve_extracted_table(table, source_doc_id="contra-tokens")
+        by_name = {l.account_name: (l.current_year_debit, l.current_year_credit) for l in tb.lines}
+        self.assertEqual(by_name["Bank OD"], (Decimal("0"), Decimal("500.00")))
+        self.assertEqual(by_name["Cash"], (Decimal("500.00"), Decimal("0")))
+
+
 if __name__ == "__main__":
     unittest.main()

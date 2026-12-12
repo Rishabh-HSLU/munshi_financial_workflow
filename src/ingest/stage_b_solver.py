@@ -31,7 +31,7 @@ _SCALE_CANDIDATES: tuple[Decimal, ...] = (
 RowKind = Literal["ledger", "group", "bf", "cf", "total", "grand_total", "header", "other"]
 Side = Literal["dr", "cr"]
 
-_DASH_TOKENS = frozenset({"", "-", "—", "–", "nil", "nil.", "n/a", "na"})
+_DASH_TOKENS = frozenset({"", "-", "—", "–", "nil", "nil.", "n/a", "na", "null", "none", "d", "c", "dr", "cr"})
 _SCIENTIFIC_RE = re.compile(r"\d\s*[eE]\s*[+-]?\d")
 _CURRENCY_STRIP_RE = re.compile(r"^(?:INR|Rs\.?|₹)\s*|\s*(?:INR|Rs\.?|₹)$", re.I)
 _DR_CR_SUFFIX_RE = re.compile(r"^(.*?)(?<![A-Za-z])(Dr|Cr)\.?\s*$", re.I)
@@ -232,11 +232,16 @@ def _has_comparative(rows: tuple[ExtractedRow, ...]) -> bool:
 def _parse_opening(row: ExtractedRow) -> tuple[Decimal | None, Decimal | None]:
     """Return (signed_opening_where_dr_pos_cr_neg, unsigned_magnitude_if_cropped)."""
     if row.opening_dr is not None or row.opening_cr is not None:
-        dr, _, dr_blank = parse_decimal_cell(row.opening_dr, expected_side="dr")
-        cr, _, cr_blank = parse_decimal_cell(row.opening_cr, expected_side="cr")
+        dr_val, dr_side, dr_blank = parse_decimal_cell(row.opening_dr)
+        cr_val, cr_side, cr_blank = parse_decimal_cell(row.opening_cr)
         if dr_blank and cr_blank:
             return _ZERO, None
-        return abs(dr) - abs(cr), None
+        net = _ZERO
+        if not dr_blank:
+            net += (-abs(dr_val) if dr_side == "cr" else dr_val)
+        if not cr_blank:
+            net += (abs(cr_val) if cr_side == "dr" else -cr_val)
+        return net, None
 
     if row.opening is not None:
         val, side, blank = parse_decimal_cell(row.opening)
@@ -257,15 +262,21 @@ def _parse_opening(row: ExtractedRow) -> tuple[Decimal | None, Decimal | None]:
 def _parse_closing(row: ExtractedRow) -> tuple[Decimal, Decimal, Decimal | None]:
     """Return (closing_dr, closing_cr, unsigned_closing_mag_if_cropped)."""
     if row.closing_dr is not None or row.closing_cr is not None:
-        dr, _, dr_blank = parse_decimal_cell(row.closing_dr, expected_side="dr")
-        cr, _, cr_blank = parse_decimal_cell(row.closing_cr, expected_side="cr")
-        if dr < _ZERO:
-            cr += abs(dr)
-            dr = _ZERO
-        if cr < _ZERO:
-            dr += abs(cr)
-            cr = _ZERO
-        return (_ZERO if dr_blank else dr), (_ZERO if cr_blank else cr), None
+        dr_val, dr_side, dr_blank = parse_decimal_cell(row.closing_dr)
+        cr_val, cr_side, cr_blank = parse_decimal_cell(row.closing_cr)
+        dr = _ZERO
+        cr = _ZERO
+        if not dr_blank:
+            if dr_side == "cr" or dr_val < _ZERO:
+                cr += abs(dr_val)
+            else:
+                dr += abs(dr_val)
+        if not cr_blank:
+            if cr_side == "dr" or cr_val < _ZERO:
+                dr += abs(cr_val)
+            else:
+                cr += abs(cr_val)
+        return dr, cr, None
 
     if row.closing_signed is not None:
         val, side, blank = parse_decimal_cell(row.closing_signed)

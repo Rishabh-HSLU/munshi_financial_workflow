@@ -19,6 +19,19 @@
 <h2 id="recovery-title">Upload rejected · CA review needed</h2>
 <p id="recovery-reason"></p>
 <p id="recovery-diff"></p>
+<div id="ca-review-draft" data-testid="ca-review-draft" hidden>
+<p id="ca-review-totals" data-testid="ca-review-totals" class="ca-totals"></p>
+<div id="ca-review-flags" data-testid="ca-review-flags" class="ca-flags"></div>
+<div class="scroll ca-review-scroll">
+<table id="ca-review-table" data-testid="ca-review-table">
+<thead><tr><th>Pg</th><th>Account Name</th><th class="amount">Debit (₹)</th><th class="amount">Credit (₹)</th><th>Action / Note</th></tr></thead>
+<tbody id="ca-review-rows"></tbody>
+</table>
+</div>
+<div class="ca-review-actions">
+<button type="button" id="ca-review-confirm" data-testid="ca-review-confirm" disabled>Confirm &amp; Compile</button>
+</div>
+</div>
 <button id="recovery-retry" data-testid="recovery-retry">Retry upload</button>
 <button id="recovery-override">Override · keep previous statement</button>
 </section>

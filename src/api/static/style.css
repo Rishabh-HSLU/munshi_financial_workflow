@@ -11,3 +11,17 @@ table {border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums} td
 .tabs {display:flex;flex-wrap:wrap;gap:6px;margin:12px 0 4px} .tabs button {margin:0;background:#e9f0ec;color:#153f36} .tabs button[aria-selected="true"] {background:#153f36;color:white}
 #recovery-panel {border:1px solid #c98a2b;background:#fff4e0;border-radius:8px;padding:12px 14px;margin:12px 0} #recovery-panel h2 {margin:0 0 4px} #recovery-panel p {margin:6px 0}
 #upload.retry .drop {border-color:#c98a2b;background:#fdf1dc} #working-notes-pane {margin-top:12px} #working-notes-pane h2 {margin-top:0}
+
+#recovery-panel.hard-block {border-color:#b91c1c;background:#fef2f2;color:#7f1d1d}
+.ca-totals {font-weight:600;font-variant-numeric:tabular-nums}
+.ca-totals.balanced {color:#166534}
+.ca-flags {display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.ca-flag-pill {background:#fef3c7;color:#92400e;border:1px solid #d97706;padding:4px 8px;font-size:12px}
+.ca-review-scroll {max-height:360px;border:1px solid #d2ddd7;border-radius:6px;background:white;margin:8px 0}
+tr.ca-flagged {background:#fef3c7;border-left:4px solid #d97706}
+.ca-num {width:125px;text-align:right;font-variant-numeric:tabular-nums;padding:4px 6px}
+.ca-name {width:100%;min-width:170px;padding:4px 6px}
+.ca-side-btn {background:#b45309;color:white;padding:4px 8px;font-size:12px;margin:0}
+.ca-pg-btn {background:#e9f0ec;color:#153f36;padding:3px 7px;font-size:12px;margin:0}
+.ca-note {font-size:12px;color:#92400e;display:block;margin-top:2px}
+.ca-review-actions {display:flex;gap:8px;align-items:center;margin:8px 0}
