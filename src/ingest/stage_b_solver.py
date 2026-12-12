@@ -609,17 +609,26 @@ def solve_extracted_table(
 
         if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(name):
             # Capture printed closing Grand Total if present, then stop to drop post-total summary boxes.
-            if printed_gt is None:
-                c_dr_raw = row.comparative_dr if use_comparative else row.closing_dr
-                c_cr_raw = row.comparative_cr if use_comparative else row.closing_cr
-                if c_dr_raw is not None or c_cr_raw is not None:
-                    try:
-                        gt_dr, _, b1 = parse_decimal_cell(c_dr_raw, expected_side="dr")
-                        gt_cr, _, b2 = parse_decimal_cell(c_cr_raw, expected_side="cr")
-                        if not b1 and not b2 and gt_dr > _ZERO and gt_cr > _ZERO:
-                            printed_gt = (abs(gt_dr), abs(gt_cr))
-                    except StageBSolverError:
-                        pass
+            c_dr_raw = row.comparative_dr if use_comparative else row.closing_dr
+            c_cr_raw = row.comparative_cr if use_comparative else row.closing_cr
+            if c_dr_raw is not None or c_cr_raw is not None:
+                try:
+                    gt_dr, _, b1 = parse_decimal_cell(c_dr_raw, expected_side="dr")
+                    gt_cr, _, b2 = parse_decimal_cell(c_cr_raw, expected_side="cr")
+                    if not b1 and not b2 and gt_dr > _ZERO and gt_cr > _ZERO:
+                        printed_gt = (abs(gt_dr), abs(gt_cr))
+                except StageBSolverError:
+                    pass
+            elif printed_gt is not None and (row.tx_dr is not None or row.tx_cr is not None):
+                # Single-signed-closing TBs print Grand Total ONLY on Transactions Dr/Cr (closing is blank).
+                # Do not compare closing leaf sum against a Transactions Grand Total!
+                try:
+                    tx_gt_dr, _, b1 = parse_decimal_cell(row.tx_dr, expected_side="dr")
+                    tx_gt_cr, _, b2 = parse_decimal_cell(row.tx_cr, expected_side="cr")
+                    if not b1 and not b2 and (abs(tx_gt_dr), abs(tx_gt_cr)) == printed_gt:
+                        printed_gt = None
+                except StageBSolverError:
+                    pass
             break
 
         seen_data_row = True

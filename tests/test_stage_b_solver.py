@@ -228,5 +228,23 @@ class StageBSolverTests(unittest.TestCase):
             )
 
 
+    def test_transactions_grand_total_not_confused_with_closing_total(self) -> None:
+        # Single-signed-closing Tally layout: Grand Total prints Transactions Dr/Cr, closing is blank.
+        table = ExtractedTable(
+            printed_grand_total=("20,926,885.28", "20,926,885.28"),
+            rows=(
+                ExtractedRow("Fixed Assets", indent_level=0, is_bold=True, row_kind="group", tx_dr="100.00", closing_signed="-500.00 Dr"),
+                ExtractedRow("Computers", indent_level=1, tx_dr="100.00", closing_signed="-500.00 Dr"),
+                ExtractedRow("Capital Account", indent_level=0, is_bold=True, row_kind="group", tx_cr="100.00", closing_signed="+500.00 Cr"),
+                ExtractedRow("Capital", indent_level=1, tx_cr="100.00", closing_signed="+500.00 Cr"),
+                ExtractedRow("Grand Total", row_kind="grand_total", tx_dr="20,926,885.28", tx_cr="20,926,885.28"),
+            ),
+        )
+        tb = solve_extracted_table(table, source_doc_id="TB004-tx-gt")
+        self.assertEqual([l.account_name for l in tb.lines], ["Computers", "Capital"])
+        self.assertEqual(sum(l.current_year_debit for l in tb.lines), Decimal("500.00"))
+        self.assertEqual(sum(l.current_year_credit for l in tb.lines), Decimal("500.00"))
+
+
 if __name__ == "__main__":
     unittest.main()
