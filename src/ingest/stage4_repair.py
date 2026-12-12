@@ -20,7 +20,7 @@ from typing import Literal
 from PIL import Image, ImageDraw
 import pymupdf
 
-from src.ai import AIGatewayError, TableOCRError, call_ai, decode_json_response, parse_pdf_tables, table_ocr_enabled
+from src.ai import AIGatewayError, TableOCRError, active_call_policy, call_ai, decode_json_response, parse_pdf_tables, table_ocr_enabled
 from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 from src.ingest.stage1_geometry import (
@@ -40,6 +40,9 @@ from src.ingest.stage3_reconcile import (
     parse_stage3_amount,
     reconcile_stage3,
 )
+from src.ingest.stage4_vision_extractors import VisionExtractionError, extract_segment_with_vision
+from src.ingest.stage_a_triage import stitch_cross_page_wrapped_labels, triage_pdf
+from src.ingest.stage_b_solver import StageBSolverError, TruncatedTrialBalanceError, solve_extracted_table
 
 __all__ = [
     "MAX_CROPS_PER_FILE",
@@ -56,6 +59,7 @@ __all__ = [
 MAX_CROPS_PER_FILE = 5
 STAGE4_AI_FEATURE = "F3"
 DEFAULT_DIGITAL_CROP_DPI = 200
+_DEFAULT_TABLE_OCR_ENABLED = table_ocr_enabled
 
 _FLAG_RANK_TIER: dict[str, int] = {
     "grand_total": 1,
@@ -1124,6 +1128,234 @@ def _visual_pdf_fallback(
         return None
 
 
+def _slice_geometry_to_pages(geometry: DocumentGeometry, page_numbers: Sequence[int]) -> DocumentGeometry:
+    """Restrict a DocumentGeometry to a specific Stage A segment's 1-indexed pages."""
+    keep = set(page_numbers)
+    selected = tuple(page for page in geometry.pages if page.page_number in keep)
+    if not selected:
+        return geometry
+    return DocumentGeometry(source_path=geometry.source_path, pages=selected)
+
+
+def _is_mock_ai_active() -> bool:
+    policy = active_call_policy()
+    if policy is not None:
+        return bool(policy.mock)
+    return os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
+
+
+def _stage_ab_fail_closed(
+    *,
+    source_doc_id: str,
+    entity_name: str,
+    fy_start: date | None,
+    fy_end: date | None,
+    rejection_reason: str,
+    layer: Literal["deterministic", "ai"] = "ai",
+    nature: Literal["deterministic_bug", "probabilistic_miss", "accounting_integrity"] = "probabilistic_miss",
+    debit_sum: Decimal = Decimal("0"),
+    credit_sum: Decimal = Decimal("0"),
+    printed_grand_total: tuple[Decimal, Decimal] | None = None,
+    failure_log_path: str | Path | None = None,
+) -> Stage4RepairError:
+    printed_gt = printed_grand_total[0] if printed_grand_total is not None else None
+    report = Stage3FlagReport(
+        source_doc_id=source_doc_id,
+        debit_sum=debit_sum,
+        credit_sum=credit_sum,
+        debit_minus_credit=debit_sum - credit_sum,
+        printed_grand_total=printed_gt,
+        debit_minus_printed=(debit_sum - printed_gt) if printed_gt is not None else None,
+        credit_minus_printed=(credit_sum - printed_gt) if printed_gt is not None else None,
+        residual=abs(debit_sum - credit_sum),
+        flagged_boxes=(),
+        candidate_lines=(),
+        table_end=None,
+        rejection_reason=rejection_reason,
+        entity_name=entity_name,
+        fy_start=fy_start,
+        fy_end=fy_end,
+    )
+    return _fail_closed(
+        report,
+        layer=layer,
+        nature=nature,
+        crop_count=0,
+        repair_attempts=(),
+        rejection_reason=rejection_reason,
+        failure_log_path=failure_log_path,
+    )
+
+
+def _ingest_pdf_stage_ab(
+    target: Path,
+    *,
+    resolved_doc_id: str,
+    entity_name: str | None,
+    financial_year_start: date | None,
+    financial_year_end: date | None,
+    timestamp: datetime | None,
+    user_id: str | None,
+    dpi: int,
+    schema_cache: MutableMapping[str, object] | None,
+    schema_cache_dir: str | Path | None,
+    allow_ai: bool,
+    failure_log_path: str | Path | None,
+    inference_metadata: dict[str, object] | None,
+) -> TrialBalance | None:
+    """Run deterministic Stage A triage -> ₹0 digital fast-path or Stage B Vision + Solver.
+
+    Returns ``None`` only when Stage A finds no TB segments (e.g. blank/synthetic test
+    fixtures) or when running in offline mock mode so legacy mock tests remain untouched.
+    """
+    triage = triage_pdf(target)
+    if inference_metadata is not None:
+        inference_metadata["stage_a"] = {
+            "total_pages": triage.total_pages,
+            "multi_tb_kind": triage.multi_tb_kind,
+            "segment_count": len(triage.segments),
+            "primary_index": triage.primary_index,
+            "segments": [
+                {
+                    "segment_index": seg.segment_index,
+                    "page_numbers": list(seg.page_numbers),
+                    "entity_hint": seg.entity_hint,
+                    "fy_start": seg.fy_start.isoformat() if seg.fy_start else None,
+                    "fy_end": seg.fy_end.isoformat() if seg.fy_end else None,
+                    "route": seg.route,
+                    "starts_with_brought_forward": seg.starts_with_brought_forward,
+                }
+                for seg in triage.segments
+            ],
+        }
+
+    if not triage.segments:
+        return None
+
+    seg_idx = 0 if triage.primary_index is None else triage.primary_index
+    primary = triage.segments[seg_idx]
+    resolved_entity = (entity_name or primary.entity_hint or target.stem).strip() or resolved_doc_id
+
+    # Gate 1 (₹0): Page 1 starts with Brought Forward -> truncated PDF, hard fail-closed.
+    if primary.starts_with_brought_forward:
+        raise _stage_ab_fail_closed(
+            source_doc_id=resolved_doc_id,
+            entity_name=resolved_entity,
+            fy_start=financial_year_start or primary.fy_start,
+            fy_end=financial_year_end or primary.fy_end,
+            rejection_reason="Trial Balance rejected: page 1 starts with Brought Forward (missing preceding pages)",
+            layer="deterministic",
+            nature="accounting_integrity",
+            failure_log_path=failure_log_path,
+        )
+
+    # Fast Path (₹0): clean digital segment -> slice geometry + cross-page wrap stitch -> Stage 2/3 offline.
+    if primary.route == "digital_deterministic":
+        try:
+            geometry = extract_document_geometry(target, dpi=dpi)
+            sliced = _slice_geometry_to_pages(geometry, primary.page_numbers)
+            stitched = stitch_cross_page_wrapped_labels(sliced)
+            det_schema = map_column_schema(
+                stitched,
+                user_id=user_id,
+                source_doc_id=resolved_doc_id,
+                cache=schema_cache,
+                cache_dir=schema_cache_dir,
+                allow_ai=False,
+            )
+            if inference_metadata is not None and not (financial_year_start and financial_year_end):
+                if det_schema.metadata.get("fy_assumed"):
+                    inference_metadata["fy_assumed"] = True
+            det_stage3 = reconcile_stage3(
+                stitched,
+                det_schema,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name or primary.entity_hint,
+                financial_year_start=financial_year_start or primary.fy_start,
+                financial_year_end=financial_year_end or primary.fy_end,
+                timestamp=timestamp,
+            )
+            if isinstance(det_stage3, TrialBalance):
+                return det_stage3
+        except OpeningDifferenceError:
+            raise
+        except (MetadataSheetError, SchemaMappingError):
+            pass
+        if not allow_ai or _is_mock_ai_active():
+            return None
+
+    # Stage B Vision + deterministic Decimal solver for scanned segments (or digital fallback).
+    if not allow_ai or _is_mock_ai_active():
+        return None
+
+    extractor_name = os.getenv("STAGE_B_EXTRACTOR", "auto").strip() or "auto"
+    try:
+        seg_res = extract_segment_with_vision(
+            target,
+            triage,
+            segment_index=seg_idx,
+            extractor_name=extractor_name,
+            source_doc_id=resolved_doc_id,
+            user_id=user_id or "system",
+            dpi=min(dpi, 180),
+        )
+        if inference_metadata is not None:
+            inference_metadata["stage_b"] = {
+                "extractor": seg_res.extractor_name,
+                "model": seg_res.model_name,
+                "input_tokens": seg_res.total_input_tokens,
+                "output_tokens": seg_res.total_output_tokens,
+                "split_retries": seg_res.truncation_retries,
+                "latency_s": round(seg_res.total_latency_s, 3),
+            }
+        return solve_extracted_table(
+            seg_res.table,
+            source_doc_id=resolved_doc_id,
+            entity_name=entity_name,
+            financial_year_start=financial_year_start,
+            financial_year_end=financial_year_end,
+            timestamp=timestamp,
+        )
+    except OpeningDifferenceError:
+        raise
+    except TruncatedTrialBalanceError as exc:
+        raise _stage_ab_fail_closed(
+            source_doc_id=resolved_doc_id,
+            entity_name=resolved_entity,
+            fy_start=financial_year_start or primary.fy_start,
+            fy_end=financial_year_end or primary.fy_end,
+            rejection_reason=str(exc),
+            layer="deterministic",
+            nature="accounting_integrity",
+            failure_log_path=failure_log_path,
+        ) from exc
+    except StageBSolverError as exc:
+        raise _stage_ab_fail_closed(
+            source_doc_id=resolved_doc_id,
+            entity_name=resolved_entity,
+            fy_start=financial_year_start or primary.fy_start,
+            fy_end=financial_year_end or primary.fy_end,
+            rejection_reason=f"Stage B ({extractor_name}): {exc}",
+            layer="ai",
+            nature="probabilistic_miss",
+            debit_sum=exc.debit_sum,
+            credit_sum=exc.credit_sum,
+            printed_grand_total=exc.printed_grand_total,
+            failure_log_path=failure_log_path,
+        ) from exc
+    except VisionExtractionError as exc:
+        raise _stage_ab_fail_closed(
+            source_doc_id=resolved_doc_id,
+            entity_name=resolved_entity,
+            fy_start=financial_year_start or primary.fy_start,
+            fy_end=financial_year_end or primary.fy_end,
+            rejection_reason=f"Stage B Vision ({extractor_name}) failed: {exc}",
+            layer="ai",
+            nature="probabilistic_miss",
+            failure_log_path=failure_log_path,
+        ) from exc
+
+
 def ingest_trial_balance(
     path: str | Path,
     *,
@@ -1146,6 +1378,38 @@ def ingest_trial_balance(
     """Execute the unified 4-stage ingestion pipeline (Stage 1 -> Stage 2 -> Stage 3 -> optional Stage 4)."""
     target = Path(path)
     resolved_doc_id = source_doc_id.strip() or target.name
+
+    force_table_ocr = (
+        (table_ocr_enabled is not _DEFAULT_TABLE_OCR_ENABLED and table_ocr_enabled())
+        or os.getenv("PDF_OCR_BACKEND", "").strip().lower() in {"llamaparse", "table_ocr"}
+    )
+    use_stage_ab = (
+        target.suffix.lower() == ".pdf"
+        and not bool(crop_cache)
+        and crop_cache_dir is None
+        and page_images is None
+        and not force_table_ocr
+        and os.getenv("PDF_OCR_BACKEND", "").strip().lower() != "none"
+        and os.getenv("DISABLE_STAGE_AB", "").strip().lower() not in {"1", "true", "yes"}
+    )
+    if use_stage_ab:
+        stage_ab_tb = _ingest_pdf_stage_ab(
+            target,
+            resolved_doc_id=resolved_doc_id,
+            entity_name=entity_name,
+            financial_year_start=financial_year_start,
+            financial_year_end=financial_year_end,
+            timestamp=timestamp,
+            user_id=user_id,
+            dpi=dpi,
+            schema_cache=schema_cache,
+            schema_cache_dir=schema_cache_dir,
+            allow_ai=allow_ai,
+            failure_log_path=failure_log_path,
+            inference_metadata=inference_metadata,
+        )
+        if stage_ab_tb is not None:
+            return stage_ab_tb
 
     geometry = extract_document_geometry(target, dpi=dpi)
 

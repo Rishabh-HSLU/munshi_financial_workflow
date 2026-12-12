@@ -8,7 +8,7 @@ from decimal import Decimal, InvalidOperation
 import re
 from typing import Literal
 
-from src.engine.suspense_validator import reject_opening_difference
+from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
 
 __all__ = [
@@ -575,6 +575,8 @@ def solve_extracted_table(
     for row in table.rows:
         if row.account_name:
             reject_opening_difference(row.account_name)
+            if re.search(r"\b(?:diff\.?|difference)\s+in\s+opening\b|\bopening\s+(?:balance\s+)?(?:diff\.?|difference)\b", row.account_name, re.I):
+                raise OpeningDifferenceError(f"unreconciled Difference in Opening Balances detected: {row.account_name.strip()}")
 
     if not table.rows:
         raise StageBSolverError("Extracted Trial Balance contains zero rows")
