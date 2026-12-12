@@ -41,7 +41,10 @@ FORBIDDEN_INLINE_CALLS = {"call_ai", "_call_provider", "suggest_head_mappings", 
 FORBIDDEN_INIT_PATTERNS = (
     re.compile(r"\bAI_PROVIDER\s*=\s*live\b", re.I),
     re.compile(r"--mode\s+live\b", re.I),
-    re.compile(r"\bAI_API_KEY\b"),
+    # Assigning (not unsetting) a live key/endpoint/model in init.sh would
+    # break offline isolation; the unset loop for AI_MODEL*/AI_BASE_URL*/
+    # AI_API_KEY* is required and must not be flagged.
+    re.compile(r"\b(?:export\s+)?AI_(?:API_KEY|BASE_URL|MODEL)[A-Z0-9_]*\s*="),
     re.compile(r"https?://", re.I),
 )
 

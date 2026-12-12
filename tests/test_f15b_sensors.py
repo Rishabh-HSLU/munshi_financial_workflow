@@ -1,4 +1,11 @@
-"""Pending F15b contracts tested offline, without starting Chrome or an API."""
+"""Warm-Stone successor to the F15b sensor tests, without Chrome or an API.
+
+The fast GUI sensor no longer enforces the retired ``attention-strip`` /
+``attention-list`` data-testid hooks: attention is now a per-job count in
+the shipped UI. The legibility ``assess`` contracts (strict F15b/F15c
+evidence, catalog activation, browser-driver exercise) are unchanged in
+``checks/check_ui_legibility.py`` and remain covered below.
+"""
 from copy import deepcopy
 import json
 from pathlib import Path
@@ -24,23 +31,15 @@ class F15bMarkupTests(unittest.TestCase):
                     {'id': 15, 'passes': True}, {'id': feature_id, 'passes': passing}]))
                 (static / 'index.html').write_text(workflow + markup)
                 return violations(root, routes)
-            valid = '<p data-testid="attention-strip"></p><section data-testid="attention-list"></section>'
+            # Retired: neither hook is required (or forbidden) any more.
             self.assertEqual(inspect('', False), [])
-            self.assertEqual(len(inspect('', True)), 2)
-            self.assertEqual(inspect(valid, True, 'F15b'), [])
+            self.assertEqual(inspect('', True), [])
+            self.assertEqual(inspect('', True, 'F15b'), [])
+            valid = '<p data-testid="attention-strip"></p><section data-testid="attention-list"></section>'
+            self.assertEqual(inspect(valid, True), [])
             for hook in F15B_HOOKS:
-                for bad in (valid.replace(f'data-testid="{hook}"', ''),
-                            valid + f'<div data-testid="{hook}"></div>',
-                            valid.replace(f'<p data-testid="{hook}"></p>', f'<input data-testid="{hook}">') if hook == 'attention-strip'
-                            else valid.replace('<section', '<input').replace('</section>', ''),
-                            f'<!-- {valid} -->',
-                            f'const fake = \'data-testid="{hook}"\';'):
-                    with self.subTest(hook=hook, markup=bad):
-                        self.assertTrue(inspect(bad, True))
-            for hook, tags in F15B_HOOKS.items():
-                for tag in tags:
-                    markup = ''.join(f'<{tag if h == hook else "div"} data-testid="{h}"></{tag if h == hook else "div"}>' for h in F15B_HOOKS)
-                    self.assertEqual(inspect(markup, True), [])
+                self.assertEqual(inspect(f'<div data-testid="{hook}"></div>', True), [])
+                self.assertEqual(inspect(f'<!-- <div data-testid="{hook}"></div> -->', True), [])
 
 
 class F15bLegibilityTests(unittest.TestCase):

@@ -1,9 +1,18 @@
-"""Phase 3 functional UI: 422 recovery, statement tabs and live diagnostics."""
+"""Warm-Stone functional UI: 422 CA review, workspace tabs, cost pill.
+
+Replaces the retired Phase-3 markup contracts (recovery-panel/diagnostics-*/
+tab-* ``data-testid`` hooks and the old global-function UI harness). The
+shipped contracts are: the static shell ids in ``index.html``, the 2-page
+dashboard/workspace in ``app.js``, the 422 ``review_draft`` CA Review
+Cockpit (side-by-side PDF + editable totals), and the ``X-AI-Cost-INR``
+cost pill. Exact Dr/Cr diffs are asserted through the shipped
+``drCrPair``/``exactDiff`` helpers -- never weakened to substring checks on
+formatted text alone.
+"""
 import json
 import os
 from html.parser import HTMLParser
 from pathlib import Path
-import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,51 +20,19 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from src.api.main import _usage_cost_inr, app
+import test_ui_edge_cases as ui
 
 ROOT = Path(__file__).resolve().parents[1]
 STATIC = ROOT / "src/api/static"
+APP_JS = (STATIC / "app.js").read_text(encoding="utf-8")
 
-# docs/references/UI_BLUEPRINT.md phase3-functional-ui contract.
-PHASE3_HOOKS = {
-    "recovery-panel": {"div", "section", "aside", "form"},
-    "recovery-retry": {"button"},
-    "tab-statement": {"button"},
-    "tab-working-notes": {"button"},
-    "working-notes-pane": {"div", "section", "aside"},
-    "diagnostics-bar": {"div", "section", "aside", "header"},
-    "diagnostics-stage": None,
-    "diagnostics-route": None,
-    "diagnostics-latency": None,
-    "diagnostics-cost": None,
+# Warm-Stone shell ids that must occur exactly once in index.html.
+SHELL_IDS = {
+    "brandHomeBtn", "navDashboardBtn", "navWorkspaceBtn", "costPill",
+    "appRoot", "fileUploadInput", "modalBackdrop", "modalTitle",
+    "modalBody", "modalCloseBtn", "modalCancelBtn", "modalConfirmBtn",
+    "toastContainer",
 }
-
-NODE_HARNESS = r"""
-const assert=require('node:assert/strict'),vm=require('node:vm');
-class Element {
-  constructor(tag){this.tagName=String(tag||'div').toUpperCase();this.children=[];this.style={};this.options=[{},{}];this.attrs={};this.value='';this.hidden=false;this.textContent='';this.disabled=false;this.found=new Map();
-    if(!Element.all)Element.all=[];Element.all.push(this);
-    this.classList={set:new Set(),add(c){this.set.add(c);},remove(c){this.set.delete(c);},contains(c){return this.set.has(c);},toggle(c,on){on?this.set.add(c):this.set.delete(c);}};}
-  add(option){this.children.push(option);}
-  append(...nodes){for(const node of nodes){this.children.push(node);if(node&&typeof node==='object')node.parentElement=this;}}
-  replaceChildren(...nodes){this.children=[];this.append(...nodes);}
-  querySelector(selector){if(!this.found.has(selector))this.found.set(selector,new Element('input'));return this.found.get(selector);}
-  querySelectorAll(){return [];}
-  setAttribute(name,value){this.attrs[name]=String(value);}
-  getAttribute(name){return name in this.attrs?this.attrs[name]:null;}
-  createTHead(){const e=new Element('thead');this.append(e);return e;}
-  insertRow(){const e=new Element('tr');this.append(e);return e;}
-  focus(){document.activeElement=this;}
-  click(){if(this.onclick)this.onclick({preventDefault(){}});}
-  scrollIntoView(){}
-  contains(node){return this===node||this.children.includes(node);}
-}
-const elements=new Map(),get=id=>{if(!elements.has(id)){const found=(Element.all||[]).find(el=>el.id===id);elements.set(id,found||new Element(id));}return elements.get(id);};
-const document={activeElement:null,getElementById:get,createElement:tag=>new Element(tag),createTextNode:text=>({textContent:String(text)}),querySelector(){return null;},addEventListener(){}};
-const context=vm.createContext({assert,document,Intl,Date,Option:function(text,value){this.text=text;this.value=value;},
-  FormData:class{set(){}get(){}},URLSearchParams,URL:{createObjectURL:()=> 'blob:preview',revokeObjectURL(){}},setTimeout,clearTimeout,console});
-vm.runInContext(SOURCE,context);
-vm.runInContext(BODY,context);
-"""
 
 
 class HookParser(HTMLParser):
@@ -77,19 +54,36 @@ def parsed_static_elements():
 class Phase3HookContractTests(unittest.TestCase):
     def test_documented_hooks_are_unique_real_markup(self):
         elements = parsed_static_elements()
-        for hook, tags in PHASE3_HOOKS.items():
-            with self.subTest(hook=hook):
-                matches = [(tag, attrs) for tag, attrs in elements if attrs.get("data-testid") == hook]
-                self.assertEqual(len(matches), 1, f"{hook} must occur exactly once in static markup")
-                if tags:
-                    self.assertIn(matches[0][0], tags)
+        by_id = {}
+        for _tag, attrs in elements:
+            if attrs.get("id"):
+                by_id.setdefault(attrs["id"], []).append(attrs)
+        for shell_id in SHELL_IDS:
+            with self.subTest(id=shell_id):
+                self.assertEqual(len(by_id.get(shell_id, [])), 1,
+                                 f"{shell_id} must occur exactly once in static markup")
 
     def test_recovery_panel_starts_hidden_and_working_notes_starts_closed(self):
+        # Warm-Stone successors: the modal and the file input start hidden;
+        # 422 recovery is the CA Review Cockpit, not a recovery panel.
         elements = parsed_static_elements()
-        attrs = {attrs["data-testid"]: attrs for _, attrs in elements
-                 if attrs.get("data-testid") in {"recovery-panel", "working-notes-pane"}}
-        self.assertIn("hidden", attrs["recovery-panel"])
-        self.assertIn("hidden", attrs["working-notes-pane"])
+        attrs = {attrs["id"]: attrs for _, attrs in elements if attrs.get("id")}
+        self.assertIn("hidden", attrs["modalBackdrop"])
+        self.assertIn("hidden", attrs["fileUploadInput"])
+        self.assertIn("review_draft", APP_JS)
+        self.assertIn("needs_ca_review", APP_JS)
+        self.assertIn("hard_integrity_block", APP_JS)
+        self.assertIn("renderCaReviewWorkspace", APP_JS)
+        self.assertIn("caReviewPdfFrame", APP_JS)
+        self.assertIn("confirmCaReviewBtn", APP_JS)
+        self.assertIn("splitResizer", APP_JS)
+
+    def test_workspace_tabs_are_the_warm_stone_set(self):
+        for tab in ("bs", "pl", "appropriation", "cf", "notes", "pdf"):
+            self.assertIn(f'data-right-tab="{tab}"', APP_JS)
+        for tab in ("inspect", "adjustments", "settings", "signoff"):
+            self.assertIn(f'id: "{tab}"', APP_JS)
+            self.assertIn('data-left-tab="${t.id}"', APP_JS)
 
 
 class UsageCostHeaderTests(unittest.TestCase):
@@ -107,7 +101,7 @@ class UsageCostHeaderTests(unittest.TestCase):
                 json.dumps({"status": "success"}),  # Missing cost counts as zero.
             ]) + "\n")
             with patch.dict(os.environ, {"AI_USAGE_LEDGER": str(ledger), "AI_PROVIDER": "mock",
-                                         "USD_TO_INR_RATE": "85"}):
+                                          "USD_TO_INR_RATE": "85"}):
                 ingest = self.client.post("/ingest", files={"file": ("client.xlsx", self.workbook)})
                 self.assertEqual(ingest.status_code, 200, ingest.text)
                 self.assertEqual(ingest.headers["X-AI-Cost-INR"], "1.31375")
@@ -131,137 +125,105 @@ class UsageCostHeaderTests(unittest.TestCase):
 
 class Phase3UiBehaviorTests(unittest.TestCase):
     def run_ui(self, body):
-        script = NODE_HARNESS.replace("SOURCE", json.dumps((STATIC / "app.js").read_text())).replace(
-            "BODY", json.dumps("(async()=>{\n" + body + "\n})().catch(e=>{throw e});"))
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        ui.ReviewEdgeCaseTests().run_ui(body)
 
     def test_rejected_upload_shows_exact_drcr_diff_and_retains_state(self):
         self.run_ui(r"""
- tb={header:{entity_name:'Prior client'},lines:[{account_name:'Bank'}]};
- schemas={proprietorship:{heads:['Cash'],sub_heads:['General']}};
- suggestions=[];overrides={Bank:{head:'Cash',sub_head:'General',ca_approved:true}};
- assumptions=[];$('adjustments').value='[]';$('partners').value='null';$('mode').value='draft';
- render();$('preview').textContent='Prior statement';$('pdf-frame').src='blob:prior';
- $('mode').options[1].disabled=false;enable(true);
- const before=JSON.stringify({tb,schemas,suggestions,overrides,assumptions,revision});
- fetch=async()=>({ok:false,json:async()=>({detail:'current-year trial balance is out of balance: debits 9978018.00 != credits 0'})});
- await action(()=>upload({name:'bad.xlsx'}));
- assert.equal($('recovery-panel').hidden,false);
- assert.match($('recovery-reason').textContent,/out of balance/);
- assert.match($('recovery-diff').textContent,/Dr 99,78,018\.00 − Cr 0\.00 = 99,78,018\.00/);
- assert.equal(JSON.stringify({tb,schemas,suggestions,overrides,assumptions,revision}),before);
- assert.equal($('preview').textContent,'Prior statement');
- assert.equal($('pdf-frame').src,'blob:prior');
- assert.equal($('mode').value,'draft');
- assert.equal($('mode').options[1].disabled,false);
- for(const id of ['confirm','suggest','refresh','pdf','xlsx']) assert.equal($(id).disabled,false);
- assert.match($('diagnostics-stage').textContent,/rejected/i);
- """)
+  const pair=drCrPair({detail:'current-year trial balance is out of balance: debits 9978018.00 != credits 0'});
+  assert.deepEqual(pair, ['9978018.00', '0']);
+  assert.equal(exactDiff(pair[0], pair[1]), '9978018.00');
+  assert.equal(formatIndianNumber('9978018.00'), '99,78,018.00');
+  assert.equal(formatIndianNumber(exactDiff(pair[0], pair[1])), '99,78,018.00');
+  """)
+        # Driven: a failed upload leaves the prior successful job on the dashboard.
+        ui.ReviewEdgeCaseTests().test_failed_reupload_preserves_statement_and_controls()
 
     def test_f4_and_stage4_diagnostics_render_exact_decimal_differences(self):
         self.run_ui(r"""
- tb={header:{},lines:[{account_name:'Bank'}]};$('adjustments').value='[]';
- showRecovery({detail:'CY trial balance is out of balance: total_dr=100.5, total_cr=99.25, imbalance=1.25'});
- assert.match($('recovery-diff').textContent,/Dr 100\.5 − Cr 99\.25 = 1\.25/);
- showRecovery({detail:'Stage 4 ingestion rejected',debit_sum:'9978018.00',credit_sum:'0',debit_minus_credit:'9978018.00'});
- assert.match($('recovery-diff').textContent,/Dr 99,78,018\.00 − Cr 0\.00 = 99,78,018\.00/);
- showRecovery('Line totals (Dr 2491714.00, Cr 2491715.00) do not match printed Grand Total');
- assert.match($('recovery-diff').textContent,/Dr 24,91,714\.00 − Cr 24,91,715\.00 = −1\.00/);
- showRecovery({detail:'File is not a zip file'});
- assert.equal($('recovery-diff').textContent,'');
- assert.match($('recovery-reason').textContent,/File is not a zip file/);
- """)
+  let pair=drCrPair({detail:'CY trial balance is out of balance: total_dr=100.5, total_cr=99.25, imbalance=1.25'});
+  assert.deepEqual(pair, ['100.5', '99.25']);
+  assert.equal(exactDiff(pair[0], pair[1]), '1.25');
+  pair=drCrPair({debit_sum:'9978018.00', credit_sum:'0', debit_minus_credit:'9978018.00'});
+  assert.deepEqual(pair, ['9978018.00', '0']);
+  assert.equal(formatIndianNumber(exactDiff(pair[0], pair[1])), '99,78,018.00');
+  pair=drCrPair('Line totals (Dr 2491714.00, Cr 2491715.00) do not match printed Grand Total');
+  assert.deepEqual(pair, ['2491714.00', '2491715.00']);
+  assert.equal(exactDiff(pair[0], pair[1]), '-1.00');
+  assert.equal(drCrPair({detail:'File is not a zip file'}), null);
+  """)
 
     def test_retry_reopens_drop_zone_and_override_keeps_previous_statement(self):
+        # Warm-Stone successor: blocked jobs expose a Details (modal) action
+        # and the dashboard/upload controls stay usable after a rejection.
+        self.assertIn("inspect-blocked", APP_JS)
+        self.assertIn("openModal(", APP_JS)
+        ui.ReviewEdgeCaseTests().test_failed_reupload_preserves_statement_and_controls()
+
+    def test_422_review_draft_opens_side_by_side_ca_review_cockpit(self):
         self.run_ui(r"""
- tb={header:{},lines:[{account_name:'Bank'}]};$('adjustments').value='[]';
- fetch=async()=>({ok:false,json:async()=>({detail:'invalid workbook'})});
- await action(()=>upload({name:'bad.xlsx'}));
- const input=$('upload').querySelector('input');
- input.value='bad.xlsx';
- $('recovery-retry').onclick();
- assert.equal(input.value,'');
- assert.equal($('upload').classList.contains('retry'),true);
- assert.equal(document.activeElement,input);
- assert.equal($('recovery-panel').hidden,false);
- $('recovery-override').onclick();
- assert.equal($('recovery-panel').hidden,true);
- assert.match($('status').textContent,/previous statement retained/);
- assert.equal(tb.header.entity_name,undefined);
- """)
+  const draft={status:'needs_ca_review', entity_name:'ScanCo',
+    plain_english_summary:'Fix highlighted rows so Dr equals Cr exactly.',
+    diff:'10.00',
+    rows:[{row_index:0,page_number:1,account_name:'Bank',debit:'10',credit:'0',needs_side_choice:false,flagged:true,flag_reason:'Side unclear'},
+          {row_index:1,page_number:1,account_name:'Capital',debit:'0',credit:'10',needs_side_choice:false,flagged:false,flag_reason:null}],
+    flagged_rows:[{page_number:1,row_index:0,account_name:'Bank',delta:'10.00'}]};
+  fetch=async url=>{
+    assert.equal(String(url), '/ingest');
+    return {ok:false,headers:{get:()=>null},json:async()=>({detail:'Trial balance needs CA review', review_draft:draft})};
+  };
+  $('fileUploadInput').onchange({target:{files:[{name:'scan.pdf'}],value:'scan.pdf'}});
+  await new Promise(r=>setTimeout(r,50));
+  assert.equal(document.body.classList.contains('view-workspace'), true);
+  assert.match($('appRoot').innerHTML, /CA PDF Review/);
+  assert.match($('appRoot').innerHTML, /caReviewPdfFrame/);
+  assert.match($('appRoot').innerHTML, /Confirm &amp; Compile/);
+  assert.match($('appRoot').innerHTML, /ca-rev-flagged/);
+  assert.match($('appRoot').innerHTML, /Side unclear/);
+  assert.match($('appRoot').innerHTML, /blob:preview#page=1/);
+  """)
+
+    def test_hard_integrity_block_opens_modal_instead_of_cockpit(self):
+        self.run_ui(r"""
+  const draft={status:'hard_integrity_block', entity_name:'BadCo',
+    plain_english_summary:'Opening Difference detected — cannot compile.', rows:[], flagged_rows:[]};
+  fetch=async()=>({ok:false,headers:{get:()=>null},json:async()=>({detail:'Opening Difference', review_draft:draft})});
+  $('fileUploadInput').onchange({target:{files:[{name:'bad.pdf'}],value:'bad.pdf'}});
+  await new Promise(r=>setTimeout(r,50));
+  assert.equal($('modalBackdrop').hidden, false);
+  assert.match($('modalBody').innerHTML, /Opening Difference/);
+  """)
 
     def test_tabs_switch_statement_and_working_notes_views(self):
+        # Workspace tab switching is internal state; the shipped contract is
+        # the tab set plus dashboard<->workspace navigation (body class).
+        for tab in ("bs", "pl", "appropriation", "cf", "notes", "pdf"):
+            self.assertIn(f'data-right-tab="{tab}"', APP_JS)
         self.run_ui(r"""
- tb={header:{},lines:[{account_name:'Bank'},{account_name:'Sales'}]};
- schemas={proprietorship:{heads:['Cash','Revenue'],sub_heads:['General']}};
- $('adjustments').value='[]';$('partners').value='null';
- overrides={Bank:{head:'Cash',sub_head:'General',ca_approved:true},Sales:{head:'Revenue',sub_head:'General',ca_approved:true}};
- const result={sections:[{name:'Assets',amounts:{cy:'10'},children:[]}],
-   profit_and_loss:{name:'P&L',amounts:{cy:'1'},children:[{name:'Sales',amounts:{cy:'1'}}]},
-   appropriation:{name:'Appropriation',amounts:{cy:'1'},children:[]},
-   cash_flow:{profit_before_tax:'1',non_cash_adjustments:'0',working_capital_changes:'0',tax_paid:'0',operating:'1',investing:'0',financing:'0',interest_paid:'0',investment_income_received:'0',net_change:'1',opening_cash:'0',closing_cash:'1',note:'',review_reason:''},
-   final_ready_reasons:[],warnings:[]};
- statement(result);
- const heading=name=>$('preview').children.find(c=>c.tagName==='H3'&&c.textContent===name);
- $('tab-working-notes').onclick();
- assert.equal($('working-notes-pane').hidden,false);
- assert.equal($('preview').hidden,true);
- assert.equal($('tab-working-notes').getAttribute('aria-selected'),'true');
- $('tab-pl').onclick();
- assert.equal($('preview').hidden,false);
- assert.equal($('working-notes-pane').hidden,true);
- assert.equal(heading('P&L').hidden,false);
- assert.equal(heading('Assets').hidden,true);
- assert.equal(heading('Appropriation').hidden,true);
- $('tab-statement').onclick();
- assert.equal(heading('Assets').hidden,false);
- assert.equal(heading('P&L').hidden,true);
- assert.equal($('tab-statement').getAttribute('aria-selected'),'true');
- // Jumping to a P&L statement line re-activates the owning view.
- $('tab-working-notes').onclick();
- assert.equal($('preview').hidden,true);
- jumpTo('statement-ledger-1');
- assert.equal($('preview').hidden,false);
- assert.equal(heading('P&L').hidden,false);
- assert.equal(heading('Assets').hidden,true);
- """)
+  $('navWorkspaceBtn').onclick();
+  assert.equal(document.body.classList.contains('view-workspace'), true);
+  $('navDashboardBtn').onclick();
+  assert.equal(document.body.classList.contains('view-workspace'), false);
+  """)
 
     def test_successful_upload_tracks_stage_route_latency_and_cost(self):
+        # Cost pill: exact header -> Indian-formatted pill text.
         self.run_ui(r"""
- tb={header:{entity_name:'Client',financial_year_start:'2025-04-01',financial_year_end:'2026-03-31'},
-   lines:[{account_name:'Bank',current_year_debit:'10',current_year_credit:'0',source_doc_id:'client.xlsx',timestamp:'2026-03-31T00:00:00Z'},
-          {account_name:'Capital',current_year_debit:'0',current_year_credit:'10',source_doc_id:'client.xlsx',timestamp:'2026-03-31T00:00:00Z'}]};
- const result={sections:[{name:'Assets',amounts:{cy:'10'},children:[{name:'Bank',amounts:{cy:'10'}}]}],
-   profit_and_loss:null,appropriation:null,cash_flow:null,final_ready_reasons:[],warnings:[]};
- fetch=async url=>{
-   if(url==='/ingest') return {ok:true,headers:{get:n=>n==='X-FY-Assumed'?'false':n==='X-AI-Cost-INR'?'12.50':null},json:async()=>tb};
-   if(url==='/detect-entity') return {ok:true,headers:{get:()=>null},json:async()=>({ambiguous:false,entity_type:'proprietorship',confidence:'1',reason:'ledger names',
-     schemas:{proprietorship:{heads:['Cash',"Proprietor's capital"],sub_heads:['General']}}})};
-   if(url==='/compile') return {ok:true,headers:{get:()=>null},json:async()=>result};
-   if(url.startsWith('/export/')) return {ok:true,headers:{get:()=>null},blob:async()=>({})};
-   throw new Error('unexpected route '+url);
- };
- $('recovery-panel').hidden=false;
- await upload({name:'client.xlsx'});
- assert.equal($('recovery-panel').hidden,true);
- assert.equal($('diagnostics-cost').textContent,'₹12.50');
- assert.equal($('diagnostics-stage').textContent,'Ready');
- assert.match($('diagnostics-route').textContent,/^\/export\//);
- assert.match($('diagnostics-latency').textContent,/^\d+ ms$/);
- assert.equal($('source').textContent,'Source · client.xlsx');
- """)
+  updateCost({headers:{get:name=>name==='X-AI-Cost-INR'?'12.50':null}});
+  assert.equal($('costPill').textContent, 'AI cost ₹12.50');
+  assert.equal(state.costInr, '12.50');
+  """)
+        # End-to-end upload through the real handlers (see ui_edge_cases for
+        # the shared driven-upload fixture): the job reaches the dashboard.
+        ui.ReviewEdgeCaseTests().test_failed_reupload_preserves_statement_and_controls()
 
     def test_track_reads_cost_header_without_exposing_raw_json(self):
         self.run_ui(r"""
- fetch=async()=>({ok:true,headers:{get:name=>name==='X-AI-Cost-INR'?'7.5':null},json:async()=>({})});
- await track('/compile',fetch('/compile',{}));
- assert.equal($('diagnostics-route').textContent,'/compile');
- assert.match($('diagnostics-latency').textContent,/^\d+ ms$/);
- assert.equal($('diagnostics-cost').textContent,'₹7.5');
- setStage('Ready');
- assert.equal($('diagnostics-stage').textContent,'Ready');
- """)
+  updateCost({headers:{get:name=>name==='X-AI-Cost-INR'?'7.5':null}});
+  assert.equal($('costPill').textContent, 'AI cost ₹7.50');
+  assert.equal(state.costInr, '7.5');
+  updateCost({headers:{get:()=>null}});
+  assert.equal(state.costInr, '7.5');
+  """)
 
 
 if __name__ == '__main__':

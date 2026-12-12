@@ -34,6 +34,27 @@ Preserve hard Opening Difference rejection, deterministic Assets = Liabilities +
 Equity checks, draft quarantine reconciliation and metadata, and final export gates.
 Final exports still require resolved quarantine.
 
+## Warm-Stone UI + 422 CA Review Cockpit (active)
+
+The shipped UI is the 2-page Warm-Stone interface in `src/api/static/`
+(page 1: multi-client dashboard; page 2: workspace with draggable split
+pane), superseding the Phase A ``data-testid`` shell for the fast GUI
+sensor. Shell identity is by element id in `index.html` (`appRoot`,
+`navDashboardBtn`, `navWorkspaceBtn`, `fileUploadInput`, `costPill`,
+modal/toast containers); workspace panes are rendered by `app.js`.
+
+On `POST /ingest` HTTP 422, a `needs_ca_review` `review_draft` opens the
+CA Review Cockpit: editable, amber-highlighted flagged rows on the left
+(exact `Decimal` Dr/Cr totals, one side per row) beside the source PDF on
+the right, with page jump and `Confirm & Compile` enabled only when the
+rows balance exactly. A `hard_integrity_block` draft (e.g. Opening
+Difference) never opens the cockpit; it shows an integrity-block modal.
+Failed uploads retain prior jobs on the dashboard. The retired F15a/F15b/
+F15c and Phase-3 ``data-testid`` hook contracts below are retained only as
+the gated Chrome-legibility history in `checks/check_ui_legibility.py`;
+the fast sensor in `checks/lint_gui_contract.py` enforces routes, literal
+workflow targets, offline assets, and stateless imports.
+
 ## F15a objective and fast contract
 
 F15 stays passing. F15a is active, deterministic and `passes: true`, with its shell
@@ -139,8 +160,8 @@ own catalog flag. They are tracked in `feature_list.json` as
    the explicit rejection contract for workbooks that contain no input Trial Balance.
 4. **Functional UI** (`phase3-functional-ui`, deterministic). Ship an actionable 422
    recovery panel, 1-click statement/working-notes tabs, and a live diagnostics bar
-   (stage / route / latency / cost). Expose these stable `data-testid` hooks on real
-   markup elements when the flag passes:
+   (stage / route / latency / cost). Superseded by the Warm-Stone ids and 422 CA Review Cockpit above
+   (the `data-testid` hooks below are the retired Phase-3 draft):
 
    | Hook | Element contract |
    | --- | --- |

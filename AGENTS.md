@@ -106,7 +106,7 @@ tests/
         └── README.md
 ```
 ## Workflow
-- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md) for the locked Phase A decisions, the active F15a/F15b/F15b-audit/F15c contracts, and the pending Phase 3 objectives; each activates only on its own catalog flag.
+- Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md): the shipped UI is the 2-page Warm-Stone dashboard/workspace with the 422 `review_draft` CA Review Cockpit (element-id shell, draggable split pane); the F15a/F15b/F15c and Phase 3 contracts there are gated-legibility history, while `checks/lint_gui_contract.py` is the fast offline contract. Catalog flags (`warm-stone-ui`, `patch3-422-ca-review`) track the shipped state.
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.
 - `tests/` holds the unit suite (`test_*.py`, run by `unittest discover`) plus `tests/fixtures/`. Keep the map current for project directories, `checks/` modules, and `src/` modules.
@@ -122,12 +122,12 @@ tests/
 - Keep deterministic accounting and export code model-free. The engine never imports AI. Route provider calls through `src/ai/` and validate model output with deterministic rules.
 - F1 uses exact Decimals and equal debits and credits for each supplied period. Every ledger line carries a source ID and timezone-aware timestamp.
 - F2 and F3 retain leaf closing balances, skip headers, subtotals, and footers, and handle Indian number formats and Dr/Cr tags. F3 joins wrapped labels and tries Poppler text extraction before rendering pages for Vision fallback.
-- Follow [the hybrid ingestion v2 spec](docs/references/hybrid_ingestion_v2.md) for `ingest-v2-stage1` through `ingest-v2-stage4`; Stage 1 & Stage 3 stay strictly AI/Cohere-free and `./init.sh` stays 100% offline.
+- Active ingestion is Stage A+B: Stage A (`stage_a_triage.py`, `stage1_geometry.py`) is deterministic/₹0 triage and geometry; Stage B (`stage_b_solver.py`, `stage4_vision_extractors.py`, `stage4_repair.py`) is the exact-Decimal solver plus Tier-1/Tier-2 Vision cascade (Patch 3/3A/3B), emitting HTTP 422 `review_draft` (`needs_ca_review` | `hard_integrity_block`). Follow [the hybrid ingestion v2 spec](docs/references/hybrid_ingestion_v2.md) (top note points to Stage A+B) for `ingest-v2-stage1` through `ingest-v2-stage4`; Stage 1 & Stage 3 stay strictly AI/Cohere-free and `./init.sh` stays 100% offline.
 - Reject unreconciled opening differences in draft and final flows. Require a written purpose for every adjustment. Prove Assets = Liabilities + Equity for final statements and reconcile draft quarantine before export.
 ## AI configuration
 - `src/ai/` reads environment variables and does not auto-load `.env`. Keep secrets in the environment or git-ignored `.env`.
 - Live calls require `AI_BASE_URL`, `AI_API_KEY`, a positive Decimal `USD_TO_INR_RATE`, and configured token rates. The built-in rates use Command A benchmarks. See `.env.example` for the Cohere compatibility URL and default models.
-- Routing checks `AI_MODEL_F3` or `AI_MODEL_F6`, then `AI_MODEL`, then the feature default. Set `AI_USAGE_LEDGER` to a path under `reports/` for standalone calls.
+- Routing checks `AI_MODEL_F3` or `AI_MODEL_F6`, then `AI_MODEL`, then the feature default. Set `AI_USAGE_LEDGER` to a path under `reports/` for standalone calls. `./init.sh` unsets every inherited `AI_MODEL*`/`AI_BASE_URL*`/`AI_API_KEY*` variable and pins `AI_USAGE_LEDGER` under `reports/` so offline runs never spend or write a root ledger; `checks/backtest.py` bounds `gemini-3.5-flash-lite` at its verified 1,048,576 input tokens.
 ## Statutory craft gates
 - Active appropriation/cash-flow gates: `uv run python -m checks.overnight_gate --strict pl-appropriation` or `--strict cash-flow`. Track 6: `uv run python -m checks.check_ui_stress --strict` (mock AI, live local ASGI/Chrome).
 - F13 is parked. F14a covers entity detection, LLP and vertical exports. F14b follows F14a and makes horizontal the default for partnerships and proprietorships.

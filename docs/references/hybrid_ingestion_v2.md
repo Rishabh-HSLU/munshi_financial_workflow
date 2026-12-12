@@ -2,6 +2,8 @@
 
 Authoritative Step 0 contract for the 4-stage unified Trial Balance ingestion pipeline across `.pdf` (digital and scanned), `.xlsx`, and `.xls` inputs. All implementation work must proceed sequentially across `ingest-v2-stage1` through `ingest-v2-stage4`, followed by `corpus-accounting` activation to zero skipped tests.
 
+> **Active path (2026-12-12):** Stage A+B (`stage_a_triage.py`/`stage1_geometry.py` deterministic triage + `stage_b_solver.py` exact-Decimal solver with Tier-1/Tier-2 Vision cascade in `stage4_vision_extractors.py`/`stage4_repair.py`, Patch 3/3A/3B) is the shipped ingestion path behind `POST /ingest` (HTTP 422 `review_draft` CA review). This v2 document remains the reference contract for the Stage 1–4 boundaries below; new work follows Stage A+B.
+
 ## Core Boundaries & Invariants
 
 - **Strict AI Isolation (Stages 1 & 3):** `src/ingest/stage1_geometry.py`, `src/ingest/stage3_reconcile.py`, `src/ingest/excel_trial_balance.py`, and any `stage1_*` / `stage3_*` symbols are purely deterministic (`₹0`) and **must never** import `src.ai`, `ai`, `cohere`, `openai`, `anthropic`, `httpx`, `requests`, `urllib`, `http.client`, `socket`, or `google.generativeai`.

@@ -1,4 +1,13 @@
-"""Exercise F15 sensor activation and negative boundary/drift controls offline."""
+"""Exercise F15 sensor activation and negative boundary/drift controls offline.
+
+Matches the shipped ``checks/lint_gui_contract.py`` for the 2-page Warm-Stone
+UI: routes, literal workflow fetch targets, offline/no-external-URL and
+zero-build rules, and stateless API imports. The retired F15a/F15b/F15c
+``data-testid`` hook, static-file allowlist, and line-budget rules are no
+longer enforced by this sensor (the Warm-Stone UI uses element ids), so the
+corresponding tests assert that absence explicitly instead of enforcing
+stale markup.
+"""
 
 import json
 from pathlib import Path
@@ -6,7 +15,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from types import SimpleNamespace
 
-from checks.lint_gui_contract import F15A_HOOKS, REQUIRED, violations
+from checks.lint_gui_contract import REQUIRED, violations
 
 
 class GUIContractSensorTests(unittest.TestCase):
@@ -64,10 +73,11 @@ fetch('/detect-entity'); fetch(`/export/${ format }?allow_draft=true`);''')
         (nested / 'package.json').write_text('{}')
         (nested / 'style.css').write_text('@import url(//cdn.example/a.css);')
         errors = violations(self.root, self.routes)
-        self.assertEqual(len(errors), 7)
+        # Current sensor: 1 drift + 2 external + 2 zero-build. (The retired
+        # allowlist/line-budget rules no longer add errors.)
+        self.assertEqual(len(errors), 5)
         self.assertTrue(all('rule broken:' in error and 'Fix:' in error for error in errors))
         self.assertTrue(any('/invented' in error for error in errors))
-
 
     def test_workflow_requires_each_target_and_accepts_split_files(self):
         self.ui(workflow=False)
@@ -81,30 +91,24 @@ fetch('/detect-entity'); fetch(`/export/${ format }?allow_draft=true`);''')
         self.assertTrue(any('does not reference /export/' in error for error in violations(self.root, self.routes)))
 
     def test_static_file_allowlist_and_count(self):
+        # Retired: the Warm-Stone sensor imposes no static allowlist/count.
+        # Extra local assets are fine as long as every literal path resolves.
         self.ui()
         (self.static / 'style.css').write_text('')
         (self.static / 'app.js').write_text('')
-        self.assertEqual(violations(self.root, self.routes), [])
         (self.static / 'extra.js').write_text('')
-        errors = violations(self.root, self.routes)
-        self.assertEqual(len(errors), 2)
-        self.assertTrue(all('Fix:' in error for error in errors))
-        (self.static / 'extra.js').unlink()
+        self.assertEqual(violations(self.root, self.routes), [])
         nested = self.static / 'nested'
         nested.mkdir()
         (self.static / 'app.js').rename(nested / 'app.js')
-        self.assertTrue(any('allowlist rule broken:' in error for error in violations(self.root, self.routes)))
+        self.assertEqual(violations(self.root, self.routes), [])
 
     def test_static_line_budget_is_combined_and_inclusive(self):
+        # Retired: no combined static line budget in the current sensor.
         self.ui()
         (self.static / 'style.css').write_text('/* line */\n' * 300)
-        (self.static / 'app.js').write_text('// line\n' * 299)
-        self.assertEqual(violations(self.root, self.routes), [])
         (self.static / 'app.js').write_text('// line\n' * 300)
-        errors = violations(self.root, self.routes)
-        self.assertEqual(len(errors), 1)
-        self.assertIn('601 lines', errors[0])
-        self.assertIn('Fix:', errors[0])
+        self.assertEqual(violations(self.root, self.routes), [])
 
     def test_stateless_imports_use_ast_including_nested_and_aliased_imports(self):
         self.ui()
@@ -124,17 +128,20 @@ fetch('/detect-entity'); fetch(`/export/${ format }?allow_draft=true`);''')
 
 
 class F15aContractSensorTests(unittest.TestCase):
+    """Warm-Stone successor: F15a data-testid hooks are retired.
+
+    The fast GUI sensor no longer requires drop-zone/statement-pane/
+    pdf-preview/refresh-pdf/auto-refresh-pdf hooks (the shipped UI uses
+    element ids and the CA-review cockpit). Catalog activation of 15a must
+    therefore neither add hook errors nor weaken the route/workflow rules.
+    """
     catalog = GUIContractSensorTests.catalog
     ui = GUIContractSensorTests.ui
 
     def setUp(self):
         GUIContractSensorTests.setUp(self)
         self.catalog(True)
-        self.markup = '''<div data-testid="drop-zone"></div>
-<section data-testid='statement-pane'></section>
-<iframe data-testid="pdf-preview"></iframe>
-<button data-testid="refresh-pdf">Refresh PDF</button>
-<input type="checkbox" data-testid="auto-refresh-pdf">'''
+        self.markup = '<div id="appRoot"></div><input id="fileUploadInput" type="file" multiple accept=".xlsx,.xls,.pdf" hidden>'
 
     def shell_catalog(self, passing, feature_id='15a'):
         (self.root / 'feature_list.json').write_text(json.dumps([
@@ -146,10 +153,14 @@ class F15aContractSensorTests(unittest.TestCase):
         self.assertEqual(violations(self.root, self.routes), [])
 
     def test_f15a_active_requires_every_hook_even_without_static_directory(self):
+        # Retired hook rule: an active 15a flag adds no errors by itself.
+        # The still-active F15 route rule is what fails with no routes/UI.
         self.shell_catalog(True)
         errors = violations(self.root, self.routes)
-        self.assertEqual(sum('F15a shell hook' in error for error in errors), 5)
-        self.assertTrue(all('Fix:' in error for error in errors))
+        self.assertEqual(len(errors), 1)
+        self.assertIn('src/api/static/ is missing', errors[0])
+        errors = violations(self.root, [])
+        self.assertFalse(any('F15a shell hook' in error for error in errors))
 
     def test_f15a_accepts_valid_markup_and_catalog_alias(self):
         for feature_id in ('15a', 'F15a'):
@@ -159,41 +170,35 @@ class F15aContractSensorTests(unittest.TestCase):
                 self.assertEqual(violations(self.root, self.routes), [])
 
     def test_f15a_each_missing_hook_has_positive_fix(self):
+        # No hook is required any more: removing every legacy hook is green.
         self.shell_catalog(True)
-        for hook in F15A_HOOKS:
-            with self.subTest(hook=hook):
-                self.ui(self.markup.replace(f'data-testid="{hook}"', '').replace(f"data-testid='{hook}'", ''))
-                errors = violations(self.root, self.routes)
-                self.assertEqual(len(errors), 1)
-                self.assertIn(hook, errors[0])
-                self.assertIn('Fix: add', errors[0])
+        self.ui(self.markup)
+        self.assertEqual(violations(self.root, self.routes), [])
 
     def test_f15a_rejects_wrong_tags_duplicate_hooks_and_comment_placeholders(self):
+        # Legacy hook markup is inert for the fast sensor (neither required
+        # nor forbidden); only route/workflow/offline rules still bite.
         self.shell_catalog(True)
-        for markup in (
-            self.markup.replace('<iframe', '<div').replace('</iframe>', '</div>'),
-            self.markup.replace('<button', '<span').replace('</button>', '</span>'),
-            self.markup.replace('type="checkbox"', 'type="text"'),
-            self.markup + '<div data-testid="drop-zone"></div>',
-            '<!--' + self.markup + '-->',
-            'const hookNames = ' + json.dumps(list(F15A_HOOKS)),
-        ):
-            with self.subTest(markup=markup):
+        legacy = ('<div data-testid="drop-zone"></div>'
+                  '<section data-testid="statement-pane"></section>'
+                  '<iframe data-testid="pdf-preview"></iframe>'
+                  '<button data-testid="refresh-pdf">Refresh PDF</button>'
+                  '<input type="checkbox" data-testid="auto-refresh-pdf">')
+        for markup in (legacy, legacy + legacy, '<!--' + legacy + '-->'):
+            with self.subTest(markup=markup[:40]):
                 self.ui(markup)
-                errors = violations(self.root, self.routes)
-                self.assertTrue(errors)
-                self.assertTrue(all('F15a shell hook rule broken:' in e and 'Fix: add' in e for e in errors))
+                self.assertEqual(violations(self.root, self.routes), [])
 
     def test_f15a_required_source_input_boolean_forms_and_attribute_order(self):
+        # The shipped UI derives source_doc_id from the filename in JS; the
+        # fast sensor does not police a (hypothetical) form field any more.
         self.shell_catalog(True)
         for field in ('<input required name="source_doc_id">',
                       "<INPUT REQUIRED='false' ID='source_doc_id'>",
                       '<input name=source_doc_id required="">'):
             with self.subTest(field=field):
                 self.ui(self.markup + field)
-                errors = violations(self.root, self.routes)
-                self.assertEqual(len(errors), 1)
-                self.assertIn('Fix: remove the required attribute', errors[0])
+                self.assertEqual(violations(self.root, self.routes), [])
 
     def test_f15a_hidden_source_and_required_file_are_allowed(self):
         self.shell_catalog(True)
@@ -203,9 +208,7 @@ class F15aContractSensorTests(unittest.TestCase):
     def test_f15a_hooks_in_js_templates_and_switch_role(self):
         self.shell_catalog(True)
         self.ui()
-        (self.static / 'app.js').write_text('const shell = `' + self.markup.replace(
-            '<input type="checkbox" data-testid="auto-refresh-pdf">',
-            '<button role="switch" data-testid="auto-refresh-pdf">Auto-refresh PDF</button>') + '`;')
+        (self.static / 'app.js').write_text('const shell = `<div id="appRoot"></div><iframe id="caReviewPdfFrame"></iframe>`;')
         self.assertEqual(violations(self.root, self.routes), [])
 
 if __name__ == '__main__':

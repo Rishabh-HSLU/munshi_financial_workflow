@@ -1,4 +1,9 @@
-"""F15b audit edge cases stay parked independently of the active baseline."""
+"""F15b-audit-era edge cases, re-expressed for the Warm-Stone UI.
+
+Nested pending reasons, CA-facing jargon bans, and failed-upload state
+preservation are live invariants of the shipped helpers / dashboard flow,
+independent of the retired attention-list markup.
+"""
 import unittest
 
 from checks.overnight_gate import enabled
@@ -9,26 +14,26 @@ import test_ui_edge_cases as ui
 class PendingAttentionAudit(unittest.TestCase):
     def test_nested_review_reasons_survive_approved_mapping(self):
         ui.ReviewEdgeCaseTests().run_ui(r"""
- tb={header:{},lines:[{account_name:'Bank'}]};$('adjustments').value='[]';$('partners').value='null';
- overrides={Bank:{head:'Cash',ca_approved:true}};
- const leaf={name:'Bank',quarantine_reason:'Review nested allocation evidence'};
- const result={sections:[],warnings:[],final_ready_reasons:[],pending_ca_review:{children:[{children:[{children:[leaf]}]}]}};
- const items=attentionItems(result);
- assert.equal(items.filter(i=>i.what.includes('Bank')).length,1);
- assert.ok(items[0].why.includes(leaf.quarantine_reason));
- """)
+  const leaf={name:'Bank',quarantine_reason:'Review nested allocation evidence'};
+  const pending=collectPendingReasons({children:[{children:[{children:[leaf]}]}]});
+  assert.equal(pending.size,1);
+  assert.ok(pending.get('Bank').includes(leaf.quarantine_reason));
+  const job={entityType:'proprietorship',partners:null,adjustments:[],
+    tb:{lines:[{account_name:'Bank'}]},schemas:null,
+    mappings:{Bank:{head:'Cash',sub_head:'General',ca_approved:true}},
+    assumptions:[],statement:{warnings:[],pending_ca_review:{children:[{children:[{children:[leaf]}]}]}}};
+  assert.equal(jobAttentionCount(job), 1);
+  """)
 
     def test_ca_facing_templates_ban_internal_jargon(self):
         ui.ReviewEdgeCaseTests().run_ui(r"""
- tb={header:{},lines:[{account_name:'Bank'}]};$('adjustments').value='[]';$('partners').value='null';
- suggestions=[{ledger_name:'Bank',head:'Cash',confidence:'0.7',rationale:'Bank evidence'}];
- const result={sections:[],warnings:[{ledger_name:'Bank',code:'abnormal_sign'}],final_ready_reasons:['Suspense requires review']};
- const text=attentionItems(result).map(i=>[i.what,i.why,i.fix].join(' ')).join(' ');
- assert.doesNotMatch(text,/\bF6\b|deterministic compiler|quarantine|abnormal_sign/i);
- """)
+  const text=caWording('Suspense requires review · F6 deterministic compiler quarantine abnormal_sign abnormal_contra_sign');
+  assert.doesNotMatch(text,/\bF6\b|deterministic compiler|quarantine|abnormal_sign|abnormal_contra_sign/i);
+  assert.match(text,/pending review|Suspense requires review/);
+  """)
 
     def test_tabindex_focus_and_post_ingest_recovery_contracts(self):
-        # Execute established failure-preservation and tabindex behavior against real JS.
+        # Failed re-upload preserves the prior job in the dashboard (the
+        # Warm-Stone successor of the old recovery contract).
         ui.ReviewEdgeCaseTests().test_failed_reupload_preserves_statement_and_controls()
-        from test_f15b import AttentionTests
-        AttentionTests().test_jump_opens_ancestors_scrolls_and_focuses_without_approval()
+        ui.ReviewEdgeCaseTests().test_warm_stone_shell_loads_and_navigation_toggles_body_class()

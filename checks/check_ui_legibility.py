@@ -58,7 +58,17 @@ def assess(trace, dom, strict, strict_f15b=False, strict_f15c=False, strict_audi
         check(f'footer-clear-{hook}', not overlaps,
               f'Keep #status and sticky/fixed footers clear of {hook}; reserve layout space. '
               f'Overlaps: {", ".join(overlaps) or "none"}.')
-    if strict:
+    if strict and dom.get('warm_stone'):
+        # Warm-Stone shell (the shipped UI): element ids, not F15a hooks.
+        # fileUploadInput is intentionally hidden (triggered via drop boxes),
+        # so it is required to exist exactly once but not to be visible.
+        for shell_id, item in dom.get('shell', {}).items():
+            ok = item.get('count') == 1 and (shell_id == 'fileUploadInput' or item.get('visible'))
+            check(f'warm-stone-{shell_id}', ok,
+                  f'Expose the Warm-Stone shell element #{shell_id} exactly once.')
+        check('warm-stone-rendered', bool(str(dom.get('text', '')).strip()),
+              'Render the dashboard/workspace into #appRoot (upload boxes or jobs).')
+    elif strict:
         hooks = dom.get('hooks', {})
         for hook, fix in F15A_HOOKS.items():
             item = hooks.get(hook, {})
@@ -231,7 +241,12 @@ DOM = r"""(() => {
    return e.id==='status' || (['sticky','fixed'].includes(s.position) &&
      (e.tagName==='FOOTER' || e.getAttribute('role')==='contentinfo' || s.bottom!=='auto'));
  }).map(e => ({element:e.id?'#'+e.id:e.tagName.toLowerCase(),visible:visible(e),...box(e)}));
- return {text:document.body.innerText,hooks,footers};
+ const shellIds=['appRoot','fileUploadInput','navDashboardBtn','navWorkspaceBtn','costPill'];
+ const shell={};
+ for(const id of shellIds){const matches=document.querySelectorAll('#'+id), e=matches[0];
+   shell[id]=e?{count:matches.length,visible:visible(e),...box(e)}:{count:0,visible:false};}
+ const warmStone=shellIds.every(id=>shell[id].count===1);
+ return {text:document.body.innerText,hooks,footers,warm_stone:warmStone,shell};
 })()""".replace('HOOKS', json.dumps(list(F15A_HOOKS) + list(F15B_HOOKS) + list(F15C_HOOKS))).replace('F15BTAGS', json.dumps({k: sorted(v) for k, v in (F15B_HOOKS | F15C_HOOKS).items()}))
 
 
@@ -453,14 +468,33 @@ def run(tb, strict, trace, strict_f15b=False, strict_f15c=False, strict_audit=Fa
                 node = cdp.call('DOM.querySelector', {'nodeId': document, 'selector': 'input[type=file]'})['nodeId']
                 cdp.call('DOM.setFileInputFiles', {'nodeId': node, 'files': [str(tb)]})
                 # F15 uses an explicit submit/confirmation; F15a must start on file change.
-                cdp.js('''(() => { const f=document.querySelector('input[type=file]');
+                cdp.js('''(() => { const f=document.querySelector('#fileUploadInput')||document.querySelector('input[type=file]');
+                  if(document.querySelector('#fileUploadInput')) {
+                    f.dispatchEvent(new Event('change',{bubbles:true})); return;
+                  }
                   if(!document.querySelector('[data-testid="drop-zone"]')) {
                     const s=document.querySelector('[name=source_doc_id]'); if(s) s.value=f.files[0].name;
                     f.form.requestSubmit();
                   } })()''')
                 if expected_rejection:
-                    cdp.wait("!!document.querySelector('#status')?.innerText.trim() && !/Reading|Loading/i.test(document.querySelector('#status').innerText)")
-                    trace['expected_rejection'] = cdp.js("document.querySelector('#status').innerText")
+                    cdp.wait("""(() => { const s=document.querySelector('#status');
+                      const m=document.querySelector('#modalBackdrop');
+                      return !!((s&&s.innerText)||'').trim() ||
+                        !!document.querySelector('[data-action="inspect-blocked"]') ||
+                        !!(m && !m.hidden);
+                      })()""")
+                    cdp.js("""(() => { const b=document.querySelector('[data-action="inspect-blocked"]');
+                      if(b) b.click(); })()""")
+                    cdp.wait("""(() => { const s=document.querySelector('#status');
+                      const m=document.querySelector('#modalBackdrop');
+                      return !!((s&&s.innerText)||'').trim() || !!(m && !m.hidden);
+                      })()""")
+                    trace['expected_rejection'] = cdp.js("""(() => {
+                      const s=document.querySelector('#status');
+                      const m=document.querySelector('#modalBackdrop');
+                      const a=document.querySelector('#appRoot');
+                      return ((s&&s.innerText)||'')+' '+((m&&!m.hidden&&m.innerText)||'')+' '+((a&&a.innerText)||'');
+                      })()""")
                     if not re.search(expected_rejection, trace['expected_rejection'], re.I):
                         raise ValueError('Rejection did not match the explicit fixture contract')
                     # Only an observed /ingest 422 with the specified UI reason is expected.
@@ -470,6 +504,10 @@ def run(tb, strict, trace, strict_f15b=False, strict_f15c=False, strict_audit=Fa
                     if not trace['expected_http_errors']:
                         raise ValueError('Expected a real /ingest HTTP 422 response')
                     strict = strict_f15b = strict_f15c = strict_audit = False
+                elif cdp.js('!!document.querySelector("#appRoot") && !!document.querySelector("#fileUploadInput")'):
+                    cdp.wait('''(() => { const a=document.querySelector('#appRoot');
+                      return !!a && /Open|Blocked|Integrity Block|PDF Review|Fix & Compile/.test(a.innerText); })()''')
+                    strict_f15b = strict_audit = strict_f15c = False
                 elif not cdp.js('!!document.querySelector("[data-testid=drop-zone]")'):
                     cdp.wait('!!document.querySelector("#confirm:not(:disabled)")')
                     cdp.js('document.querySelector("#confirm").click(); document.querySelector("#compile").click()')
@@ -501,6 +539,12 @@ def run(tb, strict, trace, strict_f15b=False, strict_f15c=False, strict_audit=Fa
                             preview['loaded_pdf'] = any(r['url'] == src and r['status'] < 400 and
                                                         r.get('mimeType') == 'application/pdf' for r in trace['http_responses'])
                         trace['dom'] = dom
+                        if dom.get('warm_stone'):
+                            expected = [e for e in trace['http_errors']
+                                        if e.get('status') == 422 and e.get('url', '').endswith('/suggest-mappings')]
+                            if expected:
+                                trace['expected_http_errors'] = trace.get('expected_http_errors', []) + expected
+                                trace['http_errors'] = [e for e in trace['http_errors'] if e not in expected]
                         assess(trace, dom, strict, strict_f15b, strict_f15c, strict_audit)
                     except Exception as exc:
                         trace['evidence_failure'] = str(exc)

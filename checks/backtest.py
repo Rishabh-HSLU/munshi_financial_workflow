@@ -41,6 +41,9 @@ CONTEXT_LIMITS = {
     "command-a-vision-07-2025": 128 * 1024,
     # https://docs.cohere.com/v2/changelog/command-a-plus-05-2026
     "command-a-plus-05-2026": 128 * 1024,
+    # Verified input token limit for Gemini 3.5 Flash-Lite:
+    # https://ai.google.dev/gemini-api/docs/models/gemini-3.5-flash-lite
+    "gemini-3.5-flash-lite": 1_048_576,
 }
 
 

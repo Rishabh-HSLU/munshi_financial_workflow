@@ -225,7 +225,35 @@
   {
     "id": "phase3-functional-ui",
     "name": "Functional UI recovery, tabs and diagnostics",
-    "description": "Phase 3 sprint objective 4: ship an actionable 422 recovery panel, 1-click statement/working-notes tabs, and a live diagnostics bar (stage / route / latency / cost) with stable data-testid hooks documented in docs/references/UI_BLUEPRINT.md.",
+    "description": "Warm-Stone successor: actionable 422 review_draft CA Review Cockpit (side-by-side source PDF, editable amber-highlighted rows, exact Decimal totals), 2-page dashboard/workspace with draggable split pane and right-pane statement tabs (BS/P&L/Appropriation/Cash Flow/Notes/PDF), left Inspect/Adjustments/Settings/Sign-Off tabs, and the X-AI-Cost-INR cost pill. Stable hooks are element ids in src/api/static/index.html; the retired Phase-3 data-testid draft in docs/references/UI_BLUEPRINT.md is superseded.",
+    "mode": "deterministic",
+    "passes": true
+  },
+  {
+    "id": "stage-a-triage",
+    "name": "Stage A deterministic PDF triage",
+    "description": "Deterministic INR 0 triage in src/ingest/stage_a_triage.py + stage1_geometry.py: 0/90/180/270 degree rotation recovery, multi-statement/multi-TB slicing, digital fast-path routing, and cross-page wrap stitching. Verified 28/28 (mismatches=0) on datasets/dev_corpus/. Strictly AI/Cohere-free.",
+    "mode": "deterministic",
+    "passes": true
+  },
+  {
+    "id": "stage-b-solver",
+    "name": "Stage B exact Decimal solver and Vision cascade",
+    "description": "Exact Decimal solver in src/ingest/stage_b_solver.py (Tally parent dedup, mixed Rupees/Lakhs, cropped Dr/Cr recovery, triple-locked 6-column identity repair, fail-closed Opening Difference / Brought Forward page 1) with Tier-1 gemini-3.5-flash-lite -> Tier-2 llamaparse-agentic OCRia-1 cascade (INR 0 HTML fast path + retry/backoff structurer) in stage4_vision_extractors.py/stage4_repair.py via src.ai gateway only.",
+    "mode": "hybrid",
+    "passes": true
+  },
+  {
+    "id": "patch3-422-ca-review",
+    "name": "Patch 3/3A/3B Tier-2 cascade and 422 review_draft",
+    "description": "Patch 3: llamaparse-agentic fallback (STAGE_B_FALLBACK_EXTRACTOR=auto), build_review_draft() on HTTP 422, non-destructive 240-DPI flagged-row re-read. Patch 3A: INR 0 HTML-table fast path, 503/timeout retries, triple-locked identity repair, F.B.F. regex fix (dev corpus 14/28 -> 16/28). Patch 3B: null/lone-side/contra-in-Dr cell-token parsing in stage_b_solver.py. Draft statuses: needs_ca_review | hard_integrity_block.",
+    "mode": "hybrid",
+    "passes": true
+  },
+  {
+    "id": "warm-stone-ui",
+    "name": "2-page Warm-Stone UI with CA Review Cockpit",
+    "description": "Zero-build offline UI in src/api/static/: page 1 multi-client dashboard (upload boxes, job status incl. blocked/ca_review), page 2 workspace with draggable split pane, left Inspect/Adjustments/Settings/Sign-Off tabs and right BS/P&L/Appropriation/Cash Flow/Notes/PDF tabs. 422 needs_ca_review opens the side-by-side PDF CA Review Cockpit with exact Decimal totals; hard_integrity_block opens an integrity modal. Fast contract is checks/lint_gui_contract.py (routes, literal workflow targets, offline assets, stateless API).",
     "mode": "deterministic",
     "passes": true
   }

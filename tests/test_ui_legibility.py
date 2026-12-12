@@ -122,6 +122,17 @@ class LegibilityTests(unittest.TestCase):
                 dom['hooks']['pdf-preview'][field] = value
                 self.assertFalse(sensor.assess(self.trace, dom, True))
 
+    def test_warm_stone_shell_satisfies_strict_without_f15a_hooks(self):
+        dom = {'text': 'Clients Prior client Open', 'hooks': {}, 'warm_stone': True,
+               'shell': {sid: {'count': 1, 'visible': sid != 'fileUploadInput'}
+                         for sid in ('appRoot', 'fileUploadInput', 'navDashboardBtn',
+                                     'navWorkspaceBtn', 'costPill')}}
+        self.assertTrue(sensor.assess(self.trace, dom, True))
+        dom['shell']['appRoot'] = {'count': 0, 'visible': False}
+        self.assertFalse(sensor.assess(self.trace, dom, True))
+        failed = [c['name'] for c in self.trace['dom_checks'] if c['status'] == 'fail']
+        self.assertEqual(failed, ['warm-stone-appRoot'])
+
     def test_catalog_auto_activation(self):
         self.assertTrue(sensor.strict_enabled([{'id': 'F15a', 'passes': True}]))
         self.assertFalse(sensor.strict_enabled([{'id': 'F15a', 'passes': False}]))

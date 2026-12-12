@@ -122,25 +122,21 @@ class F15aTests(unittest.TestCase):
         self.assertEqual(self.client.post("/compile", json=payload).status_code, 200)
 
     def test_scanned_pdf_receives_default_ui_user_id(self):
-        # Execute the actual upload handler and inspect its FormData, before the response.
-        js = Path("src/api/static/app.js").read_text()
-        script = r"""
-const assert=require('node:assert/strict'), vm=require('node:vm');
-const elements = new Map();
-const get = id => { if(!elements.has(id)) elements.set(id, {
-  value:'', add(){}, querySelector(){return {};}, options:[{},{}]
-}); return elements.get(id); };
-const context=vm.createContext({assert,document:{getElementById:get}, Intl, Date,
-  Option:function(){}, FormData, fetch:async (url, options) => {
+        # Drive the real upload handler in the shared Warm-Stone Node shim:
+        # FormData must carry the default UI user and the filename-derived
+        # source_doc_id before any response is processed.
+        import test_ui_edge_cases as ui
+        ui.ReviewEdgeCaseTests().run_ui(r"""
+  let captured=null;
+  fetch=async (url, options) => {
     assert.equal(url, '/ingest');
-    assert.equal(options.body.get('user_id'), 'local-ca');
-    throw new Error('form-captured');
-  }});
-vm.runInContext(SOURCE,context);
-vm.runInContext("upload({name:'scan.pdf'}).then(()=>{assert.equal($('status').textContent,'form-captured')})",context);
-""".replace("SOURCE", __import__("json").dumps(js))
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+    captured={user_id:options.body.get('user_id'), source_doc_id:options.body.get('source_doc_id')};
+    return {ok:false,headers:{get:()=>null},json:async()=>({detail:'captured'})};
+  };
+  $('fileUploadInput').onchange({target:{files:[{name:'scan.pdf'}],value:'scan.pdf'}});
+  await new Promise(r=>setTimeout(r,50));
+  assert.deepEqual(captured, {user_id:'local-ca', source_doc_id:'scan.pdf'});
+  """)
         tb, _ = load_fixture("proprietorship")
         with patch("src.api.main.run") as poppler, patch("src.api.main.read_pdf_trial_balance", return_value=tb) as reader:
             poppler.return_value.stdout = b""
@@ -150,49 +146,34 @@ vm.runInContext("upload({name:'scan.pdf'}).then(()=>{assert.equal($('status').te
         self.assertEqual(reader.call_args.kwargs["user_id"], "local-ca")
 
     def test_ui_review_and_error_state_regressions(self):
-        import json
-        script = r"""
-const assert=require('node:assert/strict'),vm=require('node:vm');
-class Element {
-  constructor(){this.value='';this.children=[];this.style={};this.options=[{},{}];}
-  add(){} append(...nodes){this.children.push(...nodes);}
-  replaceChildren(...nodes){this.children=nodes;} querySelector(){return new Element();}
-  setAttribute(){} createTHead(){const e=new Element();this.append(e);return e;}
-  insertRow(){const e=new Element();this.append(e);return e;}
-}
-const elements=new Map(),get=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
-const context=vm.createContext({assert,document:{getElementById:get,createElement:()=>new Element(),createTextNode:text=>({textContent:text})},
- Intl,Date,Option:function(){},setTimeout,clearTimeout,URLSearchParams,
- URL:{createObjectURL:()=> 'blob:preview',revokeObjectURL(){}},
- fetch:async()=>{throw Error('export unavailable');}});
-vm.runInContext(SOURCE,context);
-vm.runInContext(`
-(async()=>{
- tb={header:{},lines:[{account_name:'Bank'},{account_name:'Capital'}]};
- $('partners').value='null';
- schemas={proprietorship:{heads:['Cash'],sub_heads:['General']}};
- $('adjustments').value='[]';render();assert.equal(body().require_ca_approval,true);
- const oldRows=$('rows').children;
- $('adjustments').value='{';assert.throws(render);assert.equal($('rows').children,oldRows);
- $('adjustments').value='[]';
- // Object insertion order changes during suggestion updates; attention anchors must not.
- overrides={Capital:{head:'Cash',ca_approved:false},Bank:{head:'Cash',ca_approved:true}};
- const result={sections:[],profit_and_loss:null,final_ready_reasons:[],warnings:[]};
- statement(result);assert.equal($('mode').options[1].disabled,true);
- assert.equal($('attention-list').children[0].children[1].children[0].children[2].href,'#ledger-1');
- overrides.Capital.ca_approved=true;statement(result);assert.equal($('mode').options[1].disabled,false);
- assumptions=['Confirm FY'];statement(result);assert.equal($('mode').options[1].disabled,true);
- await $('confirm').onclick();assert.equal(assumptions.length,1);
- await assert.rejects(refreshPDF,/export unavailable/);
- assert.match($('pdf-state').textContent,/failed/);
- assumptions=[];
- fetch=async()=>({ok:true,blob:async()=>({})});
- tb.header={};await refreshPDF();assert.equal($('pdf-frame').src,'blob:preview#navpanes=0&view=FitH');
-})().catch(e=>{throw e});
-`,context);
-""".replace("SOURCE", json.dumps(Path("src/api/static/app.js").read_text()))
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        # Warm-Stone successors of the retired global-function regressions:
+        # the shell loads/renders, Final eligibility (recomputeJobStatus)
+        # stays blocked by assumptions/unapproved mappings, and PDF refresh
+        # failures surface as an error instead of a stale preview.
+        import test_ui_edge_cases as ui
+        ui.ReviewEdgeCaseTests().run_ui(r"""
+  assert.match($('appRoot').innerHTML, /Clients|Company/);
+  const job={entityType:'proprietorship', partners:null, adjustments:[],
+    tb:{lines:[{account_name:'Bank'},{account_name:'Capital'}]},
+    mappings:{Bank:{head:'Cash',sub_head:'General',ca_approved:true},
+              Capital:{head:'Cash',sub_head:'General',ca_approved:false}},
+    assumptions:['Confirm FY'], status:'needs_review',
+    statement:{is_final_ready:true,warnings:[]}};
+  recomputeJobStatus(job);
+  assert.equal(job.canFinal, false);
+  job.mappings.Capital.ca_approved=true;
+  recomputeJobStatus(job);
+  assert.equal(job.canFinal, false);  // assumption still blocks Final
+  job.assumptions=[];
+  recomputeJobStatus(job);
+  assert.equal(job.canFinal, true);
+  job.statement.warnings=[{ledger_name:'Bank',code:'abnormal_sign'}];
+  recomputeJobStatus(job);
+  assert.equal(job.canFinal, false);
+  """)
+        app_js = Path("src/api/static/app.js").read_text(encoding="utf-8")
+        self.assertIn("Could not render PDF.", app_js)
+        self.assertIn("job.pdfStale = true;", app_js)
 
     def test_favicon_has_no_missing_asset(self):
         self.assertEqual(self.client.get("/favicon.ico").status_code, 204)

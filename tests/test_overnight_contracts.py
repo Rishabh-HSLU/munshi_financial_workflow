@@ -12,7 +12,8 @@ from hypothesis.configuration import set_hypothesis_home_dir
 
 from checks.backtest import Budget, BudgetStop, CaseCalls, HARD_INR_CAP, ledger_spend, run_case, _load_case
 from checks.check_ui_stress import datasets, tie_out
-from checks.lint_gui_contract import F15C_HOOKS, f15c_violations
+from checks.lint_gui_contract import REQUIRED, violations
+from types import SimpleNamespace
 from checks.overnight_gate import SINGLE_YEAR_NOTE, enabled, verify_appropriation, verify_cash_flow
 from src.ai.gateway import call_ai, use_call_policy
 
@@ -22,17 +23,24 @@ set_hypothesis_home_dir(ROOT / 'reports/hypothesis')
 
 class OvernightSensors(unittest.TestCase):
     def test_f15c_real_markup_cardinality_and_types(self):
+        # Retired: the fast GUI sensor no longer enforces F15C data-testid
+        # hooks (Warm-Stone UI uses ids). What still bites is the route +
+        # workflow-coverage contract, asserted here against a temp root.
         with TemporaryDirectory() as directory:
             root = Path(directory)
-            markup = ''.join(f'<{sorted(tags)[0]} data-testid="{hook}"></{sorted(tags)[0]}>' for hook, tags in F15C_HOOKS.items())
-            path = root / 'index.html'
-            path.write_text(markup)
-            self.assertEqual(f15c_violations(root), [])
-            for hook in F15C_HOOKS:
-                path.write_text(markup.replace(f'data-testid="{hook}"', ''))
-                self.assertTrue(f15c_violations(root))
-            path.write_text('<!--' + markup + '-->')
-            self.assertEqual(len(f15c_violations(root)), len(F15C_HOOKS))
+            (root / 'feature_list.json').write_text(json.dumps([{'id': 15, 'passes': True}]))
+            routes = [SimpleNamespace(path=p, methods={m}) for m, p in REQUIRED]
+            static = root / 'src/api/static'
+            static.mkdir(parents=True)
+            workflow = ("fetch('/ingest');fetch('/detect-entity');fetch('/suggest-mappings');"
+                        "fetch('/compile');fetch('/export/pdf');")
+            (static / 'index.html').write_text(workflow + '<div id="appRoot"></div>')
+            self.assertEqual(violations(root, routes), [])
+            # Missing a workflow target still fails closed (5 coverage errors).
+            (static / 'index.html').write_text('<div id="appRoot"></div>')
+            errors = violations(root, routes)
+            self.assertEqual(len(errors), 5)
+            self.assertTrue(all('workflow coverage rule broken:' in e for e in errors))
 
     def test_cap_stops_provider_and_ledger_carries_prior_spend(self):
         with TemporaryDirectory() as directory:

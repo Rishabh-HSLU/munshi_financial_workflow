@@ -20,6 +20,17 @@ from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 
 class BacktestRunnerTests(unittest.TestCase):
+    def setUp(self):
+        # Hermetic against a sourced .env: ambient AI_MODEL*/AI_BASE_URL*/
+        # AI_API_KEY* routing must not leak into deterministic budget/cost
+        # assertions (each test sets the routing it needs explicitly).
+        self._env_guard = patch.dict(os.environ)
+        self._env_guard.start()
+        self.addCleanup(self._env_guard.stop)
+        for key in list(os.environ):
+            if key.startswith(("AI_MODEL", "AI_BASE_URL", "AI_API_KEY")):
+                del os.environ[key]
+
     def test_case_outputs_are_replaced_and_periods_remain_flat(self):
         with TemporaryDirectory() as temporary, patch("checks.backtest.DRAFT_ROOT", Path(temporary)):
             root = Path(temporary)
@@ -48,6 +59,19 @@ class BacktestRunnerTests(unittest.TestCase):
             )):
                 run_case(root / "sample", mode="mock", budget=Budget(Decimal(0)))
             self.assertFalse((root / "sample").exists())
+
+    def test_gemini_flash_lite_has_verified_token_bound(self):
+        # Verified input limit 1,048,576 (Google Gemini API model docs);
+        # reservation is the exact Decimal worst case at the F3 output cap.
+        from checks.backtest import CONTEXT_LIMITS
+        self.assertEqual(CONTEXT_LIMITS["gemini-3.5-flash-lite"], 1_048_576)
+        budget = Budget(Decimal("50"))
+        CaseCalls("live", budget).before_request(
+            "gemini-3.5-flash-lite", Decimal("0.0003"), Decimal("0.0025"), Decimal(85),
+        )
+        expected = (Decimal(1_048_576) * Decimal("0.0003")
+                    + Decimal(8192) * Decimal("0.0025")) * Decimal(85) / 1000
+        self.assertEqual(budget.reserved, expected)
 
     def test_plus_reservation_fits_live_budget_and_block_is_attributed(self):
         budget = Budget(Decimal("50"))
