@@ -12,7 +12,7 @@
 
 # Recent Milestones
 
+- **2026-12-12 — Post-3B baseline and dev harness:** Baseline 20/28, original locks 16/16, ₹179.90 and 2093.91 s. Authorized TB001 correction to needs_ca_review in manifest and lock. Printed Dr ₹2298212201.62, Cr ₹2298212201.89, GT ₹2298212202.00. Parallel scan workers isolate ledgers and time native text separately. ./init.sh exit 0, 417 tests.
 - **2026-12-12 — Dev benchmark evidence:** Require all locked trials, enforce the review and manifest controls, reject crashes, and print per-PDF trial costs and times. Original 16 IDs remain mandatory. ./init.sh exit 0 (408 tests, mock F11 6/8 with two fixture_contract_error cases). The first live baseline process stopped after three PDFs. Its full restart is running on the original code and lock.
 - **2026-12-12 — Patch 3B + Warm-Stone CA Review Cockpit:** Fixed `null`/lone-side/contra-in-Dr cell parsing in `stage_b_solver.py`; wired Side-by-Side PDF + editable amber-highlighted CA Review Cockpit into the 2-page Warm-Stone UI.
 - **2026-12-12 — Patch 3A (LlamaParse Fast-Path + Identity Repair):** Added ₹0 HTML-table fast path and 503/timeout retries in `stage4_vision_extractors.py`, triple-locked 6-column identity repair in `stage_b_solver.py`, and `F.B.F.` regex fix; dev corpus rose 14/28 → 16/28 (`TB001` & `TB024clean` passed, zero crashes).
-- **2026-12-12 — Patch 3 (Tier-2 Cascade + 422 `review_draft`):** Wired `llamaparse-agentic` (`OCRia-1`) fallback (`STAGE_B_FALLBACK_EXTRACTOR=auto`), `build_review_draft()` on HTTP 422, and non-destructive 240-DPI flagged-row re-read.

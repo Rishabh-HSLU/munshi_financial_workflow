@@ -1,11 +1,11 @@
 {
   "version": 1,
   "count": 16,
-  "description": "16 currently verified passing/hard-reject PDFs: progress.txt post-Patch 3A baseline 16/28 = 28 PDFs minus the 12 listed remaining failures (TB002,TB007,TB010,TB011,TB012,TB025clean,TB027clean,TB028clean,TB029clean,TB030clean,TB031clean,TB033clean).",
+  "description": "16 original PDFs retained. TB001 corrected to review by authorization on 2026-12-12 because the page 4 control differs from both printed ledger sums.",
   "pdfs": {
     "TB001": {
-      "expected_outcome": "auto_verified",
-      "safe_end_state": "auto_verified"
+      "expected_outcome": "needs_ca_review",
+      "safe_end_state": "needs_ca_review"
     },
     "TB003": {
       "expected_outcome": "auto_verified",

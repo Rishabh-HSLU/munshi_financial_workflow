@@ -7,8 +7,9 @@
     {
       "id": "TB001",
       "file": "datasets/dev_corpus/digital_pdf/TB001.pdf",
-      "expected_outcome": "auto_verified",
-      "notes": ""
+      "expected_outcome": "needs_ca_review",
+      "notes": "Page 4 prints 2298212202 per side. Printed ledger amounts total Dr 2298212201.62 and Cr 2298212201.89 excluding handwritten notes. User-approved correction, 2026-12-12.",
+      "printed_total": "2298212202"
     },
     {
       "id": "TB002",

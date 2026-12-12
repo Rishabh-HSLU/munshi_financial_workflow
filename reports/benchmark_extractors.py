@@ -28,6 +28,7 @@ docs/references/LOOP_OBJECTIVES.md for Bucket A/B/C semantics).
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -35,6 +36,7 @@ from pathlib import Path
 import re
 import sys
 import time
+from tempfile import mkdtemp
 from typing import Any, Mapping, MutableMapping
 
 # Allow `uv run python reports/benchmark_extractors.py` (script dir on
@@ -325,7 +327,7 @@ def _print_pdf_results(trials: list[dict[str, Any]]) -> dict[str, int]:
     return counts
 
 
-def _run_one_extractor(
+def _run_trials(
     extractor: str,
     pdfs: list[Path],
     *,
@@ -333,20 +335,14 @@ def _run_one_extractor(
     ledger_path: Path,
     manifest: Mapping[str, Mapping[str, Any]] | None = None,
     no_cache: bool = False,
-) -> dict[str, Any]:
+) -> list[dict[str, Any]]:
     os.environ["STAGE_B_EXTRACTOR"] = extractor
     os.environ["AI_USAGE_LEDGER"] = str(ledger_path)
     os.environ["AI_PROVIDER"] = "live"
     if no_cache:
         apply_no_cache_env()
 
-    print(f"\n=== EXTRACTOR: {extractor} (pdfs={len(pdfs)}, k={k}, no_cache={no_cache}) ===")
-    print(f"{'PDF':<14} {'T':<3} {'Status':<13} {'Time':>6} {'Cost₹':>7} {'Leaves':>6} {'Route':<21} {'Detail'}")
-    print("-" * 112)
-
     trial_records: list[dict[str, Any]] = []
-    total_cost = Decimal("0")
-    total_time = 0.0
 
     for pdf in pdfs:
         stem = pdf.stem
@@ -430,8 +426,6 @@ def _run_one_extractor(
 
             elapsed = time.monotonic() - t0
             cost_inr, in_tok, out_tok = _read_ledger_cost_inr(ledger_path, start_lines)
-            total_cost += cost_inr
-            total_time += elapsed
 
             stage_a = meta.get("stage_a") if isinstance(meta.get("stage_a"), dict) else {}
             segs = stage_a.get("segments") if isinstance(stage_a, dict) else []
@@ -480,6 +474,75 @@ def _run_one_extractor(
                 }
             )
 
+    return trial_records
+
+
+def _parallel_trials(
+    extractor: str, pdfs: list[Path], *, jobs: int, k: int, ledger_path: Path,
+    manifest: Mapping[str, Mapping[str, Any]] | None, no_cache: bool,
+) -> list[dict[str, Any]]:
+    """Time native-text candidates in isolation, then run scans in separate processes.
+
+    A process owns its environment, cache settings and usage ledger. Workers never
+    share in-memory OCR results. Keep unmerged ledgers if a run is interrupted.
+    """
+    import pymupdf
+
+    native, scanned = [], []
+    for pdf in pdfs:
+        with pymupdf.open(pdf) as doc:
+            visible = doc and any(t["type"] != 3 for t in doc[0].get_texttrace())
+            (native if visible else scanned).append(pdf)
+    records = _run_trials(extractor, native, k=k, ledger_path=ledger_path, manifest=manifest, no_cache=no_cache)
+    if not scanned:
+        return records
+    folder = Path(mkdtemp(prefix="benchmark-", dir=ledger_path.parent))
+    with ProcessPoolExecutor(max_workers=jobs) as pool:
+        futures = {}
+        for i, pdf in enumerate(sorted(scanned, key=lambda item: item.stat().st_size, reverse=True)):
+            worker_ledger = folder / f"worker-{i}.jsonl"
+            future = pool.submit(
+                _run_trials, extractor, [pdf], k=k, ledger_path=worker_ledger, manifest=manifest, no_cache=no_cache,
+            )
+            futures[future] = worker_ledger
+        for future in as_completed(futures):
+            rows = future.result()
+            records.extend(rows)
+            worker_ledger = futures[future]
+            if worker_ledger.exists():
+                with ledger_path.open("ab") as combined:
+                    combined.write(worker_ledger.read_bytes())
+                worker_ledger.unlink()
+    folder.rmdir()
+    return sorted(records, key=lambda row: (row["id"], row["trial"]))
+
+
+def _run_one_extractor(
+    extractor: str,
+    pdfs: list[Path],
+    *,
+    k: int,
+    ledger_path: Path,
+    manifest: Mapping[str, Mapping[str, Any]] | None = None,
+    no_cache: bool = False,
+    jobs: int = 1,
+) -> dict[str, Any]:
+    print(f"\n=== EXTRACTOR: {extractor} (pdfs={len(pdfs)}, k={k}, no_cache={no_cache}) ===")
+    print(f"{'PDF':<14} {'T':<3} {'Status':<13} {'Time':>6} {'Cost₹':>7} {'Leaves':>6} {'Route':<21} {'Detail'}")
+    print("-" * 112)
+
+    start = time.monotonic()
+    if jobs > 1:
+        trial_records = _parallel_trials(
+            extractor, pdfs, jobs=jobs, k=k, ledger_path=ledger_path, manifest=manifest, no_cache=no_cache,
+        )
+    else:
+        trial_records = _run_trials(
+            extractor, pdfs, k=k, ledger_path=ledger_path, manifest=manifest, no_cache=no_cache,
+        )
+    elapsed = time.monotonic() - start
+    total_time = sum(r["elapsed_s"] for r in trial_records)
+    total_cost = sum((Decimal(r["cost_inr"]) for r in trial_records), Decimal(0))
     pass_at_1, _ = compute_task_pass_k(trial_records, 1)
     pass_at_k, _ = compute_task_pass_k(trial_records, k)
     pass_pow_k, _ = compute_task_pass_pow_k(trial_records, k)
@@ -516,6 +579,8 @@ def _run_one_extractor(
         "pass_at_1": pass_at_1,
         "pass_at_k": pass_at_k,
         "pass_pow_k": pass_pow_k,
+        "jobs": jobs,
+        "wall_time_s": round(elapsed, 2),
         "total_time_s": round(total_time, 2),
         "total_cost_inr": str(total_cost),
         "safe_end_state_counts": safe_counts,
@@ -534,6 +599,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="gemini-3.5-flash-lite",
         help="Comma-separated extractor names (e.g. gemini-3.5-flash-lite,cohere-vision,gemini-3.8-flash).",
     )
+    parser.add_argument("--jobs", type=int, default=1, help="Independent PDF workers with separate ledgers and serial timing of native-text candidates.")
     parser.add_argument("--k", type=int, default=1, help="Trials per PDF per extractor for pass@k and pass^k.")
     parser.add_argument("--corpus-dir", type=Path, default=Path("datasets/dev_corpus"), help="Dev corpus directory.")
     parser.add_argument("--only", default="", help="Optional comma-separated PDF stems (e.g. TB001,TB004,TB009).")
@@ -594,8 +660,8 @@ def main() -> int:
         print(f"ERROR: No PDFs found in {args.corpus_dir} (filter={only_set})", file=sys.stderr)
         return 2
 
-    if args.k < 1:
-        print("ERROR: --k must be positive", file=sys.stderr)
+    if args.k < 1 or args.jobs < 1:
+        print("ERROR: --k and --jobs must be positive", file=sys.stderr)
         return 2
     if manifest and not only_set:
         found = {pdf.stem for pdf in pdfs}
@@ -611,7 +677,7 @@ def main() -> int:
 
     summaries = [
         _run_one_extractor(
-            ext, pdfs, k=args.k, ledger_path=ledger_path, manifest=manifest, no_cache=args.no_cache
+            ext, pdfs, k=args.k, ledger_path=ledger_path, manifest=manifest, no_cache=args.no_cache, jobs=args.jobs
         )
         for ext in extractors
     ]

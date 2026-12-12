@@ -242,7 +242,7 @@ class ManifestAttributionTest(unittest.TestCase):
         with (
             TemporaryDirectory() as tmp,
             patch.object(bench, "ingest_trial_balance", ingest),
-            patch.object(bench.time, "monotonic", side_effect=[0, 1, 2, 4, 5, 6]),
+            patch.object(bench.time, "monotonic", side_effect=[0, 0, 1, 2, 4, 5, 6, 6]),
         ):
             result = bench._run_one_extractor(
                 "fake", [Path("ledger.pdf")], k=3, ledger_path=Path(tmp) / "ledger.jsonl",
@@ -251,6 +251,35 @@ class ManifestAttributionTest(unittest.TestCase):
         self.assertEqual((result["digital_ok"], result["digital_pdfs"]), (0, 1))
         self.assertEqual(result["pass_pow_k"], 0)
         self.assertEqual(result["safe_pdfs"], 0)
+
+    def test_parallel_costs_are_isolated_and_merged_once(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        import pymupdf
+
+        def fake_trials(extractor, pdfs, *, ledger_path, **kwargs):
+            trials = []
+            for pdf in pdfs:
+                ledger_path.write_text(pdf.name + "\n")
+                trials.append({"id": pdf.stem, "trial": 1})
+            return trials
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.object(bench, "ProcessPoolExecutor", ThreadPoolExecutor),
+            patch.object(bench, "_run_trials", side_effect=fake_trials),
+        ):
+            paths = [Path(tmp) / name for name in ("scan-b.pdf", "digital.pdf", "scan-a.pdf")]
+            for pdf in paths:
+                with pymupdf.open() as doc:
+                    page = doc.new_page()
+                    if pdf.stem == "digital":
+                        page.insert_text((60, 60), "Trial balance")
+                    doc.save(pdf)
+            ledger = Path(tmp) / "ledger.jsonl"
+            trials = bench._parallel_trials("fake", paths, jobs=2, k=1, ledger_path=ledger, manifest=None, no_cache=True)
+            self.assertEqual(sorted(ledger.read_text().splitlines()), sorted(p.name for p in paths))
+            self.assertEqual([r["id"] for r in trials], sorted(p.stem for p in paths))
 
     def test_reject_bad_manifest_numbers(self):
         for fields in ({"printed_total": "oops"}, {"printed_total": "NaN"}, {"min_rows": "3"}):
