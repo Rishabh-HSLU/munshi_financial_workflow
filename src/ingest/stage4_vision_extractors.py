@@ -20,9 +20,12 @@ Design invariants:
 from __future__ import annotations
 
 import base64
+from collections.abc import Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from decimal import Decimal
+from html import unescape
 from html.parser import HTMLParser
 import io
 import os
@@ -34,15 +37,13 @@ from typing import Any, Callable, Iterator, Protocol
 from PIL import Image
 
 from src.ai import AIGatewayError, AIResponse, TableOCRError, call_ai, decode_json_response, parse_pdf_tables
-from src.ingest.stage_a_triage import DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise
+from src.ingest.stage_a_triage import (
+    DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise, _AS_ON_DATE_RE, _DATE_RANGE_RE, _extract_fy_range,
+)
 from src.ingest.stage_b_solver import (
     ExtractedRow, ExtractedTable, IdentityMismatch, apply_row_corrections,
     _has_any_closing, _has_comparative, parse_decimal_cell, StageBSolverError,
 )
-from src.ingest.stage_a_triage import _AS_ON_DATE_RE, _DATE_RANGE_RE, _extract_fy_range
-from decimal import Decimal
-from html import unescape
-from collections.abc import Sequence
 
 DEFAULT_RENDER_DPI = 180
 HIGH_RES_REPAIR_DPI = 240
@@ -156,6 +157,7 @@ class PageExtractionResult:
     model_name: str = ""
     latency_s: float = 0.0
     split_retries: int = 0
+    cell_rereads: tuple[tuple[str, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -585,6 +587,7 @@ def extract_segment_with_vision(
     source_doc_id: str = "",
     user_id: str = "system",
     dpi: int = DEFAULT_RENDER_DPI,
+    only_segment: bool = False,
     render_fn: Callable[..., Image.Image] = render_upright_page_image,
 ) -> SegmentExtractionResult:
     """Extract all pages of a Stage A Trial Balance segment into an ``ExtractedTable``."""
@@ -600,6 +603,7 @@ def extract_segment_with_vision(
         return _extract_segment_with_llamaparse(
             pdf_source,
             segment,
+            only_segment=only_segment,
             extractor_name=extractor_name,
             source_doc_id=source_doc_id,
             user_id=user_id,
@@ -902,9 +906,6 @@ class _SimpleHTMLTableParser(HTMLParser):
 
 
 _HTML_TAG = re.compile(r"<[^>]+>")
-# A clipped C/D/L is not an explicit Cr/Dr. Treat it only as a damaged tag,
-# never as evidence for either side. Uncropped Dr/Cr amounts are untouched.
-_CLIPPED_SUFFIX = re.compile(r"(?<=\d)\s*[cdl]\.?\s*$", re.I)
 
 
 def _preamble(md: str) -> str:
@@ -1050,6 +1051,11 @@ def _try_parse_llamaparse_html_page(
     starts_with_bf = False
 
     for tbl in parser.tables:
+        # A separate summary box after a printed total can use a different
+        # layout. The solver stops at the first total, so do not parse it
+        # as a continuation of the ledger.
+        if extracted_rows and extracted_rows[-1].row_kind == "grand_total":
+            break
         detected, data_start = _detect_html_table_layout(tbl)
         if detected is not None:
             active_layout = detected
@@ -1274,6 +1280,7 @@ def _extract_segment_with_llamaparse(
     *,
     extractor_name: str = "llamaparse-agentic",
     source_doc_id: str = "",
+    only_segment: bool = False,
     user_id: str = "system",
 ) -> SegmentExtractionResult:
     """Extract a Stage A segment using LlamaParse v2 (OCRia-1) + lightweight JSON structuring."""
@@ -1286,13 +1293,28 @@ def _extract_segment_with_llamaparse(
     t0 = time.perf_counter()
     tmp_path: Path | None = None
     try:
-        if isinstance(pdf_source, bytes):
+        upload = pdf_source
+        if only_segment:
+            import pymupdf
+
+            source = {"stream": pdf_source, "filetype": "pdf"} if isinstance(pdf_source, bytes) else {"filename": pdf_source}
+            with pymupdf.open(**source) as document:
+                document.select([n - 1 for n in segment.page_numbers])
+                upload = document.tobytes(garbage=3)
+
+        if isinstance(upload, bytes):
             with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tf:
-                tf.write(pdf_source)
+                tf.write(upload)
                 tmp_path = Path(tf.name)
             parsed_pages = parse_pdf_tables(tmp_path, backend="llamaparse", tier=tier)
         else:
             parsed_pages = parse_pdf_tables(pdf_source, backend="llamaparse", tier=tier)
+        if only_segment:
+            # The provider numbered the subset from one. Keep original page
+            # IDs for carry checks, row corrections and the review cockpit.
+            if [n for n, _ in parsed_pages] != list(range(1, len(segment.page_numbers) + 1)):
+                raise VisionExtractionError("Incomplete or unordered segment OCR")
+            parsed_pages = [(segment.page_numbers[n - 1], md) for n, md in parsed_pages]
     except TableOCRError as exc:
         raise VisionExtractionError(f"LlamaParse ({tier}) failed: {exc}") from exc
     finally:
@@ -1315,6 +1337,29 @@ def _extract_segment_with_llamaparse(
     total_out = 0
     total_lat = ocr_elapsed
     trunc_retries = 0
+
+    # Inspect all selected pages before attempting model-based structuring.
+    # A later integrity row is still authoritative if the first page has
+    # an unfamiliar layout or the structurer is unavailable.
+    for number in segment.page_numbers:
+        md = md_by_page.get(number, "")
+        if "difference" not in md.casefold():
+            continue
+        parser = _SimpleHTMLTableParser()
+        parser.feed(md)
+        for tbl in parser.tables:
+            for cells in tbl:
+                labels = (c[0].strip() for c in cells[:3] if not c[2])
+                opening = next((label for label in labels if re.fullmatch(
+                    r"difference\s+in\s+opening\s+balances?\s*[:.]?", label, re.I
+                )), None)
+                if opening:
+                    blocker = ExtractedRow(opening, number)
+                    return SegmentExtractionResult(
+                        ExtractedTable((blocker,), entity_name, fy_start, fy_end),
+                        (PageExtractionResult(number, (blocker,)),), extractor_name,
+                        f"llamaparse:{tier}", 0, 0, ocr_elapsed,
+                    )
 
     # Some scans serialize the label column separately from the amounts.
     # Never post a re-aligned row without a full multi-page control proof.
@@ -1362,6 +1407,12 @@ def _extract_segment_with_llamaparse(
         )
         if fast_res is not None:
             res = fast_res
+            if html_layout and html_layout[0] == "numbered" and len(segment.page_numbers) == 1:
+                from src.ingest.stage_b_voting import verify_coded_rows
+
+                parser = _SimpleHTMLTableParser()
+                parser.feed(md)
+                res = verify_coded_rows(pdf_source, res, parser.tables)
         else:
             res = _structure_markdown_page_with_ai(
                 md,

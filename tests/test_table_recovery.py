@@ -2,6 +2,11 @@
 
 from decimal import Decimal
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
+
+from src.ingest import stage4_vision_extractors as vision
+from src.engine.suspense_validator import OpeningDifferenceError
 
 from src.ingest.stage4_vision_extractors import _try_parse_llamaparse_html_page
 from src.ingest.stage_b_columns import recover_columns
@@ -110,3 +115,87 @@ class TableRecoveryTests(unittest.TestCase):
         pages = displaced()
         pages[0][1].insert(0, ["Brought Forward"])
         self.assertIsNone(recover_columns(pages))
+
+    def test_later_opening_block_does_not_depend_on_structurer(self):
+        pages = [(1, "bad layout"), (2, "<table><tr><td>Difference in Opening Balances</td></tr></table>")]
+        with (
+            patch.object(vision, "parse_pdf_tables", return_value=pages),
+            patch.object(vision, "_structure_markdown_page_with_ai", side_effect=AssertionError("unavailable")),
+        ):
+            result = vision._extract_segment_with_llamaparse(
+                "fake.pdf",
+                SimpleNamespace(
+                    page_numbers=(1, 2),
+                    entity_hint=None,
+                    fy_start=None,
+                    fy_end=None,
+                    starts_with_brought_forward=False,
+                ),
+            )
+        self.assertEqual(result.table.rows[0].page_number, 2)
+        with self.assertRaisesRegex(OpeningDifferenceError, "Difference in Opening"):
+            solve_extracted_table(result.table, source_doc_id="example")
+
+    def test_code_matched_rereads_need_both_group_and_grand_totals(self):
+        def make_table(*rows):
+            return (
+                "<table>"
+                + "".join("<tr>" + "".join(f"<td>{cell}</td>" for cell in row) + "</tr>" for row in rows)
+                + "</table>"
+            )
+
+        ledger = make_table(
+            ["Code", "Account Head", "Debit", "Credit"],
+            ["101", "Rent", "124.50", ""],
+            ["201", "Payable", "", "24.50"],
+            ["", "Total", "24.50", "24.50"],
+        )
+        for code, subtotal, total, expected in [
+            ("101", "24.50", "24.50", True),
+            ("102", "24.50", "24.50", False),
+            ("101", "24.51", "24.50", False),
+            ("101", "24.50", "24.51", False),
+        ]:
+            summary = make_table(["100", subtotal, ""], ["200", "", "24.50"], ["Total", total, "24.50"])
+            with (
+                patch.object(vision, "parse_pdf_tables", return_value=[(1, ledger + summary)]),
+                patch("src.ingest.stage_b_voting._read_lines", return_value=[f"{code} Rent 24.50"]),
+            ):
+                result = vision._extract_segment_with_llamaparse(
+                    "fake.pdf",
+                    SimpleNamespace(
+                        page_numbers=(1,),
+                        entity_hint=None,
+                        fy_start=None,
+                        fy_end=None,
+                        starts_with_brought_forward=False,
+                    ),
+                )
+            self.assertEqual(bool(result.pages[0].cell_rereads), expected)
+            self.assertEqual(result.table.rows[0].closing_dr, "24.50" if expected else "124.50")
+
+    def test_sliced_ocr_preserves_original_page_and_rejects_missing_page(self):
+        import pymupdf
+
+        md = "<table><tr><th>Particulars</th><th>Debit</th><th>Credit</th></tr><tr><td>Rent</td><td>42</td><td></td></tr></table>"
+        with pymupdf.open() as doc:
+            for _ in range(4):
+                doc.new_page()
+            pdf = doc.tobytes()
+        segment = SimpleNamespace(
+            page_numbers=(2, 3), entity_hint=None, fy_start=None, fy_end=None, starts_with_brought_forward=False
+        )
+
+        def parse(path, **kwargs):
+            with pymupdf.open(path) as uploaded:
+                self.assertEqual(len(uploaded), 2)
+            return [(1, md), (2, md)]
+
+        with patch.object(vision, "parse_pdf_tables", side_effect=parse):
+            result = vision._extract_segment_with_llamaparse(pdf, segment, only_segment=True)
+        self.assertEqual([r.page_number for r in result.table.rows], [2, 3])
+        with (
+            patch.object(vision, "parse_pdf_tables", return_value=[(1, md)]),
+            self.assertRaises(vision.VisionExtractionError),
+        ):
+            vision._extract_segment_with_llamaparse(pdf, segment, only_segment=True)

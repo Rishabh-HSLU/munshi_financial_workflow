@@ -1399,11 +1399,14 @@ def _ingest_pdf_stage_ab(
     if inference_metadata is not None:
         inference_metadata["stage_b"] = stage_b
 
-    def read_segment(name: str, render_dpi: int) -> SegmentExtractionResult:
+    def read_segment(name: str, render_dpi: int, *, only_segment: bool = False) -> SegmentExtractionResult:
         result = extract_segment_with_vision(
             target, triage, segment_index=seg_idx, extractor_name=name,
-            source_doc_id=resolved_doc_id, user_id=user_id or "system", dpi=render_dpi,
+            source_doc_id=resolved_doc_id, user_id=user_id or "system", dpi=render_dpi, only_segment=only_segment,
         )
+        for page in result.pages:
+            if page.cell_rereads:
+                stage_b.setdefault("cell_rereads", []).extend(page.cell_rereads)
         stage_b.setdefault("model", result.model_name)
         stage_b["input_tokens"] += result.total_input_tokens
         stage_b["output_tokens"] += result.total_output_tokens
@@ -1433,9 +1436,14 @@ def _ingest_pdf_stage_ab(
         alternate = "llamaparse-cost-effective" if fallback_name == "llamaparse-agentic" else None
         for tier, name in enumerate((extractor_name, fallback_name, alternate), start=1):
             if tier == 3:
-                if not name or not latest_table or not any(
+                # Both the primary and the markdown structurer may depend on
+                # the same unavailable model. An independent HTML layout can
+                # still be solved without any structuring calls.
+                missing = latest_table is None and stage_b.get("tier_2_extraction_failed")
+                signed = latest_table is not None and any(
                     row.tx_dr or row.tx_cr or row.opening for row in latest_table.rows
-                ):
+                )
+                if not name or not (missing or signed):
                     continue
                 stage_b["alternate_table_extractor"] = name
             if not name:
@@ -1476,6 +1484,18 @@ def _ingest_pdf_stage_ab(
                     return solved
             except VisionExtractionError:
                 stage_b["repair_extraction_failed"] = True
+
+        # Long mixed documents may contain similar tables for different
+        # periods. Give the OCR engine only the selected pages on the last
+        # attempt. Never combine rows from different statements.
+        if alternate and len(primary.page_numbers) < triage.total_pages and len(primary.page_numbers) > 1:
+            stage_b["segment_only_retry"] = True
+            try:
+                solved = try_solve(read_segment(fallback_name, HIGH_RES_REPAIR_DPI, only_segment=True).table)
+                if solved is not None:
+                    return solved
+            except VisionExtractionError as exc:
+                extraction_error = exc
 
         if best_failure is not None:
             latest_table, error = best_failure

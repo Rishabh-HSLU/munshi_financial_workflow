@@ -471,6 +471,15 @@ class ExtractionCascadeTests(unittest.TestCase):
         self.assertEqual(self.meta["stage_b"]["alternate_table_extractor"], "llamaparse-cost-effective")
         self.assertEqual(self.meta["stage_b"]["input_tokens"], 200)
 
+    def test_shared_provider_outage_can_use_independent_html(self):
+        self.extract.side_effect = [
+            stage4_repair.VisionExtractionError("HTTP 429"),
+            stage4_repair.VisionExtractionError("Structuring failed: HTTP 429"),
+            self.result(ExtractedRow("Bank", closing_dr="60"), ExtractedRow("Capital", closing_cr="60")),
+        ]
+        self.assertEqual(len(self.ingest().lines), 2)
+        self.assertEqual(self.extract.call_args.kwargs["extractor_name"], "llamaparse-cost-effective")
+
     def test_fallback_disabled_or_unavailable_rejects_without_fake_draft(self):
         for fallback, key in [("none", "configured"), ("auto", ""), ("primary", "configured")]:
             self.extract.reset_mock()

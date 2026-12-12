@@ -100,6 +100,7 @@ src/
 │   ├── stage_a_triage.py
 │   ├── stage_b_hierarchy.py
 │   ├── stage_b_columns.py
+│   ├── stage_b_voting.py
 │   ├── stage_b_solver.py
 │   └── stage4_vision_extractors.py
 └── schema.py
