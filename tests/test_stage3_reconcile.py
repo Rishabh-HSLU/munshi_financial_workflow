@@ -411,6 +411,24 @@ class Stage3ReconcileTests(unittest.TestCase):
         self.assertEqual(paisa_rep.flagged_boxes[0].kind, "subtotal_mismatch")
         self.assertEqual(paisa_rep.flagged_boxes[0].residual, Decimal("0.01"))
 
+        # 3b. Rounding drift in the detail is collapsed to the authoritative group only when
+        # the resulting roots tie out exactly against the printed Grand Total.
+        drift_geom, drift_schema = _make_pair_geometry(
+            [
+                ("Group A", "100.00", None, 40.0, "bold"),
+                ("Child A1", "60.00", None, 40.0, "regular"),
+                ("Child A2", "40.01", None, 40.0, "regular"),
+                ("Group B", None, "100.00", 40.0, "regular"),
+            ],
+            grand_total=("Grand Total", "100.00", "100.00"),
+        )
+        drift_tb = reconcile_stage3(drift_geom, drift_schema, source_doc_id="rounding-drift")
+        self.assertIsInstance(drift_tb, TrialBalance)
+        assert isinstance(drift_tb, TrialBalance)
+        self.assertEqual([l.account_name for l in drift_tb.lines], ["Group A", "Group B"])
+        self.assertEqual(sum(l.current_year_debit for l in drift_tb.lines),
+                         sum(l.current_year_credit for l in drift_tb.lines))
+
         # 4. OpeningDifferenceError takes precedence even with 0/blank/illegible earlier cells or inside child group
         od_geom = extract_document_geometry(FIXTURES / "opening_difference_trial_balance.xlsx")
         od_schema = map_column_schema(od_geom, allow_ai=False)

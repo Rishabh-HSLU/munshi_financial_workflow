@@ -125,11 +125,20 @@ def read_pdf_trial_balance(
     path = Path(path)
     policy = active_call_policy()
     offline = policy.mock if policy else os.getenv("AI_PROVIDER", "live").strip().lower() == "mock"
-    use_legacy = (call_ai is not _DEFAULT_CALL_AI or offline) and (
-        scanned_tally_layout is not None
-        or on_text_extracted is not None
-        or _legacy_hooks_patched()
-        or _is_legacy_mock_or_policy()
+    # A patched text/image hook can only be honoured by the legacy reader; without this
+    # a test that patches _extract_pages would silently fall through to the four-stage
+    # pipeline and read the real file instead of the injected pages.
+    legacy_text_image_hooks = (
+        _extract_pages is not _DEFAULT_EXTRACT_PAGES
+        or _render_page_images is not _DEFAULT_RENDER_PAGE_IMAGES
+    )
+    use_legacy = legacy_text_image_hooks or (
+        (call_ai is not _DEFAULT_CALL_AI or offline)
+        and (
+            scanned_tally_layout is not None
+            or on_text_extracted is not None
+            or _is_legacy_mock_or_policy()
+        )
     )
     if not use_legacy:
         if on_text_extracted is not None:

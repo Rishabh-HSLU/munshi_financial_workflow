@@ -9,6 +9,8 @@ import unittest
 from src.ingest.html_table_geometry import (
     _infer_parent_child_indents,
     _is_final_grand_total_row,
+    _is_hierarchy_skip_row,
+    _normalize_label_text,
     _normalize_shorthand_dr_cr,
     html_tables_to_geometry,
 )
@@ -61,6 +63,13 @@ class HTMLTableGeometryTests(unittest.TestCase):
             source_path="tb2.pdf",
         )
         self.assertEqual([p.page_number for p in geom2.pages], [1, 2])
+
+    def test_spaced_continuation_labels_are_hierarchy_furniture(self) -> None:
+        for label in ("C a r r i e d O v e r", "B r o u g h t F o r w a r d", "Carried Over", "Brought Forward"):
+            with self.subTest(label=label):
+                normalized = _normalize_label_text(label)
+                self.assertIn(normalized.replace(" ", "").casefold(), {"carriedover", "broughtforward"})
+                self.assertTrue(_is_hierarchy_skip_row([label, "100.00", "100.00", ""]))
 
     def test_final_grand_total_row_generalized_balanced_pair_and_exclusions(self) -> None:
         # Generalized total label with a balanced non-zero adjacent pair triggers cutoff.

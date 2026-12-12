@@ -28,7 +28,8 @@ _SPACED_LETTERS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
 _GRAND_TOTAL_RE = re.compile(r"^\s*(?:grand\s*total|total)\s*$", re.I)
 _TOTAL_LABEL_RE = re.compile(r"\btotals?\b|grandtotal", re.I)
 _CONTINUE_TOTAL_RE = re.compile(
-    r"\b(?:(?:brought|carried)(?:\s*/\s*carried)?\s+(?:forward|over)|page\s+total|sub\s*-?\s*total|b\s*/\s*f|c\s*/\s*[fo])\b",
+    r"\b(?:(?:brought|carried)(?:\s*/\s*carried)?\s+(?:forward|over)|broughtforward|carriedover|"
+    r"page\s+total|sub\s*-?\s*total|b\s*/\s*f|c\s*/\s*[fo])\b",
     re.I,
 )
 _NUMERIC_LIKE_RE = re.compile(r"^[+-]?[₹`(\s]*(?:INR\s*|Rs\.?\s*)?[\d,]+(?:\.\d+)?[\s)]*(?:Dr|Cr)?\.?$", re.I)

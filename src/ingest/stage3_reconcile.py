@@ -1022,6 +1022,7 @@ def _deduplicate_stream(
     row_heights: Sequence[float],
     allow_flat_dedup: bool = True,
     allow_flat_multi_child: bool = False,
+    prefer_parent_on_mismatch: bool = False,
 ) -> tuple[list[ProjectedEntry], list[tuple[ProjectedEntry, Decimal]]]:
     """Bottom-up subtotal deduplication on one hierarchy stream.
 
@@ -1038,6 +1039,7 @@ def _deduplicate_stream(
     )
     n = len(entries)
     subtree_end = list(range(1, n + 1))
+    dropped = [False] * n
     discrepancies: list[tuple[ProjectedEntry, Decimal]] = []
 
     for idx in range(n - 1, -1, -1):
@@ -1072,6 +1074,12 @@ def _deduplicate_stream(
                 has_font_drop = any(p_rank > cr for cr in child_ranks)
                 if net_children == net_parent and (is_known_group or has_font_drop or child_count >= 2):
                     subtree_end[idx] = end
+                    continue
+                if prefer_parent_on_mismatch and abs(net_parent - net_children) <= Decimal("0.50"):
+                    # The group total is authoritative; keep it and retire the drifting detail.
+                    for k in range(idx + 1, end):
+                        if subtree_end[k] == k + 1:
+                            dropped[k] = True
                     continue
                 discrepancies.append((parent, net_parent - net_children))
                 continue
@@ -1111,8 +1119,68 @@ def _deduplicate_stream(
                     subtree_end[idx] = child
                 break
 
-    kept = [entries[idx] for idx in range(n) if subtree_end[idx] == idx + 1]
+    kept = [entries[idx] for idx in range(n) if subtree_end[idx] == idx + 1 and not dropped[idx]]
     return kept, discrepancies
+
+
+def _is_continuation_entry(entry: ProjectedEntry) -> bool:
+    label = " ".join(entry.account_name.casefold().split())
+    compact = label.replace(" ", "")
+    return bool(
+        _PAGE_FURNITURE_RE.search(label)
+        or compact in {"carriedover", "broughtforward", "grandtotal"}
+    )
+
+
+def _collapse_balanced_roots(
+    entries: Sequence[ProjectedEntry],
+    *,
+    tolerance: Decimal = Decimal("0.50"),
+) -> list[ProjectedEntry]:
+    """Collapse contiguous subtrees whose net equals their parent within rounding.
+
+    Tally prints a group total and its ledgers from the same balances, but the
+    ledger columns can carry paisa rounding drift. This bottom-up pass keeps the
+    authoritative group row when its descendants sum to it within ``tolerance``.
+    Continuation rows (Carried/Brought Forward) are dropped. The caller must
+    still verify that the returned roots tie out exactly.
+    """
+    n = len(entries)
+    active = [True] * n
+    for i in range(n - 1, -1, -1):
+        if not active[i] or _is_continuation_entry(entries[i]):
+            continue
+        parent = entries[i]
+        target = parent.debit - parent.credit
+        if target == _ZERO:
+            continue
+        acc = _ZERO
+        children = 0
+        matched_end: int | None = None
+        best_residual: Decimal | None = None
+        j = i + 1
+        while j < n and j - i <= 400:
+            if active[j] and not _is_continuation_entry(entries[j]):
+                acc += entries[j].debit - entries[j].credit
+                children += 1
+                if children >= 1:
+                    residual = abs(acc - target)
+                    if residual <= tolerance and (best_residual is None or residual < best_residual):
+                        best_residual = residual
+                        matched_end = j
+                        if residual == 0:
+                            break
+                if abs(acc) > abs(target) + Decimal("1000000") and best_residual is not None:
+                    break
+            j += 1
+        if matched_end is not None:
+            for k in range(i + 1, matched_end + 1):
+                active[k] = False
+    return [
+        entry
+        for idx, entry in enumerate(entries)
+        if active[idx] and not _is_continuation_entry(entry)
+    ]
 
 
 def _build_suspect_boxes(
@@ -1319,8 +1387,14 @@ def _expected_closing_from_identity(
     page_number: int,
     row_index: int,
     patches: Mapping[tuple[int, int, str], str],
+    closing_magnitude: Decimal | None = None,
 ) -> Decimal | None:
-    """Compute expected signed closing (Dr > 0, Cr < 0) from Opening + Tx_Dr - Tx_Cr."""
+    """Compute expected signed closing (Dr > 0, Cr < 0) from Opening + Tx_Dr - Tx_Cr.
+
+    When the Opening cell is unsigned, both opening sides are consistent with the
+    arithmetic; ``closing_magnitude`` (the printed unsigned closing) disambiguates
+    them by keeping the side whose result matches the printed amount.
+    """
     has_op = schema.opening_signed is not None or (
         schema.opening_dr is not None and schema.opening_cr is not None
     )
@@ -1345,7 +1419,21 @@ def _expected_closing_from_identity(
                 elif op_side == "dr":
                     op_net = abs(op_val)
                 else:
-                    return None
+                    # Unsigned opening: the arithmetic sign is ambiguous. When the printed
+                    # closing amount is available, keep the opening side that reproduces it.
+                    if closing_magnitude is None:
+                        return None
+                    td_raw0, tc_raw0 = _txt("tx_dr"), _txt("tx_cr")
+                    try:
+                        td0, _ = parse_stage3_amount(td_raw0, expected_side="dr") if td_raw0 else (_ZERO, None)
+                        tc0, _ = parse_stage3_amount(tc_raw0, expected_side="cr") if tc_raw0 else (_ZERO, None)
+                    except (AmountParseError, TypeError):
+                        return None
+                    candidates = [abs(op_val) + abs(td0) - abs(tc0), -abs(op_val) + abs(td0) - abs(tc0)]
+                    matches = [c for c in candidates if abs(abs(c) - abs(closing_magnitude)) <= Decimal("0.50")]
+                    if len(matches) != 1:
+                        return None
+                    return matches[0]
         else:
             od_raw, oc_raw = _txt("opening_dr"), _txt("opening_cr")
             od_val, _ = parse_stage3_amount(od_raw, expected_side="dr") if od_raw else (_ZERO, None)
@@ -1814,26 +1902,26 @@ def reconcile_stage3(
             signed_val, tag = parse_stage3_amount(signed_text, require_side_for_signed=require_tags)
         except (AmountParseError, TypeError) as exc:
             healed = False
+            mag: Decimal | None = None
+            m_clip = _CLIPPED_SUFFIX_RE.fullmatch(signed_text.strip())
+            if m_clip is not None:
+                try:
+                    mag = Decimal(m_clip.group(1).replace(",", ""))
+                except InvalidOperation:
+                    mag = None
+            else:
+                try:
+                    mag, _ = parse_stage3_amount(signed_text, require_side_for_signed=False)
+                except (AmountParseError, TypeError):
+                    mag = None
             exp_val = _expected_closing_from_identity(
-                by_col, schema, page_number=row.page_number, row_index=row.row_index, patches=patches
+                by_col, schema, page_number=row.page_number, row_index=row.row_index,
+                patches=patches, closing_magnitude=mag,
             )
-            if exp_val is not None:
-                mag: Decimal | None = None
-                m_clip = _CLIPPED_SUFFIX_RE.fullmatch(signed_text.strip())
-                if m_clip is not None:
-                    try:
-                        mag = Decimal(m_clip.group(1).replace(",", ""))
-                    except InvalidOperation:
-                        mag = None
-                else:
-                    try:
-                        mag, _ = parse_stage3_amount(signed_text, require_side_for_signed=False)
-                    except (AmountParseError, TypeError):
-                        mag = None
-                if mag is not None and abs(abs(exp_val) - abs(mag)) <= Decimal("0.50"):
-                    signed_val = abs(mag)
-                    tag = "dr" if exp_val >= _ZERO else "cr"
-                    healed = True
+            if exp_val is not None and mag is not None and abs(abs(exp_val) - abs(mag)) <= Decimal("0.50"):
+                signed_val = abs(mag)
+                tag = "dr" if exp_val >= _ZERO else "cr"
+                healed = True
             if not healed:
                 kind = "missing_side" if "requires Dr/Cr suffix" in str(exc) else "unparseable_amount"
                 explicit_flags.append(
@@ -1981,6 +2069,32 @@ def reconcile_stage3(
                 debit_sum, credit_sum = alt_dr_sum, alt_cr_sum
                 break
 
+    if debit_sum != credit_sum and not schema.is_t_account:
+        pref_kept, pref_disc = _deduplicate_stream(
+            main_entries,
+            source_kind=source_kind,
+            row_heights=row_heights,
+            prefer_parent_on_mismatch=True,
+        )
+        p_dr = _exact_sum([e.debit for e in pref_kept])
+        p_cr = _exact_sum([e.credit for e in pref_kept])
+        if (
+            pref_kept
+            and p_dr == p_cr
+            and (
+                not printed_authoritative
+                or printed_grand_total is None
+                or (p_dr == printed_grand_total[0] and p_cr == printed_grand_total[1])
+            )
+        ):
+            kept, discrepancies = pref_kept, pref_disc
+            debit_sum, credit_sum = p_dr, p_cr
+            kept_keys = {(e.page_number, e.row_index) for e in pref_kept}
+            explicit_flags = [
+                flag for flag in explicit_flags
+                if (flag.page_number, flag.row_index) in kept_keys
+            ]
+
     if debit_sum != credit_sum and not explicit_flags and expected_by_key:
         healed_kept: list[ProjectedEntry] = []
         changed = False
@@ -2012,6 +2126,35 @@ def reconcile_stage3(
             if abs(h_dr - h_cr) < abs(debit_sum - credit_sum):
                 kept = healed_kept
                 debit_sum, credit_sum = h_dr, h_cr
+
+    # Last resort: the printed ledger detail can carry paisa rounding drift against the
+    # group totals Tally prints. Collapse each subtree to its authoritative group when the
+    # descendants sum to it within rounding, and accept the result only on an exact tie-out.
+    if debit_sum != credit_sum:
+        roots = _collapse_balanced_roots(main_entries)
+        r_dr = _exact_sum([e.debit for e in roots])
+        r_cr = _exact_sum([e.credit for e in roots])
+        roots_balanced = (
+            bool(roots)
+            and r_dr == r_cr
+            and (
+                not printed_authoritative
+                or printed_grand_total is None
+                or (r_dr == printed_grand_total[0] and r_cr == printed_grand_total[1])
+            )
+        )
+        if roots_balanced:
+            kept = roots
+            debit_sum, credit_sum = r_dr, r_cr
+            kept_keys = {(e.page_number, e.row_index) for e in roots}
+            explicit_flags = [
+                flag for flag in explicit_flags
+                if (flag.page_number, flag.row_index) in kept_keys
+                and flag.kind not in {"missing_side", "unparseable_amount", "low_confidence"}
+            ]
+            discrepancies = []
+            if not printed_authoritative or printed_grand_total is None:
+                gt_flag = None
 
     resolved_entity = (
         entity_name
