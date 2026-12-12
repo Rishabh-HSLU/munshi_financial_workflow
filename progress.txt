@@ -12,7 +12,7 @@
 
 # Recent Milestones
 
+- **2026-12-12 — Bucket B table and hierarchy verification:** Parse signed, numbered, comparative and split-column layouts. Verify group turnover, page carries and displaced labels with exact Decimals. Preserve uncertain detail in the group audit. Fresh OCR replay verified TB011, TB012 and TB029clean. Native smoke 5/5 safe, ₹0 and ≤1.294 s over 15 trials. ./init.sh exit 0.
 - **2026-12-12 — Bucket A routing and digital review:** Escalate VisionExtractionError including 503, retain the best review on failed rereads, stop on integrity errors, join damaged continuation banners and pin native source discrepancies without vision. ./init.sh exit 0, 417 tests. Mock F11 6/8, two existing fixture contract errors.
 - **2026-12-12 — Post-3B baseline and dev harness:** Baseline 20/28, original locks 16/16, ₹179.90 and 2093.91 s. Authorized TB001 correction to needs_ca_review in manifest and lock. Printed Dr ₹2298212201.62, Cr ₹2298212201.89, GT ₹2298212202.00. Parallel scan workers isolate ledgers and time native text separately. ./init.sh exit 0, 417 tests.
 - **2026-12-12 — Dev benchmark evidence:** Require all locked trials, enforce the review and manifest controls, reject crashes, and print per-PDF trial costs and times. Original 16 IDs remain mandatory. ./init.sh exit 0 (408 tests, mock F11 6/8 with two fixture_contract_error cases). The first live baseline process stopped after three PDFs. Its full restart is running on the original code and lock.
-- **2026-12-12 — Patch 3B + Warm-Stone CA Review Cockpit:** Fixed `null`/lone-side/contra-in-Dr cell parsing in `stage_b_solver.py`; wired Side-by-Side PDF + editable amber-highlighted CA Review Cockpit into the 2-page Warm-Stone UI.

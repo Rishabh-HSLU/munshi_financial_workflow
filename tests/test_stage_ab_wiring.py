@@ -461,6 +461,16 @@ class ExtractionCascadeTests(unittest.TestCase):
         self.assertTrue(self.meta["stage_b"]["tier_1_extraction_failed"])
         self.assertEqual(self.meta["stage_b"]["input_tokens"], 100)
 
+    def test_alternate_table_read_verifies_failed_turnover_layout(self):
+        self.extract.side_effect = [
+            stage4_repair.VisionExtractionError("HTTP 503"),
+            self.result(ExtractedRow("Bank", tx_dr="60", closing_dr="60")),
+            self.result(ExtractedRow("Bank", closing_dr="60"), ExtractedRow("Capital", closing_cr="60")),
+        ]
+        self.assertEqual(len(self.ingest().lines), 2)
+        self.assertEqual(self.meta["stage_b"]["alternate_table_extractor"], "llamaparse-cost-effective")
+        self.assertEqual(self.meta["stage_b"]["input_tokens"], 200)
+
     def test_fallback_disabled_or_unavailable_rejects_without_fake_draft(self):
         for fallback, key in [("none", "configured"), ("auto", ""), ("primary", "configured")]:
             self.extract.reset_mock()

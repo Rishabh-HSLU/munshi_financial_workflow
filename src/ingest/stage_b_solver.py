@@ -113,6 +113,7 @@ class ExtractedTable:
     fy_end: date | None = None
     printed_grand_total: tuple[str, str] | None = None
     starts_with_brought_forward: bool = False
+    column_proof: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -279,7 +280,10 @@ def _parse_closing(row: ExtractedRow) -> tuple[Decimal, Decimal, Decimal | None]
         return dr, cr, None
 
     if row.closing_signed is not None:
-        val, side, blank = parse_decimal_cell(row.closing_signed)
+        # A clipped single glyph is not a reliable Dr/Cr tag. Recover
+        # only if the unsigned amount uniquely matches the row identity.
+        raw = re.sub(r"(?<=\d)\s*[cdl]\.?$", "", row.closing_signed.strip(), flags=re.I)
+        val, side, blank = parse_decimal_cell(raw)
         if blank or val == _ZERO:
             return _ZERO, _ZERO, None
         if side == "dr":
@@ -413,6 +417,8 @@ def _recover_cropped_closing_sides(rows: list[_NormalizedRow]) -> list[_Normaliz
                 candidates.append("dr")
             elif net == -mag:
                 candidates.append("cr")
+        elif r.opening_unsigned_mag is None and (r.tx_dr or r.tx_cr) and abs(r.tx_dr - r.tx_cr) == mag:
+            candidates.append("dr" if r.tx_dr > r.tx_cr else "cr")
         elif r.opening_unsigned_mag is not None:
             # Both opening and closing Dr/Cr were cropped: test both opening signs; accept only unique match.
             for op_sign in (r.opening_unsigned_mag, -r.opening_unsigned_mag):
@@ -648,6 +654,7 @@ def solve_extracted_table(
     financial_year_start: date | None = None,
     financial_year_end: date | None = None,
     timestamp: datetime | None = None,
+    audit: dict | None = None,
 ) -> TrialBalance:
     """Deterministically validate, normalize, deduplicate, and tie out an extracted Trial Balance."""
     # Gate 1A: Truncated Trial Balance (page 1 starts with Brought Forward).
@@ -666,7 +673,7 @@ def solve_extracted_table(
     if not table.rows:
         raise StageBSolverError("Extracted Trial Balance contains zero rows")
 
-    # Step 2: Blank primary closing column -> promote comparative column if populated (e.g. TB025clean).
+    # Promote the comparative pair only for a blank primary period.
     use_comparative = not _has_any_closing(table.rows) and _has_comparative(table.rows)
 
     # Step 3: Strip headers/carry rows, check first-row Brought Forward, and truncate at closing Grand Total.
@@ -791,11 +798,57 @@ def solve_extracted_table(
         if abs(dr_check - printed_gt[0] * scale) < abs(dr_check - printed_gt[0]):
             printed_gt = (printed_gt[0] * scale, printed_gt[1] * scale)
 
+    # A signed-closing Tally statement prints the turnover pair in the
+    # footer. It controls the turnover, never the sum of closing balances.
+    tx_gt = None
+    carries = {}
+    for control in table.rows:
+        if control.row_kind not in ("bf", "cf", "grand_total", "total"):
+            continue
+        if control.row_kind in ("grand_total", "total"):
+            if control.tx_dr and control.tx_cr and not (control.closing_dr or control.closing_cr):
+                tx_gt = (parse_decimal_cell(control.tx_dr)[0], parse_decimal_cell(control.tx_cr)[0])
+            break
+        page = control.page_number - int(control.row_kind == "bf")
+        if control.tx_dr and control.tx_cr and control.opening:
+            op, unsigned = _parse_opening(control)
+            if unsigned or op is None:
+                continue
+            td, tc = parse_decimal_cell(control.tx_dr)[0], parse_decimal_cell(control.tx_cr)[0]
+            dr, cr, mag = _parse_closing(control)
+            balance = op + td - tc
+            if (mag is None and dr - cr != balance) or (mag is not None and mag != abs(balance)):
+                continue
+            values = (op, td, tc, balance)
+        elif control.closing_dr or control.closing_cr:
+            dr, cr, _ = _parse_closing(control)
+            values = (dr, cr)
+        else:
+            continue
+        if page in carries and carries[page] != values:
+            raise StageBSolverError("Conflicting brought and carried balances")
+        carries[page] = values
+
     # Step 6: Recover cropped Dr/Cr suffixes via Opening + Tx Dr - Tx Cr = Closing.
     normalized = _recover_cropped_closing_sides(normalized)
 
-    # Step 7: Bottom-up Tally tree deduplication + targeted subtree-only rounding fallback.
-    leaves, drifting_subtrees = _deduplicate_tree_with_drift_tracking(normalized)
+    # Prefer a control-proven hierarchy to heuristic indentation. Keep
+    # supporting detail for any group printed net of opposing children.
+    proven = None
+    if tx_gt or (printed_gt and carries):
+        from src.ingest.stage_b_hierarchy import resolve_hierarchy
+
+        proven = resolve_hierarchy(normalized, printed_gt=printed_gt, tx_gt=tx_gt, carries=carries)
+    if table.column_proof:
+        # Already reduced to verified entries. Do not remove matching amounts twice.
+        proven = (normalized, table.column_proof)
+    if proven:
+        leaves, proof = proven
+        drifting_subtrees = []
+        if audit is not None:
+            audit["hierarchy"] = proof
+    else:
+        leaves, drifting_subtrees = _deduplicate_tree_with_drift_tracking(normalized)
     if not leaves:
         raise StageBSolverError("No non-zero closing balance rows remained after tree deduplication")
 
@@ -803,15 +856,7 @@ def solve_extracted_table(
     credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
 
     def _matches_printed_gt(dr_s: Decimal, cr_s: Decimal, gt: tuple[Decimal, Decimal] | None) -> bool:
-        if gt is None:
-            return True
-        if dr_s == gt[0] and cr_s == gt[1]:
-            return True
-        # Whole-rupee rounded Grand Total display (e.g. municipal ERPs): allow <= ₹1.00 display
-        # rounding ONLY when ledger lines already balance exactly (dr_s == cr_s > 0).
-        if dr_s == cr_s and gt[0] == gt[1] and gt[0] == gt[0].to_integral_value():
-            return abs(dr_s - gt[0]) <= _MAX_SUBTREE_ROUNDING_DRIFT
-        return False
+        return gt is None or (dr_s, cr_s) == gt
 
     tied_out = debit_sum == credit_sum and debit_sum > _ZERO and _matches_printed_gt(debit_sum, credit_sum, printed_gt)
 

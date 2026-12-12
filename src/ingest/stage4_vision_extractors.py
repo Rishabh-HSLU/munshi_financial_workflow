@@ -35,7 +35,14 @@ from PIL import Image
 
 from src.ai import AIGatewayError, AIResponse, TableOCRError, call_ai, decode_json_response, parse_pdf_tables
 from src.ingest.stage_a_triage import DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise
-from src.ingest.stage_b_solver import ExtractedRow, ExtractedTable, IdentityMismatch, apply_row_corrections
+from src.ingest.stage_b_solver import (
+    ExtractedRow, ExtractedTable, IdentityMismatch, apply_row_corrections,
+    _has_any_closing, _has_comparative, parse_decimal_cell, StageBSolverError,
+)
+from src.ingest.stage_a_triage import _AS_ON_DATE_RE, _DATE_RANGE_RE, _extract_fy_range
+from decimal import Decimal
+from html import unescape
+from collections.abc import Sequence
 
 DEFAULT_RENDER_DPI = 180
 HIGH_RES_REPAIR_DPI = 240
@@ -865,14 +872,14 @@ class _SimpleHTMLTableParser(HTMLParser):
             self._bold_depth += 1
             self._cur_cell_bold = True
         elif t == "br" and self._cur_cell_parts is not None:
-            self._cur_cell_parts.append(" ")
+            self._cur_cell_parts.append("\n")
 
     def handle_endtag(self, tag: str) -> None:
         t = tag.lower()
         if t in ("b", "strong") and self._bold_depth > 0:
             self._bold_depth -= 1
         elif t in ("td", "th") and self._cur_cell_parts is not None and self._cur_row is not None:
-            text = " ".join("".join(self._cur_cell_parts).split()).strip()
+            text = "\n".join(" ".join(line.split()) for line in "".join(self._cur_cell_parts).splitlines()).strip()
             self._cur_row.append((text, self._cur_cell_bold, self._cur_cell_is_th))
             self._cur_cell_parts = None
             self._cur_cell_bold = False
@@ -894,7 +901,87 @@ class _SimpleHTMLTableParser(HTMLParser):
             self._cur_cell_parts.append(data)
 
 
-_HTML_TOTAL_LABEL_RE = re.compile(r"^(?:grand\s+)?total\b", re.I)
+_HTML_TAG = re.compile(r"<[^>]+>")
+# A clipped C/D/L is not an explicit Cr/Dr. Treat it only as a damaged tag,
+# never as evidence for either side. Uncropped Dr/Cr amounts are untouched.
+_CLIPPED_SUFFIX = re.compile(r"(?<=\d)\s*[cdl]\.?\s*$", re.I)
+
+
+def _preamble(md: str) -> str:
+    pre = re.split(r"<tbody\b|<td\b", md, maxsplit=1, flags=re.I)[0]
+    return " ".join(unescape(_HTML_TAG.sub(" ", pre)).replace("*", "").split())
+
+
+def table_period(markdown_pages: Sequence[str], *, comparative: bool, prior: bool) -> tuple[date, date] | None:
+    """Prefer a period explicitly repeated in a signed table or a printed pair for a comparative table."""
+    periods = []
+    for md in markdown_pages:
+        header = _preamble(md)
+        if comparative:
+            pairs = _AS_ON_DATE_RE.findall(header)
+            if len(pairs) != 2:
+                continue
+            fy = _extract_fy_range(["As on " + pairs[int(prior)]])
+        else:
+            if prior:
+                return None
+            ranges = {m.group() for m in _DATE_RANGE_RE.finditer(header)}
+            if len(ranges) != 1:
+                continue
+            fy = _extract_fy_range([ranges.pop()])
+        if fy[0] and fy[1]:
+            periods.append(fy)
+    if len(set(periods)) != 1 or (not comparative and len(periods) < 2):
+        return None
+    return periods[0]
+
+
+def _amount(raw: str) -> Decimal:
+    number, _, blank = parse_decimal_cell(raw)
+    return Decimal("0") if blank else abs(number)
+
+
+def _key(text: str) -> str:
+    return "".join(c for c in text.casefold() if c.isalnum())
+
+
+def resolve_multiline_label(text: str, values: Sequence[str], page_words: Sequence[tuple]) -> str:
+    """Use an embedded word box only as a geometric corroborator for an OCR label.
+
+    Numeric values are still taken from the OCR table. Require a unique, exact
+    amount and same-baseline text match. Normal two-line wrapped labels are kept.
+    """
+    lines = [t.strip() for t in text.split("\n") if t.strip()]
+    whole = " ".join(lines)
+    if len(lines) < 3 or not page_words:
+        return whole
+    amounts = {_amount(v) for v in values}
+    amounts.discard(Decimal(0))
+    if not amounts:
+        return whole
+    # Word tuples: (x0, y0, x1, y1, text, ...). Duplicate amounts are allowed
+    # only when one of their baselines names a supplied candidate.
+    norm = {_key(line):line for line in lines if _key(line)}
+    matches = set()
+    for x0,y0,_,y1,word,*_ in page_words:
+        try:
+            if _amount(word) not in amounts:
+                continue
+        except StageBSolverError:
+            continue
+        baseline = (y0+y1)/2
+        neighbouring = sorted(
+            (x, chunk) for x,ya,xb,yb,chunk,*_ in page_words
+            if xb < x0 and abs((ya+yb)/2-baseline) < 0.45 * min(yb-ya, y1-y0)
+        )
+        key = _key(" ".join(chunk for _,chunk in neighbouring))
+        if key in norm:
+            matches.add(norm[key])
+    return matches.pop() if len(matches) == 1 else whole
+
+
+
+_HTML_TOTAL_LABEL_RE = re.compile(r"^(?:grand|overall)?(?:total|toatl)$", re.I)
 _HTML_NUMERIC_RE = re.compile(r"\d")
 
 
@@ -905,63 +992,36 @@ def _detect_html_table_layout(
 
     Returns ``((layout_kind, col_indices) | None, data_start_index)``.
     """
-    header_texts: list[list[str]] = []
-    data_start = 0
-    for idx, row in enumerate(rows[:4]):
-        cells = [c[0] for c in row]
-        low = " ".join(cells).lower()
-        has_header_kw = any(
-            kw in low
-            for kw in (
-                "particulars",
-                "account head",
-                "account code",
-                "opening balance",
-                "net balance",
-                "closing balance",
-                "actuals",
-                "transactions",
-                "debit",
-                "credit",
-            )
-        )
-        has_big_num = any(re.search(r"\d{3,}", c) for c in cells)
-        if has_header_kw and not has_big_num:
-            header_texts.append(cells)
-            data_start = idx + 1
-        else:
+    header = []
+    start = 0
+    for index, row in enumerate(rows[:6]):
+        text = " ".join(" ".join(c[0] for c in row).lower().split())
+        if not header and len(row) == 1 and not re.search(r"\d{3}", text):
+            continue
+        if not re.search(r"particulars|account head|opening balance|net balance|closing balance|actuals|transactions|debit|credit", text):
             break
-
-    if not header_texts:
+        if any(re.search(r"\d{3,}", c[0]) for c in row) and not all(c[2] for c in row) and "particulars" not in text:
+            break
+        header.append(text)
+        start = index + 1
+    if not header:
         return None, 0
-
-    top = header_texts[0]
-    low_all = " ".join(" ".join(r) for r in header_texts).lower()
-
-    # 9-col municipal: S.No | Account Code | Account Head Name | O_Dr | O_Cr | Tx_Dr | Tx_Cr | Cl_Dr | Cl_Cr
-    if (
-        "opening balance" in low_all
-        and ("actuals" in low_all or "transactions" in low_all)
-        and ("net balance" in low_all or "closing balance" in low_all)
-    ):
-        if any("s.no" in c.lower() or "sl" in c.lower() or "sr." in c.lower() for c in top):
-            return ("9col", {"name": 2, "o_dr": 3, "o_cr": 4, "t_dr": 5, "t_cr": 6, "c_dr": 7, "c_cr": 8}), data_start
-        if any("account code" in c.lower() for c in top):
-            return ("8col", {"name": 1, "o_dr": 2, "o_cr": 3, "t_dr": 4, "t_cr": 5, "c_dr": 6, "c_cr": 7}), data_start
-        # 5-col Tally: Particulars | Opening | Tx Dr | Tx Cr | Closing
-        if any("particulars" in c.lower() for c in top):
-            return ("5col_tally", {"name": 0, "op": 1, "t_dr": 2, "t_cr": 3, "cl_signed": 4}), data_start
-
-    # 4-col numbered: Sr. No. | Particulars | Debit | Credit
-    if (
-        any("sr." in c.lower() or "s.no" in c.lower() or "sl" in c.lower() for c in top)
-        and "debit" in low_all
-        and "credit" in low_all
-        and "opening balance" not in low_all
-    ):
-        return ("4col_sr", {"name": 1, "c_dr": 2, "c_cr": 3}), data_start
-
-    return None, data_start
+    joined = " ".join(header)
+    width = max((len(r) for r in rows[start:start + 6]), default=0)
+    if "opening balance" in joined and ("actuals" in joined or "transactions" in joined):
+        if width in (8, 9) and ("net balance" in joined or "closing balance" in joined):
+            fields = ("name", "o_dr", "o_cr", "t_dr", "t_cr", "c_dr", "c_cr")
+            return (f"{width}col", {key: width - 7 + n for n, key in enumerate(fields)}), start
+        if width == 5 and "closing balance" in joined:
+            return ("5col_tally", {"name": 0, "op": 1, "t_dr": 2, "t_cr": 3, "cl_signed": 4}), start
+    if "debit" in joined and "credit" in joined and "opening" not in joined:
+        if width == 5 and joined.count("credit") == 2:
+            return ("comparative", {"name": 0, "c_dr": 1, "c_cr": 2, "prior_dr": 3, "prior_cr": 4}), start
+        if width == 3 and "particulars" in joined:
+            return ("pair", {"name": 0, "c_dr": 1, "c_cr": 2}), start
+        if width in (4, 5) and ("account head" in joined or "particulars" in joined):
+            return ("numbered", {"name": 1, "c_dr": width - 2, "c_cr": width - 1}), start
+    return None, start
 
 
 def _try_parse_llamaparse_html_page(
@@ -969,6 +1029,7 @@ def _try_parse_llamaparse_html_page(
     *,
     page_number: int,
     inherited_layout: tuple[str, dict[str, int]] | None,
+    page_words: Sequence[tuple] = (),
 ) -> tuple[PageExtractionResult | None, tuple[str, dict[str, int]] | None]:
     """Deterministically parse clean LlamaParse HTML tables at ₹0 LLM cost.
 
@@ -995,84 +1056,66 @@ def _try_parse_llamaparse_html_page(
         if active_layout is None:
             return None, None
         kind, idx = active_layout
-        expected_min_cols = {"9col": 9, "8col": 8, "5col_tally": 5, "4col_sr": 4}.get(kind, 3)
-
-        for row in tbl[data_start:]:
+        width = max(idx.values()) + 1
+        for pos, row in enumerate(tbl[data_start:], data_start):
             cells = [c[0] for c in row]
-            if not any(cells):
+            if not any(cells) or cells == [str(i + 1) for i in range(width)]:
                 continue
-            is_bold = any(c[1] for c in row[:3])
-            first_nonempty = next((c for c in cells if c), "")
-            if not extracted_rows and _BF_ROW_RE.search(first_nonempty):
-                starts_with_bf = True
-                extracted_rows.append(
-                    ExtractedRow(account_name=first_nonempty, page_number=page_number, is_bold=is_bold, row_kind="bf")
-                )
-                continue
-
-            is_total = bool(
-                _HTML_TOTAL_LABEL_RE.match(cells[0])
-                or (len(cells) > 1 and _HTML_TOTAL_LABEL_RE.match(cells[1]))
-            )
-            if is_total:
+            label = next((c for c in cells[:idx["name"] + 1] if c and not c.isdigit()), "")
+            compact = re.sub(r"[\s:.]", "", label)
+            anonymous_total = (kind == "comparative" and pos == len(tbl) - 1 and not cells[0]
+                               and len(cells) == width and cells[-1] == cells[-2] and bool(cells[-1]))
+            if anonymous_total or _HTML_TOTAL_LABEL_RE.fullmatch(compact):
                 nums = [c for c in cells if _HTML_NUMERIC_RE.search(c)]
-                if kind in ("9col", "8col") and len(nums) >= 6:
+                if len(nums) < 2:
+                    return None, active_layout
+                if kind == "5col_tally":
+                    extracted_rows.append(ExtractedRow(
+                        "Grand Total", page_number, row_kind="grand_total", tx_dr=nums[-2], tx_cr=nums[-1],
+                    ))
+                elif kind == "comparative" and len(cells) == width:
+                    extracted_rows.append(ExtractedRow(
+                        "Grand Total", page_number, row_kind="grand_total",
+                        closing_dr=cells[1], closing_cr=cells[2], comparative_dr=cells[3], comparative_cr=cells[4],
+                    ))
+                else:
                     printed_gt = (nums[-2], nums[-1])
-                elif kind == "4col_sr" and len(nums) >= 2:
-                    printed_gt = (nums[-2], nums[-1])
-                extracted_rows.append(
-                    ExtractedRow(account_name="Grand Total", page_number=page_number, is_bold=True, row_kind="grand_total")
-                )
+                    extracted_rows.append(ExtractedRow(
+                        "Grand Total", page_number, row_kind="grand_total", closing_dr=nums[-2], closing_cr=nums[-1],
+                    ))
+                continue
+            if len(cells) != width:
+                if any(_HTML_NUMERIC_RE.search(c) for c in cells[1:]):
+                    return None, active_layout
                 continue
 
-            if len(cells) < expected_min_cols:
-                # Row width mismatch (e.g. merged/wrapped cells or non-TB footer) -> skip non-data
-                # for 9/8-col municipal tables, or abort fast-path for 5-col Tally if many rows fail.
-                if kind in ("9col", "8col"):
-                    continue
-                if kind == "5col_tally" and len(cells) < 5:
-                    # Group header row in Tally (only account name populated, empty numbers)
-                    if cells[0] and not any(_HTML_NUMERIC_RE.search(c) for c in cells[1:]):
-                        extracted_rows.append(
-                            ExtractedRow(account_name=cells[0], page_number=page_number, is_bold=True, row_kind="group")
-                        )
-                    continue
-                continue
-
-            def _cell(key: str, _idx=idx, _cells=cells) -> str | None:
-                pos = _idx.get(key)
-                if pos is None or pos >= len(_cells):
-                    return None
-                val = _cells[pos].strip()
-                return val if val else None
+            def _cell(key: str, columns=idx, values=cells) -> str | None:
+                return (values[columns[key]].strip() or None) if key in columns else None
 
             name = _cell("name")
             if not name:
+                if any(_HTML_NUMERIC_RE.search(c) for c in cells[1:]):
+                    return None, active_layout
                 continue
-            if _BF_ROW_RE.search(name):
-                if not extracted_rows:
-                    starts_with_bf = True
-                extracted_rows.append(
-                    ExtractedRow(account_name=name, page_number=page_number, is_bold=is_bold, row_kind="bf")
-                )
-                continue
-
-            extracted_rows.append(
-                ExtractedRow(
-                    account_name=name,
-                    page_number=page_number,
-                    is_bold=is_bold,
-                    row_kind="ledger",
-                    opening=_cell("op"),
-                    opening_dr=_cell("o_dr"),
-                    opening_cr=_cell("o_cr"),
-                    tx_dr=_cell("t_dr"),
-                    tx_cr=_cell("t_cr"),
-                    closing_dr=_cell("c_dr"),
-                    closing_cr=_cell("c_cr"),
-                    closing_signed=_cell("cl_signed"),
-                )
-            )
+            if kind == "comparative" and name.count("\n") >= 2:
+                try:
+                    name = resolve_multiline_label(name, cells[1:], page_words)
+                except StageBSolverError:
+                    return None, active_layout
+            name = " ".join(name.split())
+            kind_of_row = "ledger"
+            if _BF_ROW_RE.search(name) or compact.casefold() == "broughtforward":
+                kind_of_row = "bf"
+                starts_with_bf |= not extracted_rows
+            elif compact.casefold() in ("carriedover", "carriedforward", "c/f"):
+                kind_of_row = "cf"
+            extracted_rows.append(ExtractedRow(
+                account_name=name, page_number=page_number, is_bold=row[idx["name"]][1], row_kind=kind_of_row,
+                opening=(_cell("op") or "0") if "op" in idx else None,
+                opening_dr=_cell("o_dr"), opening_cr=_cell("o_cr"), tx_dr=_cell("t_dr"), tx_cr=_cell("t_cr"),
+                closing_dr=_cell("c_dr"), closing_cr=_cell("c_cr"), closing_signed=_cell("cl_signed"),
+                comparative_dr=_cell("prior_dr"), comparative_cr=_cell("prior_cr"),
+            ))
 
     if not extracted_rows:
         return None, active_layout
@@ -1273,15 +1316,49 @@ def _extract_segment_with_llamaparse(
     total_lat = ocr_elapsed
     trunc_retries = 0
 
+    # Some scans serialize the label column separately from the amounts.
+    # Never post a re-aligned row without a full multi-page control proof.
+    if len(segment.page_numbers) > 1 and any("rowspan" in md_by_page.get(n, "") for n in segment.page_numbers):
+        from src.ingest.stage_b_columns import recover_columns
+
+        raw_pages = []
+        for number in segment.page_numbers:
+            parser = _SimpleHTMLTableParser()
+            parser.feed(md_by_page.get(number, ""))
+            if len(parser.tables) != 1:
+                break
+            raw_pages.append((number, [[c[0] for c in r] for r in parser.tables[0]]))
+        else:
+            recovered = recover_columns(raw_pages)
+            if recovered:
+                rows, proof = recovered
+                period = table_period([md_by_page[n] for n in segment.page_numbers], comparative=False, prior=False)
+                if period:
+                    fy_start, fy_end = period
+                table = ExtractedTable(
+                    rows, entity_name, fy_start, fy_end, starts_with_brought_forward=starts_with_bf,
+                    column_proof=proof,
+                )
+                return SegmentExtractionResult(
+                    table, tuple(PageExtractionResult(n, tuple(r for r in rows if r.page_number == n))
+                                 for n in segment.page_numbers),
+                    extractor_name, f"llamaparse:{tier}", 0, 0, ocr_elapsed,
+                )
+
     html_layout: tuple[str, dict[str, int]] | None = None
     for pos, page_num in enumerate(segment.page_numbers):
         md = md_by_page.get(page_num, "")
         if not md.strip():
             raise VisionExtractionError(f"LlamaParse returned no content for requested page {page_num}")
+        page_words = ()
+        if md.count("<br") >= 2 and isinstance(pdf_source, (str, Path)) and Path(pdf_source).is_file():
+            import pymupdf
+            with pymupdf.open(pdf_source) as doc:
+                page_words = doc[page_num - 1].get_text("words")
         fast_res, html_layout = _try_parse_llamaparse_html_page(
             md,
             page_number=page_num,
-            inherited_layout=html_layout,
+            inherited_layout=html_layout, page_words=page_words,
         )
         if fast_res is not None:
             res = fast_res
@@ -1315,6 +1392,13 @@ def _extract_segment_with_llamaparse(
         if res.printed_grand_total is not None:
             printed_gt = res.printed_grand_total
 
+    comparative = _has_comparative(tuple(all_rows))
+    period = table_period(
+        [md_by_page[n] for n in segment.page_numbers],
+        comparative=comparative, prior=comparative and not _has_any_closing(tuple(all_rows)),
+    )
+    if period:
+        fy_start, fy_end = period
     table = ExtractedTable(
         rows=tuple(all_rows),
         entity_name=entity_name,

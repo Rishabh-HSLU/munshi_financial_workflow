@@ -1418,7 +1418,7 @@ def _ingest_pdf_stage_ab(
             return solve_extracted_table(
                 table, source_doc_id=resolved_doc_id, entity_name=entity_name,
                 financial_year_start=financial_year_start, financial_year_end=financial_year_end,
-                timestamp=timestamp,
+                timestamp=timestamp, audit=stage_b,
             )
         except TruncatedTrialBalanceError:
             # Integrity decisions are terminal even when a later tier detects them.
@@ -1430,7 +1430,14 @@ def _ingest_pdf_stage_ab(
 
     try:
         extraction_error = None
-        for tier, name in enumerate((extractor_name, fallback_name), start=1):
+        alternate = "llamaparse-cost-effective" if fallback_name == "llamaparse-agentic" else None
+        for tier, name in enumerate((extractor_name, fallback_name, alternate), start=1):
+            if tier == 3:
+                if not name or not latest_table or not any(
+                    row.tx_dr or row.tx_cr or row.opening for row in latest_table.rows
+                ):
+                    continue
+                stage_b["alternate_table_extractor"] = name
             if not name:
                 continue
             if tier == 2:
@@ -1446,7 +1453,7 @@ def _ingest_pdf_stage_ab(
             solved = try_solve(result.table)
             if solved is not None:
                 return solved
-            if tier == 2:
+            if tier >= 2:
                 continue
 
             mismatches = find_identity_mismatches(result.table)
