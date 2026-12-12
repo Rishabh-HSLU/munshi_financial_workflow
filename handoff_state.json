@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "checkpoint_commit": "5eaea84336374b61ae5a2a98eb9d4b88f8889fb1",
+  "autonomy_level": 2,
+  "global_invariants": [
+    {
+      "name": "exact_decimal_zero_float_money_paths",
+      "description": "No float() in money/accounting paths (src/engine, src/export, src/schema.py); amounts stay exact Decimals. Geometry code outside these paths is out of scope.",
+      "command": [
+        "{python}",
+        "-c",
+        "import pathlib,re,sys; roots=[pathlib.Path('src/engine'),pathlib.Path('src/export')]; files=[p for r in roots for p in r.rglob('*.py')]+[pathlib.Path('src/schema.py')]; bad=[f'{p}:{i}:{l.strip()}' for p in files if p.exists() for i,l in enumerate(p.read_text(encoding='utf-8').splitlines(),1) if re.search(r'\\bfloat\\s*\\(',l)]; print('\\n'.join(bad)); sys.exit(1 if bad else 0)"
+      ]
+    },
+    {
+      "name": "dev_regression_lock_present",
+      "description": "The dev regression lock must remain present and parseable with its locked PDF count.",
+      "command": [
+        "{python}",
+        "-c",
+        "import json,pathlib,sys; d=json.loads(pathlib.Path('reports/dev_regression_lock.json').read_text(encoding='utf-8')); sys.exit(0 if d.get('count',0)>=27 else 1)"
+      ]
+    }
+  ],
+  "regression_locks": {
+    "offline_tests_min_pass": 429,
+    "lock_file": "reports/dev_regression_lock.json",
+    "max_allowed_regressions": 0
+  },
+  "active_stage": {
+    "name": "harness_handoff_contract",
+    "failed_strategies": []
+  }
+}

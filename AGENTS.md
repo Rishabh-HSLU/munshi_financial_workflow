@@ -5,6 +5,7 @@
 AGENTS.md
 init.sh
 feature_list.json
+handoff_state.json
 progress.txt
 pyproject.toml
 uv.lock
@@ -55,7 +56,8 @@ checks/
 ├── statutory_gate.py
 ├── statutory_layout.py
 ├── statutory_pdf.py
-└── statutory_vectors.py
+├── statutory_vectors.py
+└── validate_handoff_state.py
 datasets/
 docs/
 └── references/
@@ -112,20 +114,20 @@ tests/
 ## Workflow
 - Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md): the shipped UI is the 2-page Warm-Stone dashboard/workspace with the 422 `review_draft` CA Review Cockpit (element-id shell, draggable split pane); the F15a/F15b/F15c and Phase 3 contracts there are gated-legibility history, while `checks/lint_gui_contract.py` is the fast offline contract. Catalog flags (`warm-stone-ui`, `patch3-422-ca-review`) track the shipped state.
 - Loop objectives (3 safe end-states, locked targets, Bucket A->B->C triage): [LOOP_OBJECTIVES.md](docs/references/LOOP_OBJECTIVES.md).
-- Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
+- Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` (see Handoff cadence below) syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.
-- `tests/` holds the unit suite (`test_*.py`, run by `unittest discover`) plus `tests/fixtures/`. Keep the map current for project directories, `checks/` modules, and `src/` modules.
-- Keep `.xlsx`, `.xls`, `.pdf`, and `.csv` fixtures under `tests/fixtures/`, external evaluation corpus/manifests under `datasets/` (`datasets/dev_corpus/` git-ignored), and generated artifacts (including `reports/ocr_cache/`) under git-ignored `reports/`, created on demand.
-- Keep visual templates in `docs/references/`. Export only to flat `reports/backtest_drafts/<case_id>/statement-YYYY-MM-DD.pdf/.xlsx/.csv` paths; clear the case folder before each run. The Output Hygiene Sensor checks before and after offline validation.
+- `tests/` holds the unit suite (`test_*.py`, run by `unittest discover`) plus `tests/fixtures/`. Keep the map current for project directories, `checks/` modules, and `src/` modules. Keep `.xlsx`, `.xls`, `.pdf`, and `.csv` fixtures under `tests/fixtures/`, external evaluation corpus/manifests under `datasets/` (`datasets/dev_corpus/` git-ignored), and generated artifacts (including `reports/ocr_cache/`) under git-ignored `reports/`, created on demand. Keep visual templates in `docs/references/`. Export only to flat `reports/backtest_drafts/<case_id>/statement-YYYY-MM-DD.pdf/.xlsx/.csv` paths; clear the case folder before each run. The Output Hygiene Sensor checks before and after offline validation.
+## Handoff & init cadence
+- `handoff_state.json` (root) is machine-checked by `checks/validate_handoff_state.py`: schema, regression lock (`reports/dev_regression_lock.json`), and global invariant commands fail closed. Never weaken it or its tests to pass.
+- `./init.sh --startup` first (uv/tooling + sync + handoff validator); `./init.sh --probe` after edits (Ruff + targeted invariant/smoke tests, <2s, no sync); `./init.sh --gate` or bare `./init.sh` before commit (full offline suite + all sensors; `--strict` args still pass through).
+- Stall Breaker: 2 consecutive flat `--probe` runs (same failure count, no reduction) = stop retrying that approach—record layer/nature/reason in `progress.txt` and change strategy or escalate; 3 identical failed retries = blocker, report and stop.
 ## Autonomy Level 2
 - Start from `reports/backtest_latest.json` and its linked traces under `reports/debug/`. Use `reports/backtest_mock.json` for the offline baseline and `tests/fixtures/backtest/README.md` for corpus details.
 - Diagnose from evidence and implement general fixes with deterministic regression tests. Keep backtest case IDs and entity and party names in fixtures or tests.
 - Run `./init.sh`, record evidence in `progress.txt`, and commit each verified fix before any live rerun.
-- Closure loop authorized from `abbfe90`: harness/docs first, then separate source commits; at most two live batches and INR 150 new Cohere spend, including F12 reservations.
-- Run live iterations only with explicit authorization. Respect per-run and total budget caps, including F12 reservations. Stop when the target gate is met, two consecutive live iterations show no progress, or the remaining budget cannot fund another iteration.
+- Closure loop authorized from `abbfe90`: harness/docs first, then separate source commits; at most two live batches and INR 150 new Cohere spend, including F12 reservations. Run live iterations only with explicit authorization. Respect per-run and total budget caps, including F12 reservations. Stop when the target gate is met, two consecutive live iterations show no progress, or the remaining budget cannot fund another iteration.
 ## Hard boundaries
-- Keep deterministic accounting and export code model-free. The engine never imports AI. Route provider calls through `src/ai/` and validate model output with deterministic rules.
-- F1 uses exact Decimals and equal debits and credits for each supplied period. Every ledger line carries a source ID and timezone-aware timestamp.
+- Keep deterministic accounting and export code model-free. The engine never imports AI. Route provider calls through `src/ai/` and validate model output with deterministic rules. F1 uses exact Decimals and equal debits and credits for each supplied period. Every ledger line carries a source ID and timezone-aware timestamp.
 - F2 and F3 retain leaf closing balances, skip headers, subtotals, and footers, and handle Indian number formats and Dr/Cr tags. F3 joins wrapped labels and tries Poppler text extraction before rendering pages for Vision fallback.
 - Active ingestion is Stage A+B: Stage A (`stage_a_triage.py`, `stage1_geometry.py`) is deterministic/₹0 triage and geometry; Stage B (`stage_b_solver.py`, `stage4_vision_extractors.py`, `stage4_repair.py`) is the exact-Decimal solver plus Tier-1/Tier-2 Vision cascade (Patch 3/3A/3B), emitting HTTP 422 `review_draft` (`needs_ca_review` | `hard_integrity_block`). Follow [the hybrid ingestion v2 spec](docs/references/hybrid_ingestion_v2.md) (top note points to Stage A+B) for `ingest-v2-stage1` through `ingest-v2-stage4`; Stage 1 & Stage 3 stay strictly AI/Cohere-free and `./init.sh` stays 100% offline.
 - Reject unreconciled opening differences in draft and final flows. Require a written purpose for every adjustment. Prove Assets = Liabilities + Equity for final statements and reconcile draft quarantine before export.
@@ -141,8 +143,6 @@ tests/
 ## Convergence and circuit breaker
 - For F14a/F14b, run `uv run python checks/check_convergence.py 14a` or `14b`; continue fixing until it exits 0 and rendered PNGs match `docs/references/` and the statutory blueprint. Do not stop after partial commits.
 - Commit harness changes separately before editing `src/`; the Sensor-Immutability Guard rejects mixed uncommitted changes.
-- Break the loop only when the exact same failing assertion repeats for three iterations with zero reduction in failure count; log its layer, nature, and reason in `progress.txt`. Live budget limits still apply.
-- Keep `progress.txt` under 45 lines: Current State and only four recent milestones.
+- Break the loop only when the exact same failing assertion repeats for three iterations with zero reduction in failure count; log its layer, nature, and reason in `progress.txt`. Live budget limits still apply. Keep `progress.txt` under 45 lines: Current State and only four recent milestones.
 - Fast craft loop: `uv run python checks/check_convergence.py 14a --entity company` (or `14b --entity partnership`); optional `--layout vertical|horizontal|default` narrows exports and retains all PDF pages as PNGs. Full pre-commit gate: run default `./init.sh`; fast previews never replace it.
-- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the shell gate; F15a/F15b passing enables their contracts automatically; `--strict-f15b-audit` and `--strict-f15c` preview pending subsets. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome.
-- `checks/run_ratchet_loop.sh` supports `--suite any_file_e2e`, an explicit `--budget INR`, and `--objective-queue`, which keeps a commit when `./init.sh` is green and either the suite score improves or a Phase 3 objective flips green without regressing the score.
+- Before human UI review, run `uv run python checks/check_ui_legibility.py` (installed `google-chrome`, mock provider). Use `--tb tests/fixtures/<workbook>.xlsx` to override the fixture and `--strict-f15a` to preview the shell gate; F15a/F15b passing enables their contracts automatically; `--strict-f15b-audit` and `--strict-f15c` preview pending subsets. Inspect `reports/ui_legibility/trace.json`, structured `http.jsonl`, and both PNGs. The full offline gate tests the sensor without launching Chrome. `checks/run_ratchet_loop.sh` supports `--suite any_file_e2e`, an explicit `--budget INR`, and `--objective-queue`, which keeps a commit when `./init.sh` is green and either the suite score improves or a Phase 3 objective flips green without regressing the score.

@@ -8,7 +8,7 @@
   - TB001's approved review exception covers a genuine source discrepancy. The OCR draft also includes handwritten amounts in the credit column. Check the flagged rows against the printed entries.
   - reports/loop_final_k3.json records the trials and ₹0.00 of gateway usage. External table OCR billing is separate. The fallback handled 66 trials with failed primary extractions.
 - **UI (`src/api/static/*`):** 2-page Warm-Stone institutional UI with draggable split-pane Side-by-Side PDF + CA Review Cockpit wired to 422 `review_draft`.
-- **Offline baseline (2026-12-12):** `./init.sh` 100% green (Ruff 0, all lint sensors pass, full `unittest discover` passing); `checks/backtest.py` carries the verified 1,048,576-token bound for `gemini-3.5-flash-lite`; stale F15/Phase-3 UI tests updated to the Warm-Stone + 422 cockpit contract; root `ai_usage.jsonl` moved to `reports/` and offline ledger pinned under `reports/`; `git stash list` empty. Keep `blind_holdout/` and `holdout_test/` strictly unread until final one-shot exam.
+- **Offline baseline (2026-12-12):** `./init.sh` 100% green (Ruff 0, all lint sensors pass, full `unittest discover` passing); machine-checked `handoff_state.json` + `checks/validate_handoff_state.py` and 3-mode `init.sh` (`--startup`/`--probe` <2s/`--gate`) landed, `src/` untouched; `checks/backtest.py` carries the verified 1,048,576-token bound for `gemini-3.5-flash-lite`; stale F15/Phase-3 UI tests updated to the Warm-Stone + 422 cockpit contract; root `ai_usage.jsonl` moved to `reports/` and offline ledger pinned under `reports/`; `git stash list` empty. Keep `blind_holdout/` and `holdout_test/` strictly unread until final one-shot exam.
 
 # Recent Milestones
 
