@@ -96,6 +96,8 @@ src/
 │   ├── stage3_reconcile.py
 │   ├── stage4_repair.py
 │   ├── html_table_geometry.py
+│   ├── stage_a_triage.py
+│   └── stage_b_solver.py
 └── schema.py
 tests/
 └── fixtures/

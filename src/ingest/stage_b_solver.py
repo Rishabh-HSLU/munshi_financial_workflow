@@ -1,0 +1,757 @@
+"""Stage B deterministic Decimal solver, identity recovery, Tally tree deduplication, and fail-closed gates (INR 0, strictly AI-free)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
+import re
+from typing import Literal
+
+from src.engine.suspense_validator import reject_opening_difference
+from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
+
+__all__ = [
+    "ExtractedRow",
+    "ExtractedTable",
+    "StageBSolverError",
+    "TruncatedTrialBalanceError",
+    "parse_decimal_cell",
+    "solve_extracted_table",
+]
+
+_ZERO = Decimal("0")
+_MAX_SUBTREE_ROUNDING_DRIFT = Decimal("1.00")
+_SCALE_CANDIDATES: tuple[Decimal, ...] = (
+    Decimal("1000"),       # Thousands
+    Decimal("100000"),     # Lakhs (1e5)
+    Decimal("10000000"),   # Crores (1e7)
+)
+
+RowKind = Literal["ledger", "group", "bf", "cf", "total", "grand_total", "header", "other"]
+Side = Literal["dr", "cr"]
+
+_DASH_TOKENS = frozenset({"", "-", "—", "–", "nil", "nil.", "n/a", "na"})
+_SCIENTIFIC_RE = re.compile(r"\d\s*[eE]\s*[+-]?\d")
+_CURRENCY_STRIP_RE = re.compile(r"^(?:INR|Rs\.?|₹)\s*|\s*(?:INR|Rs\.?|₹)$", re.I)
+_DR_CR_SUFFIX_RE = re.compile(r"^(.*?)(?<![A-Za-z])(Dr|Cr)\.?\s*$", re.I)
+_NUMERIC_BODY_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
+
+_BROUGHT_FORWARD_RE = re.compile(r"\b(?:brought\s+forward|b\s*/\s*f|b\s*/\s*o)\b", re.I)
+_CARRIED_FORWARD_RE = re.compile(
+    r"\b(?:carried\s+(?:forward|over)|c\s*/\s*f|c\s*/\s*o|page\s+total|continued|contd\.?)\b",
+    re.I,
+)
+_GRAND_TOTAL_LABEL_RE = re.compile(
+    r"\b(?:grand\s*t[oa]{2}tl|grand\s*total|over\s*all\s*total|grandtotal|overalltotal)\b|"
+    r"^\s*t[oa]{2}tl(?:\s+(?:debit|credit|dr|cr|closing|balance|balances|amount|rs\.?|inr))?\s*:?\s*$|"
+    r"^\s*total(?:\s+(?:debit|credit|dr|cr|closing|balance|balances|amount|rs\.?|inr))?(?:\s*\([^)]+\))?\s*:?\s*$",
+    re.I,
+)
+
+_TALLY_GROUPS = frozenset({
+    "branch/divisions", "branch / divisions", "capital account", "current assets",
+    "current liabilities", "direct expenses", "direct incomes", "fixed assets",
+    "indirect expenses", "indirect incomes", "investments", "loans (liability)",
+    "misc. expenses (asset)", "purchase accounts", "sales accounts", "suspense a/c",
+    "bank accounts", "bank od a/c", "bank occ a/c", "cash-in-hand", "deposits (asset)",
+    "duties & taxes", "loans & advances (asset)", "provisions", "reserves & surplus",
+    "secured loans", "stock-in-hand", "sundry creditors", "sundry debtors",
+    "unsecured loans", "sales",
+})
+
+
+class StageBSolverError(ValueError):
+    """Raised when Stage B deterministic solving fails closed."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        debit_sum: Decimal | None = None,
+        credit_sum: Decimal | None = None,
+        printed_grand_total: tuple[Decimal, Decimal] | None = None,
+    ) -> None:
+        self.debit_sum = debit_sum
+        self.credit_sum = credit_sum
+        self.printed_grand_total = printed_grand_total
+        super().__init__(message)
+
+
+class TruncatedTrialBalanceError(StageBSolverError):
+    """Raised when page 1 starts with Brought Forward (truncated Trial Balance)."""
+
+
+@dataclass(frozen=True)
+class ExtractedRow:
+    """Extractor-agnostic structured Trial Balance row passed into the Stage B solver."""
+
+    account_name: str
+    page_number: int = 1
+    indent_level: int | None = None
+    is_bold: bool = False
+    row_kind: RowKind = "ledger"
+    opening: str | None = None
+    opening_dr: str | None = None
+    opening_cr: str | None = None
+    tx_dr: str | None = None
+    tx_cr: str | None = None
+    closing_dr: str | None = None
+    closing_cr: str | None = None
+    closing_signed: str | None = None
+    comparative_dr: str | None = None
+    comparative_cr: str | None = None
+
+
+@dataclass(frozen=True)
+class ExtractedTable:
+    """Extractor-agnostic structured Trial Balance table."""
+
+    rows: tuple[ExtractedRow, ...]
+    entity_name: str | None = None
+    fy_start: date | None = None
+    fy_end: date | None = None
+    printed_grand_total: tuple[str, str] | None = None
+    starts_with_brought_forward: bool = False
+
+
+@dataclass(frozen=True)
+class _NormalizedRow:
+    name: str
+    page_number: int
+    indent_level: int | None
+    is_bold: bool
+    row_kind: RowKind
+    opening_signed: Decimal | None
+    opening_unsigned_mag: Decimal | None
+    tx_dr: Decimal
+    tx_cr: Decimal
+    closing_dr: Decimal
+    closing_cr: Decimal
+    closing_unsigned_mag: Decimal | None
+
+
+def parse_decimal_cell(
+    raw: object,
+    *,
+    expected_side: Side | None = None,
+) -> tuple[Decimal, Side | None, bool]:
+    """Parse an accounting cell into (signed_or_magnitude_decimal, explicit_side, is_blank).
+
+    - Rejects floats, NaN, Infinity, and scientific notation.
+    - Supports Indian/Western comma grouping, currency symbols, parentheses, +/- signs, and Dr/Cr suffixes.
+    - Handles redundant signs paired with Dr/Cr (e.g. '-500.00 Cr' -> magnitude 500.00, side 'cr').
+    - Rejects Dr/Cr suffix contradicting an explicit expected_side column (e.g. '100 Cr' in Debit col).
+    """
+    if raw is None:
+        return _ZERO, None, True
+    if isinstance(raw, float):
+        raise StageBSolverError("Float amounts are forbidden; pass exact Decimal strings")
+    if isinstance(raw, Decimal):
+        if not raw.is_finite():
+            raise StageBSolverError("Non-finite Decimal amount")
+        return raw, expected_side, False
+    if not isinstance(raw, str):
+        raise StageBSolverError(f"Unsupported amount cell type: {type(raw).__name__}")
+
+    text = raw.strip()
+    if text.lower() in _DASH_TOKENS:
+        return _ZERO, None, True
+    if _SCIENTIFIC_RE.search(text):
+        raise StageBSolverError(f"Scientific notation is forbidden in monetary cell: {raw!r}")
+
+    explicit_side: Side | None = None
+    m_side = _DR_CR_SUFFIX_RE.match(text)
+    if m_side:
+        text = m_side.group(1).strip()
+        explicit_side = "dr" if m_side.group(2).lower() == "dr" else "cr"
+
+    if expected_side is not None and explicit_side is not None and explicit_side != expected_side:
+        raise StageBSolverError(
+            f"Conflicting Dr/Cr suffix {explicit_side!r} inside {expected_side!r} column: {raw!r}"
+        )
+
+    text = _CURRENCY_STRIP_RE.sub("", text).strip()
+    is_paren_neg = text.startswith("(") and text.endswith(")")
+    if is_paren_neg:
+        text = text[1:-1].strip()
+    text = _CURRENCY_STRIP_RE.sub("", text).strip()
+
+    # Remove commas and internal grouping spaces.
+    compact = re.sub(r"[,\s]", "", text)
+    if compact.lower() in _DASH_TOKENS:
+        return _ZERO, explicit_side, True
+
+    if not _NUMERIC_BODY_RE.fullmatch(compact):
+        raise StageBSolverError(f"Unparseable monetary amount: {raw!r}")
+
+    try:
+        value = Decimal(compact)
+    except InvalidOperation as exc:
+        raise StageBSolverError(f"Invalid Decimal amount: {raw!r}") from exc
+    if not value.is_finite():
+        raise StageBSolverError(f"Non-finite Decimal amount: {raw!r}")
+
+    if is_paren_neg and value > _ZERO:
+        value = -value
+
+    # Redundant sign paired with explicit Dr/Cr (e.g. "-500.00 Cr" or "+500.00 Dr"):
+    # explicit Dr/Cr determines the side; magnitude is abs(value).
+    if explicit_side is not None:
+        return abs(value), explicit_side, False
+
+    if expected_side is not None:
+        return abs(value) if value >= _ZERO else value, expected_side, False
+
+    return value, None, False
+
+
+def _has_any_closing(rows: tuple[ExtractedRow, ...]) -> bool:
+    for r in rows:
+        if r.row_kind in ("header", "other", "bf", "cf", "total", "grand_total"):
+            continue
+        for field in (r.closing_dr, r.closing_cr, r.closing_signed):
+            if field is not None and str(field).strip().lower() not in _DASH_TOKENS:
+                return True
+    return False
+
+
+def _has_comparative(rows: tuple[ExtractedRow, ...]) -> bool:
+    count = 0
+    for r in rows:
+        if r.row_kind in ("header", "other", "bf", "cf", "total", "grand_total"):
+            continue
+        if (
+            (r.comparative_dr is not None and str(r.comparative_dr).strip().lower() not in _DASH_TOKENS)
+            or (r.comparative_cr is not None and str(r.comparative_cr).strip().lower() not in _DASH_TOKENS)
+        ):
+            count += 1
+    return count >= 2
+
+
+def _parse_opening(row: ExtractedRow) -> tuple[Decimal | None, Decimal | None]:
+    """Return (signed_opening_where_dr_pos_cr_neg, unsigned_magnitude_if_cropped)."""
+    if row.opening_dr is not None or row.opening_cr is not None:
+        dr, _, dr_blank = parse_decimal_cell(row.opening_dr, expected_side="dr")
+        cr, _, cr_blank = parse_decimal_cell(row.opening_cr, expected_side="cr")
+        if dr_blank and cr_blank:
+            return _ZERO, None
+        return abs(dr) - abs(cr), None
+
+    if row.opening is not None:
+        val, side, blank = parse_decimal_cell(row.opening)
+        if blank or val == _ZERO:
+            return _ZERO, None
+        if side == "dr":
+            return abs(val), None
+        if side == "cr":
+            return -abs(val), None
+        # No Dr/Cr suffix: if negative sign present, treat as signed Cr; else unsigned/ambiguous magnitude.
+        if val < _ZERO:
+            return val, None
+        return None, val
+
+    return None, None
+
+
+def _parse_closing(row: ExtractedRow) -> tuple[Decimal, Decimal, Decimal | None]:
+    """Return (closing_dr, closing_cr, unsigned_closing_mag_if_cropped)."""
+    if row.closing_dr is not None or row.closing_cr is not None:
+        dr, _, dr_blank = parse_decimal_cell(row.closing_dr, expected_side="dr")
+        cr, _, cr_blank = parse_decimal_cell(row.closing_cr, expected_side="cr")
+        if dr < _ZERO:
+            cr += abs(dr)
+            dr = _ZERO
+        if cr < _ZERO:
+            dr += abs(cr)
+            cr = _ZERO
+        return (_ZERO if dr_blank else dr), (_ZERO if cr_blank else cr), None
+
+    if row.closing_signed is not None:
+        val, side, blank = parse_decimal_cell(row.closing_signed)
+        if blank or val == _ZERO:
+            return _ZERO, _ZERO, None
+        if side == "dr":
+            return abs(val), _ZERO, None
+        if side == "cr":
+            return _ZERO, abs(val), None
+        if val < _ZERO:
+            return _ZERO, abs(val), None
+        # Unsigned positive closing without Dr/Cr (e.g. right-edge cropped scan) -> defer to identity recovery.
+        return _ZERO, _ZERO, val
+
+    return _ZERO, _ZERO, None
+
+
+def _detect_and_normalize_mixed_units(
+    rows: list[_NormalizedRow],
+) -> tuple[list[_NormalizedRow], Decimal]:
+    """Detect constant mixed-unit scaling (e.g. Opening/Tx in Rupees, Closing in Lakhs = 1e5)."""
+    best_scale = Decimal("1")
+    best_hits = 0
+
+    checkable = [
+        r for r in rows
+        if r.opening_signed is not None
+        and (r.closing_dr > _ZERO or r.closing_cr > _ZERO or (r.closing_unsigned_mag or _ZERO) > _ZERO)
+        and (r.opening_signed != _ZERO or r.tx_dr != _ZERO or r.tx_cr != _ZERO)
+    ]
+    if len(checkable) < 2:
+        return rows, Decimal("1")
+
+    # First check if scale == 1 already matches closely.
+    unit_hits = 0
+    for r in checkable:
+        expected = abs(r.opening_signed + r.tx_dr - r.tx_cr)
+        printed = r.closing_dr if r.closing_dr > _ZERO else (r.closing_cr if r.closing_cr > _ZERO else (r.closing_unsigned_mag or _ZERO))
+        if abs(expected - printed) <= Decimal("1.00"):
+            unit_hits += 1
+    if unit_hits * 2 >= len(checkable):
+        return rows, Decimal("1")
+
+    for scale in _SCALE_CANDIDATES:
+        # Allow 0.01 * scale rounding tolerance (2 decimal places in Lakhs = +/- 1,000 Rupees).
+        tol = Decimal("0.01") * scale
+        hits = 0
+        for r in checkable:
+            expected = abs(r.opening_signed + r.tx_dr - r.tx_cr)
+            printed = r.closing_dr if r.closing_dr > _ZERO else (r.closing_cr if r.closing_cr > _ZERO else (r.closing_unsigned_mag or _ZERO))
+            if abs(expected - printed * scale) <= tol:
+                hits += 1
+        if hits > best_hits:
+            best_hits = hits
+            best_scale = scale
+
+    if best_hits < 2 or best_hits * 5 < len(checkable) * 3:
+        return rows, Decimal("1")
+
+    # Normalize closing balances into exact Rupees.
+    # If Closing * scale already sums cleanly, use scaled closing; if rounding in Lakhs causes
+    # drift, replace each row's closing with the exact Rupee identity (verified within tol).
+    scaled_dr_sum = sum((r.closing_dr * best_scale for r in rows), _ZERO)
+    scaled_cr_sum = sum((r.closing_cr * best_scale for r in rows), _ZERO)
+    tol = Decimal("0.01") * best_scale
+    use_exact_identity = scaled_dr_sum != scaled_cr_sum
+
+    normalized: list[_NormalizedRow] = []
+    for r in rows:
+        if use_exact_identity and r.opening_signed is not None:
+            net = r.opening_signed + r.tx_dr - r.tx_cr
+            printed = r.closing_dr if r.closing_dr > _ZERO else (r.closing_cr if r.closing_cr > _ZERO else (r.closing_unsigned_mag or _ZERO))
+            if printed == _ZERO and net == _ZERO:
+                new_dr, new_cr = _ZERO, _ZERO
+            elif abs(abs(net) - printed * best_scale) <= tol:
+                new_dr, new_cr = (net, _ZERO) if net >= _ZERO else (_ZERO, abs(net))
+            else:
+                new_dr, new_cr = r.closing_dr * best_scale, r.closing_cr * best_scale
+            normalized.append(
+                _NormalizedRow(
+                    name=r.name,
+                    page_number=r.page_number,
+                    indent_level=r.indent_level,
+                    is_bold=r.is_bold,
+                    row_kind=r.row_kind,
+                    opening_signed=r.opening_signed,
+                    opening_unsigned_mag=r.opening_unsigned_mag,
+                    tx_dr=r.tx_dr,
+                    tx_cr=r.tx_cr,
+                    closing_dr=new_dr,
+                    closing_cr=new_cr,
+                    closing_unsigned_mag=None if (new_dr > _ZERO or new_cr > _ZERO) else (
+                        r.closing_unsigned_mag * best_scale if r.closing_unsigned_mag is not None else None
+                    ),
+                )
+            )
+        else:
+            normalized.append(
+                _NormalizedRow(
+                    name=r.name,
+                    page_number=r.page_number,
+                    indent_level=r.indent_level,
+                    is_bold=r.is_bold,
+                    row_kind=r.row_kind,
+                    opening_signed=r.opening_signed,
+                    opening_unsigned_mag=r.opening_unsigned_mag,
+                    tx_dr=r.tx_dr,
+                    tx_cr=r.tx_cr,
+                    closing_dr=r.closing_dr * best_scale,
+                    closing_cr=r.closing_cr * best_scale,
+                    closing_unsigned_mag=(
+                        r.closing_unsigned_mag * best_scale if r.closing_unsigned_mag is not None else None
+                    ),
+                )
+            )
+
+    return normalized, best_scale
+
+
+def _recover_cropped_closing_sides(rows: list[_NormalizedRow]) -> list[_NormalizedRow]:
+    """Recover right-edge cropped Dr/Cr suffixes deterministically via Opening + Tx Dr - Tx Cr = Closing."""
+    resolved: list[_NormalizedRow] = []
+    for r in rows:
+        if r.closing_unsigned_mag is None:
+            resolved.append(r)
+            continue
+
+        mag = r.closing_unsigned_mag
+        candidates: list[Side] = []
+
+        if r.opening_signed is not None:
+            net = r.opening_signed + r.tx_dr - r.tx_cr
+            if net == mag:
+                candidates.append("dr")
+            elif net == -mag:
+                candidates.append("cr")
+        elif r.opening_unsigned_mag is not None:
+            # Both opening and closing Dr/Cr were cropped: test both opening signs; accept only unique match.
+            for op_sign in (r.opening_unsigned_mag, -r.opening_unsigned_mag):
+                net = op_sign + r.tx_dr - r.tx_cr
+                if net == mag and "dr" not in candidates:
+                    candidates.append("dr")
+                elif net == -mag and "cr" not in candidates:
+                    candidates.append("cr")
+
+        if len(candidates) != 1:
+            raise StageBSolverError(
+                f"Cannot deterministically recover cropped Dr/Cr side for {r.name!r} "
+                f"(closing={mag}, opening={r.opening_signed or r.opening_unsigned_mag}, "
+                f"tx_dr={r.tx_dr}, tx_cr={r.tx_cr})"
+            )
+
+        dr, cr = (mag, _ZERO) if candidates[0] == "dr" else (_ZERO, mag)
+        resolved.append(
+            _NormalizedRow(
+                name=r.name,
+                page_number=r.page_number,
+                indent_level=r.indent_level,
+                is_bold=r.is_bold,
+                row_kind=r.row_kind,
+                opening_signed=r.opening_signed,
+                opening_unsigned_mag=r.opening_unsigned_mag,
+                tx_dr=r.tx_dr,
+                tx_cr=r.tx_cr,
+                closing_dr=dr,
+                closing_cr=cr,
+                closing_unsigned_mag=None,
+            )
+        )
+    return resolved
+
+
+def _is_group_candidate(row: _NormalizedRow) -> bool:
+    norm = " ".join(row.name.casefold().split())
+    return row.row_kind == "group" or row.is_bold or norm in _TALLY_GROUPS
+
+
+def _deduplicate_tree_with_drift_tracking(
+    rows: list[_NormalizedRow],
+) -> tuple[list[_NormalizedRow], list[tuple[int, int, Decimal]]]:
+    """Bottom-up Tally tree deduplication.
+
+    - Bold rows are NEVER dropped unless their children prove them to be a parent subtotal.
+    - Tracks subtrees whose children drift from the parent by <= 1.00 (source-PDF rounding drift)
+      so the caller can fall back to the parent ONLY on the drifting subtree if exact leaves fail tie-out.
+    """
+    n = len(rows)
+    subtree_end = list(range(1, n + 1))
+    drifting_subtrees: list[tuple[int, int, Decimal]] = []
+    indent_levels = {r.indent_level for r in rows if r.indent_level is not None}
+    has_explicit_hierarchy = len(indent_levels) >= 2
+
+    for i in range(n - 1, -1, -1):
+        row = rows[i]
+        dr, cr = row.closing_dr, row.closing_cr
+        if dr == _ZERO and cr == _ZERO:
+            continue
+        parent_net = dr - cr
+        group_like = _is_group_candidate(row)
+
+        # Path 1: Explicit indentation boundary proof (handles mixed-side children cleanly).
+        if row.indent_level is not None and i + 1 < n and rows[i + 1].indent_level is not None and rows[i + 1].indent_level > row.indent_level:
+            end = i + 1
+            child_net = _ZERO
+            child_count = 0
+            while end < n and rows[end].indent_level is not None and rows[end].indent_level > row.indent_level:
+                child_net += rows[end].closing_dr - rows[end].closing_cr
+                child_count += 1
+                end = subtree_end[end]
+            if child_count >= 1:
+                drift = child_net - parent_net
+                if drift == _ZERO:
+                    subtree_end[i] = end
+                    continue
+                if group_like and _ZERO < abs(drift) <= _MAX_SUBTREE_ROUNDING_DRIFT:
+                    # Prefer children initially, but record this exact drifting subtree for targeted fallback.
+                    subtree_end[i] = end
+                    drifting_subtrees.append((i, end, drift))
+                    continue
+
+        # Path 2: Flat/missing-indent exact same-side child-sum proof.
+        # Never allow a row in an explicitly indented tree to absorb peer or shallower-indented rows.
+        if has_explicit_hierarchy and row.indent_level is not None:
+            continue
+        if dr > _ZERO and cr == _ZERO:
+            side_idx, remaining = 0, dr
+        elif cr > _ZERO and dr == _ZERO:
+            side_idx, remaining = 1, cr
+        else:
+            continue
+
+        child = i + 1
+        child_count = 0
+        while child < n:
+            c_dr, c_cr = rows[child].closing_dr, rows[child].closing_cr
+            amt = c_dr if side_idx == 0 else c_cr
+            other = c_cr if side_idx == 0 else c_dr
+            if amt <= _ZERO or other > _ZERO or amt > remaining:
+                break
+            remaining -= amt
+            child_count += 1
+            child = subtree_end[child]
+            if remaining == _ZERO:
+                if group_like or child_count >= 2:
+                    subtree_end[i] = child
+                break
+
+    leaves = [rows[idx] for idx in range(n) if subtree_end[idx] == idx + 1 and (rows[idx].closing_dr > _ZERO or rows[idx].closing_cr > _ZERO)]
+    return leaves, drifting_subtrees
+
+
+def _resolve_with_drifting_subtrees(
+    rows: list[_NormalizedRow],
+    base_leaves: list[_NormalizedRow],
+    drifting_subtrees: list[tuple[int, int, Decimal]],
+    printed_gt: tuple[Decimal, Decimal] | None,
+) -> list[_NormalizedRow] | None:
+    """If leaf tie-out fails by the exact drift of drifting subtree(s), collapse ONLY those subtree(s) to parent."""
+    if not drifting_subtrees:
+        return None
+
+    # Sort outermost-first and avoid overlapping ranges.
+    ordered = sorted(drifting_subtrees, key=lambda item: (item[0], -item[1]))
+    disjoint: list[tuple[int, int, Decimal]] = []
+    for start, end, drift in ordered:
+        if any(s <= start and end <= e for s, e, _ in disjoint):
+            continue
+        disjoint.append((start, end, drift))
+
+    # Build index map of base_leaves (by identity index in rows).
+    base_indices = {id(r): idx for idx, r in enumerate(rows)}
+    leaf_idx_set = {base_indices[id(r)] for r in base_leaves}
+
+    # Try collapsing all disjoint drifting subtrees whose drift contributes to the tie-out gap.
+    collapsed_indices = set(leaf_idx_set)
+    for parent_idx, end_idx, _drift in disjoint:
+        for k in range(parent_idx + 1, end_idx):
+            collapsed_indices.discard(k)
+        collapsed_indices.add(parent_idx)
+
+    candidate = [rows[idx] for idx in sorted(collapsed_indices) if rows[idx].closing_dr > _ZERO or rows[idx].closing_cr > _ZERO]
+    dr_sum = sum((r.closing_dr for r in candidate), _ZERO)
+    cr_sum = sum((r.closing_cr for r in candidate), _ZERO)
+    if dr_sum == cr_sum and dr_sum > _ZERO:
+        if printed_gt is None or (dr_sum == printed_gt[0] and cr_sum == printed_gt[1]):
+            return candidate
+    return None
+
+
+def solve_extracted_table(
+    table: ExtractedTable,
+    *,
+    source_doc_id: str,
+    entity_name: str | None = None,
+    financial_year_start: date | None = None,
+    financial_year_end: date | None = None,
+    timestamp: datetime | None = None,
+) -> TrialBalance:
+    """Deterministically validate, normalize, deduplicate, and tie out an extracted Trial Balance."""
+    # Gate 1A: Truncated Trial Balance (page 1 starts with Brought Forward).
+    if table.starts_with_brought_forward:
+        raise TruncatedTrialBalanceError(
+            "Trial Balance rejected: page 1 starts with Brought Forward (missing preceding pages)"
+        )
+
+    # Gate 1B: Opening balance difference check across ALL rows before truncation/dedup.
+    for row in table.rows:
+        if row.account_name:
+            reject_opening_difference(row.account_name)
+
+    if not table.rows:
+        raise StageBSolverError("Extracted Trial Balance contains zero rows")
+
+    # Step 2: Blank primary closing column -> promote comparative column if populated (e.g. TB025clean).
+    use_comparative = not _has_any_closing(table.rows) and _has_comparative(table.rows)
+
+    # Step 3: Strip headers/carry rows, check first-row Brought Forward, and truncate at closing Grand Total.
+    printed_gt: tuple[Decimal, Decimal] | None = None
+    if table.printed_grand_total is not None:
+        gt_dr, _, gt_dr_b = parse_decimal_cell(table.printed_grand_total[0], expected_side="dr")
+        gt_cr, _, gt_cr_b = parse_decimal_cell(table.printed_grand_total[1], expected_side="cr")
+        if not gt_dr_b and not gt_cr_b and gt_dr > _ZERO and gt_cr > _ZERO:
+            printed_gt = (abs(gt_dr), abs(gt_cr))
+
+    active_rows: list[ExtractedRow] = []
+    seen_data_row = False
+    for row in table.rows:
+        name = " ".join((row.account_name or "").split()).strip()
+        if not name or row.row_kind in ("header", "other"):
+            continue
+
+        if row.row_kind == "bf" or _BROUGHT_FORWARD_RE.search(name):
+            if not seen_data_row and row.page_number == 1:
+                raise TruncatedTrialBalanceError(
+                    "Trial Balance rejected: first row on page 1 is Brought Forward (missing preceding pages)"
+                )
+            continue
+
+        if row.row_kind == "cf" or _CARRIED_FORWARD_RE.search(name):
+            continue
+
+        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(name):
+            # Capture printed closing Grand Total if present, then stop to drop post-total summary boxes.
+            if printed_gt is None:
+                c_dr_raw = row.comparative_dr if use_comparative else row.closing_dr
+                c_cr_raw = row.comparative_cr if use_comparative else row.closing_cr
+                if c_dr_raw is not None or c_cr_raw is not None:
+                    try:
+                        gt_dr, _, b1 = parse_decimal_cell(c_dr_raw, expected_side="dr")
+                        gt_cr, _, b2 = parse_decimal_cell(c_cr_raw, expected_side="cr")
+                        if not b1 and not b2 and gt_dr > _ZERO and gt_cr > _ZERO:
+                            printed_gt = (abs(gt_dr), abs(gt_cr))
+                    except StageBSolverError:
+                        pass
+            break
+
+        seen_data_row = True
+        if use_comparative:
+            active_rows.append(
+                ExtractedRow(
+                    account_name=name,
+                    page_number=row.page_number,
+                    indent_level=row.indent_level,
+                    is_bold=row.is_bold,
+                    row_kind=row.row_kind,
+                    opening=row.opening,
+                    opening_dr=row.opening_dr,
+                    opening_cr=row.opening_cr,
+                    tx_dr=row.tx_dr,
+                    tx_cr=row.tx_cr,
+                    closing_dr=row.comparative_dr,
+                    closing_cr=row.comparative_cr,
+                    closing_signed=None,
+                )
+            )
+        else:
+            active_rows.append(
+                ExtractedRow(
+                    account_name=name,
+                    page_number=row.page_number,
+                    indent_level=row.indent_level,
+                    is_bold=row.is_bold,
+                    row_kind=row.row_kind,
+                    opening=row.opening,
+                    opening_dr=row.opening_dr,
+                    opening_cr=row.opening_cr,
+                    tx_dr=row.tx_dr,
+                    tx_cr=row.tx_cr,
+                    closing_dr=row.closing_dr,
+                    closing_cr=row.closing_cr,
+                    closing_signed=row.closing_signed,
+                )
+            )
+
+    if not active_rows:
+        raise StageBSolverError("No ledger rows remained after stripping headers and totals")
+
+    # Step 4: Parse exact Decimals for every active row.
+    normalized: list[_NormalizedRow] = []
+    for row in active_rows:
+        op_signed, op_unsigned = _parse_opening(row)
+        tx_dr, _, _ = parse_decimal_cell(row.tx_dr, expected_side="dr")
+        tx_cr, _, _ = parse_decimal_cell(row.tx_cr, expected_side="cr")
+        cl_dr, cl_cr, cl_unsigned = _parse_closing(row)
+        normalized.append(
+            _NormalizedRow(
+                name=row.account_name,
+                page_number=row.page_number,
+                indent_level=row.indent_level,
+                is_bold=row.is_bold,
+                row_kind=row.row_kind,
+                opening_signed=op_signed,
+                opening_unsigned_mag=op_unsigned,
+                tx_dr=abs(tx_dr),
+                tx_cr=abs(tx_cr),
+                closing_dr=cl_dr,
+                closing_cr=cl_cr,
+                closing_unsigned_mag=cl_unsigned,
+            )
+        )
+
+    # Step 5: Detect & normalize mixed-unit columns (e.g. Rupees vs Lakhs 1e5).
+    normalized, scale = _detect_and_normalize_mixed_units(normalized)
+    if scale != Decimal("1") and printed_gt is not None:
+        # Scale printed Grand Total only if it was in the smaller unit too.
+        dr_check = sum((r.closing_dr for r in normalized), _ZERO)
+        if abs(dr_check - printed_gt[0] * scale) < abs(dr_check - printed_gt[0]):
+            printed_gt = (printed_gt[0] * scale, printed_gt[1] * scale)
+
+    # Step 6: Recover cropped Dr/Cr suffixes via Opening + Tx Dr - Tx Cr = Closing.
+    normalized = _recover_cropped_closing_sides(normalized)
+
+    # Step 7: Bottom-up Tally tree deduplication + targeted subtree-only rounding fallback.
+    leaves, drifting_subtrees = _deduplicate_tree_with_drift_tracking(normalized)
+    if not leaves:
+        raise StageBSolverError("No non-zero closing balance rows remained after tree deduplication")
+
+    debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
+    credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
+
+    tied_out = debit_sum == credit_sum and debit_sum > _ZERO and (
+        printed_gt is None or (debit_sum == printed_gt[0] and credit_sum == printed_gt[1])
+    )
+
+    if not tied_out and drifting_subtrees:
+        fallback_leaves = _resolve_with_drifting_subtrees(normalized, leaves, drifting_subtrees, printed_gt)
+        if fallback_leaves is not None:
+            leaves = fallback_leaves
+            debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
+            credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
+            tied_out = True
+
+    if not tied_out:
+        raise StageBSolverError(
+            f"Stage B exact Decimal tie-out failed: debit_sum={debit_sum}, credit_sum={credit_sum}, "
+            f"diff={debit_sum - credit_sum}, printed_grand_total={printed_gt}",
+            debit_sum=debit_sum,
+            credit_sum=credit_sum,
+            printed_grand_total=printed_gt,
+        )
+
+    fy_start = financial_year_start or table.fy_start
+    fy_end = financial_year_end or table.fy_end
+    if fy_start is None or fy_end is None or fy_end < fy_start:
+        today = date.today()
+        start_year = today.year if today.month >= 4 else today.year - 1
+        fy_start = date(start_year, 4, 1)
+        fy_end = date(start_year + 1, 3, 31)
+
+    resolved_entity = (entity_name or "").strip() or (table.entity_name or "").strip() or source_doc_id
+    audit_ts = timestamp or datetime.now(timezone.utc)
+    lines = tuple(
+        LedgerAccountLine(
+            account_name=r.name,
+            current_year_debit=r.closing_dr,
+            current_year_credit=r.closing_cr,
+            source_doc_id=source_doc_id,
+            timestamp=audit_ts,
+        )
+        for r in leaves
+    )
+    return TrialBalance(
+        header=TrialBalanceHeader(
+            entity_name=resolved_entity,
+            financial_year_start=fy_start,
+            financial_year_end=fy_end,
+        ),
+        lines=lines,
+    )
