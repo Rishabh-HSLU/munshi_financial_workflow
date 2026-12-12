@@ -1034,8 +1034,16 @@ def _merge_wrapped_labels(rows: list[GeoRow], med_h: float, is_scanned: bool, fi
         if pending:
             last_p = pending[-1]
             vgap = row.bbox[1] - last_p.bbox[3]
+            first_p_text = pending[0].text.strip()
+            top_of_page_continuation = (
+                bool(merged)
+                and (_is_banner_or_footer_row(merged[-1]) or _looks_like_compact_header_row(merged[-1]))
+                and bool(first_p_text)
+                and (first_p_text[0].islower() or first_p_text.startswith(("&", "/", "(", "-", ",")))
+            )
             if (
-                abs(row.indent_x - last_p.indent_x) <= indent_tol
+                not top_of_page_continuation
+                and abs(row.indent_x - last_p.indent_x) <= indent_tol
                 and _same_style(last_p, row)
                 and -0.2 * med_h <= vgap <= max_vgap
             ):
