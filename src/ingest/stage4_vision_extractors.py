@@ -34,9 +34,10 @@ from PIL import Image
 
 from src.ai import AIGatewayError, AIResponse, call_ai, decode_json_response
 from src.ingest.stage_a_triage import DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise
-from src.ingest.stage_b_solver import ExtractedRow, ExtractedTable
+from src.ingest.stage_b_solver import ExtractedRow, ExtractedTable, IdentityMismatch, apply_row_corrections
 
 DEFAULT_RENDER_DPI = 180
+HIGH_RES_REPAIR_DPI = 240
 DEFAULT_MAX_SIDE_PX = 2200
 DEFAULT_MAX_OUTPUT_TOKENS = 8192
 DEFAULT_MAX_RETRIES = 4
@@ -59,6 +60,7 @@ EXTRACTOR_PRESETS: dict[str, tuple[str | None, str | None]] = {
 _RETRYABLE_STATUS_RE = re.compile(r"\bHTTP\s+(429|500|502|503|504)\b", re.I)
 _RETRY_AFTER_RE = re.compile(r"Retry-After\s*=\s*(\d+(?:\.\d+)?)", re.I)
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_BF_ROW_RE = re.compile(r"\b(?:brought\s+forward|brought\s+over|b\s*/\s*f|b\.?f\.?)\b", re.I)
 
 _VALID_ROW_KINDS = {"ledger", "group", "bf", "cf", "grand_total", "total", "header", "other"}
 
@@ -359,8 +361,17 @@ def _scoped_extractor_env(extractor_name: str) -> Iterator[None]:
                 _set_env("AI_API_KEY_F3", gemini_key)
         elif family == "cohere" and "cohere" not in current_url:
             cohere_key = (os.getenv("COHERE_API_KEY") or "").strip()
+            cohere_url = _COHERE_OPENAI_BASE_URL
+            if not cohere_key:
+                for url_var, key_var in (("AI_BASE_URL_F6", "AI_API_KEY_F6"), ("AI_BASE_URL", "AI_API_KEY")):
+                    cand_url = (os.getenv(url_var) or "").strip()
+                    cand_key = (os.getenv(key_var) or "").strip()
+                    if "cohere" in cand_url.lower() and cand_key:
+                        cohere_url = cand_url
+                        cohere_key = cand_key
+                        break
             if cohere_key:
-                _set_env("AI_BASE_URL_F3", _COHERE_OPENAI_BASE_URL)
+                _set_env("AI_BASE_URL_F3", cohere_url)
                 _set_env("AI_API_KEY_F3", cohere_key)
         yield
     finally:
@@ -604,7 +615,11 @@ def extract_segment_with_vision(
             if res.entity_name:
                 entity_name = res.entity_name
             if res.starts_with_brought_forward:
-                starts_with_bf = True
+                first_data = next((r for r in res.rows if r.row_kind not in ("header", "other")), None)
+                if first_data is not None and (
+                    first_data.row_kind == "bf" or bool(_BF_ROW_RE.search(first_data.account_name))
+                ):
+                    starts_with_bf = True
         if fy_start is None and res.fy_start is not None:
             fy_start = res.fy_start
         if fy_end is None and res.fy_end is not None:
@@ -630,3 +645,151 @@ def extract_segment_with_vision(
         total_latency_s=total_lat,
         truncation_retries=trunc_retries,
     )
+
+
+_REREAD_PROMPT_TEMPLATE = """Re-read ONLY the following specific rows on page {page_number} carefully at high resolution.
+A deterministic accounting check flagged a digit-reading discrepancy on these rows.
+Transcribe EVERY digit, comma, decimal point, and Dr/Cr suffix VERBATIM from the image.
+Do NOT invent numbers or force them to balance — copy ONLY what is printed on the page.
+
+Flagged account names to re-read:
+{account_list}
+
+Return ONLY valid JSON with this exact schema:
+{{
+  "rows": [
+    {{
+      "account_name": string,
+      "indent_level": integer or null,
+      "is_bold": boolean,
+      "row_kind": "ledger" | "group" | "bf" | "cf" | "grand_total" | "header" | "other",
+      "opening": string or null,
+      "opening_dr": string or null,
+      "opening_cr": string or null,
+      "tx_dr": string or null,
+      "tx_cr": string or null,
+      "closing_dr": string or null,
+      "closing_cr": string or null,
+      "closing_signed": string or null,
+      "comparative_dr": string or null,
+      "comparative_cr": string or null
+    }}
+  ]
+}}"""
+
+
+def reread_flagged_rows_on_page(
+    extractor: GatewayVisionExtractor,
+    image: Image.Image,
+    *,
+    page_number: int,
+    flagged_account_names: list[str],
+    source_doc_id: str,
+    user_id: str = "system",
+) -> PageExtractionResult:
+    """Ask Vision to re-transcribe ONLY specific flagged rows from a high-DPI upright page."""
+    if not flagged_account_names:
+        return PageExtractionResult(page_number=page_number, rows=())
+    data_url = _encode_png_data_url(image, max_side_px=max(extractor.max_side_px, 2800))
+    account_list = "\n".join(f"- {name}" for name in flagged_account_names[:8])
+    messages = [
+        {"role": "system", "content": _SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "text",
+                    "text": _REREAD_PROMPT_TEMPLATE.format(page_number=page_number, account_list=account_list),
+                },
+                {"type": "image_url", "image_url": {"url": data_url}},
+            ],
+        },
+    ]
+    started = time.monotonic()
+    with _scoped_extractor_env(extractor.name):
+        last_exc: Exception | None = None
+        for attempt in range(extractor.max_retries + 1):
+            try:
+                resp = extractor._call_ai(
+                    messages,
+                    user_id=user_id,
+                    source_doc_id=source_doc_id,
+                    feature="F3",
+                    max_output_tokens=extractor.max_output_tokens,
+                    response_format={"type": "json_object"},
+                )
+                parsed = parse_page_extraction_payload(resp.content, page_number=page_number)
+                return PageExtractionResult(
+                    page_number=page_number,
+                    rows=parsed.rows,
+                    input_tokens=resp.input_tokens,
+                    output_tokens=resp.output_tokens,
+                    model_name=resp.model_name,
+                    latency_s=time.monotonic() - started,
+                )
+            except (AIGatewayError, ValueError, VisionExtractionError) as exc:
+                last_exc = exc
+                if attempt < extractor.max_retries and isinstance(exc, AIGatewayError) and _is_retryable_gateway_error(exc):
+                    extractor._sleep(_compute_backoff_delay(exc, attempt, extractor.base_backoff_s))
+                    continue
+                raise VisionExtractionError(f"Page {page_number} flagged-row re-read failed: {exc}") from exc
+    raise VisionExtractionError(f"Page {page_number} flagged-row re-read failed: {last_exc}")
+
+
+def repair_segment_identity_mismatches(
+    pdf_source: str | Path | bytes,
+    triage: DocumentTriage,
+    table: ExtractedTable,
+    mismatches: list[IdentityMismatch],
+    *,
+    extractor: GatewayVisionExtractor | None = None,
+    extractor_name: str = "auto",
+    source_doc_id: str = "",
+    user_id: str = "system",
+    dpi: int = HIGH_RES_REPAIR_DPI,
+    max_pages_to_repair: int = 4,
+    render_fn: Callable[..., Image.Image] = render_upright_page_image,
+) -> tuple[ExtractedTable, int, int, int]:
+    """Re-read only rows violating Opening + Tx Dr - Tx Cr == Closing at high DPI and patch the table.
+
+    Returns ``(patched_table, repaired_pages, extra_input_tokens, extra_output_tokens)``.
+    """
+    if not mismatches:
+        return table, 0, 0, 0
+
+    by_page: dict[int, list[str]] = {}
+    for m in mismatches:
+        bucket = by_page.setdefault(m.page_number, [])
+        if m.account_name not in bucket:
+            bucket.append(m.account_name)
+
+    page_by_num: dict[int, PageTriage] = {p.page_number: p for p in triage.pages}
+    active_extractor = extractor or get_vision_extractor(extractor_name)
+    doc_id = source_doc_id or (Path(pdf_source).stem if isinstance(pdf_source, (str, Path)) else "upload")
+
+    corrections: dict[tuple[int, str], ExtractedRow] = {}
+    extra_in = 0
+    extra_out = 0
+    repaired_pages = 0
+
+    for page_num in sorted(by_page)[:max_pages_to_repair]:
+        pt = page_by_num.get(page_num)
+        rot = pt.rotation_deg if pt is not None else 0
+        img = render_fn(pdf_source, page_num, rotation_deg=rot, dpi=dpi)
+        res = reread_flagged_rows_on_page(
+            active_extractor,
+            img,
+            page_number=page_num,
+            flagged_account_names=by_page[page_num],
+            source_doc_id=doc_id,
+            user_id=user_id,
+        )
+        repaired_pages += 1
+        extra_in += res.input_tokens
+        extra_out += res.output_tokens
+        for row in res.rows:
+            norm_key = (page_num, " ".join((row.account_name or "").casefold().split()))
+            corrections[norm_key] = row
+
+    patched = apply_row_corrections(table, corrections)
+    return patched, repaired_pages, extra_in, extra_out

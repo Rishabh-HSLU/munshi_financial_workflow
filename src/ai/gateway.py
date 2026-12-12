@@ -28,6 +28,10 @@ MODEL_PRICES = {
     "gemini-3.1-flash-lite": (Decimal("0.0003"), Decimal("0.0025")),
     "gemini-3.5-flash-lite": (Decimal("0.0003"), Decimal("0.0025")),
     "gemini-3.8-flash": (Decimal("0.00075"), Decimal("0.00375")),
+    "gemini-3.5-flash": (Decimal("0.0005"), Decimal("0.0030")),
+    "gemini-4-hydrogen": (Decimal("0.00075"), Decimal("0.00375")),
+    "gemini-4-neon": (Decimal("0.00125"), Decimal("0.0050")),
+    "gemini-2.5-pro": (Decimal("0.00125"), Decimal("0.010")),
     "mock-model": (ZERO, ZERO),
 }
 

@@ -10,6 +10,8 @@ import unittest
 
 from src.engine.suspense_validator import OpeningDifferenceError
 from src.ingest.stage_b_solver import (
+    apply_row_corrections,
+    find_identity_mismatches,
     ExtractedRow,
     ExtractedTable,
     StageBSolverError,
@@ -242,6 +244,32 @@ class StageBSolverTests(unittest.TestCase):
         )
         tb = solve_extracted_table(table, source_doc_id="TB004-tx-gt")
         self.assertEqual([l.account_name for l in tb.lines], ["Computers", "Capital"])
+        self.assertEqual(sum(l.current_year_debit for l in tb.lines), Decimal("500.00"))
+        self.assertEqual(sum(l.current_year_credit for l in tb.lines), Decimal("500.00"))
+
+
+    def test_identity_mismatch_pinpoints_single_digit_ocr_error_and_patches_cleanly(self) -> None:
+        # Cash has 1-digit OCR error in closing_dr (521.00 instead of 500.00; 100 + 400 - 0 = 500)
+        table = ExtractedTable(
+            rows=(
+                ExtractedRow("Cash in Hand", page_number=1, opening="100.00 Dr", tx_dr="400.00", tx_cr="0.00", closing_dr="521.00"),
+                ExtractedRow("Capital Fund", page_number=1, opening="500.00 Cr", tx_dr="0.00", tx_cr="0.00", closing_cr="500.00"),
+            )
+        )
+        mismatches = find_identity_mismatches(table)
+        self.assertEqual(len(mismatches), 1)
+        self.assertEqual(mismatches[0].account_name, "Cash in Hand")
+        self.assertEqual(mismatches[0].delta, Decimal("21.00"))
+
+        patched = apply_row_corrections(
+            table,
+            {
+                (1, "cash in hand"): ExtractedRow(
+                    "Cash in Hand", page_number=1, opening="100.00 Dr", tx_dr="400.00", tx_cr="0.00", closing_dr="500.00"
+                )
+            },
+        )
+        tb = solve_extracted_table(patched, source_doc_id="repaired")
         self.assertEqual(sum(l.current_year_debit for l in tb.lines), Decimal("500.00"))
         self.assertEqual(sum(l.current_year_credit for l in tb.lines), Decimal("500.00"))
 

@@ -40,9 +40,19 @@ from src.ingest.stage3_reconcile import (
     parse_stage3_amount,
     reconcile_stage3,
 )
-from src.ingest.stage4_vision_extractors import VisionExtractionError, extract_segment_with_vision
+from src.ingest.stage4_vision_extractors import (
+    HIGH_RES_REPAIR_DPI,
+    VisionExtractionError,
+    extract_segment_with_vision,
+    repair_segment_identity_mismatches,
+)
 from src.ingest.stage_a_triage import stitch_cross_page_wrapped_labels, triage_pdf
-from src.ingest.stage_b_solver import StageBSolverError, TruncatedTrialBalanceError, solve_extracted_table
+from src.ingest.stage_b_solver import (
+    StageBSolverError,
+    TruncatedTrialBalanceError,
+    find_identity_mismatches,
+    solve_extracted_table,
+)
 
 __all__ = [
     "MAX_CROPS_PER_FILE",
@@ -1158,15 +1168,14 @@ def _stage_ab_fail_closed(
     printed_grand_total: tuple[Decimal, Decimal] | None = None,
     failure_log_path: str | Path | None = None,
 ) -> Stage4RepairError:
-    printed_gt = printed_grand_total[0] if printed_grand_total is not None else None
     report = Stage3FlagReport(
         source_doc_id=source_doc_id,
         debit_sum=debit_sum,
         credit_sum=credit_sum,
         debit_minus_credit=debit_sum - credit_sum,
-        printed_grand_total=printed_gt,
-        debit_minus_printed=(debit_sum - printed_gt) if printed_gt is not None else None,
-        credit_minus_printed=(credit_sum - printed_gt) if printed_gt is not None else None,
+        printed_grand_total=printed_grand_total,
+        debit_minus_printed=(debit_sum - printed_grand_total[0]) if printed_grand_total is not None else None,
+        credit_minus_printed=(credit_sum - printed_grand_total[1]) if printed_grand_total is not None else None,
         residual=abs(debit_sum - credit_sum),
         flagged_boxes=(),
         candidate_lines=(),
@@ -1308,14 +1317,66 @@ def _ingest_pdf_stage_ab(
                 "split_retries": seg_res.truncation_retries,
                 "latency_s": round(seg_res.total_latency_s, 3),
             }
-        return solve_extracted_table(
-            seg_res.table,
-            source_doc_id=resolved_doc_id,
-            entity_name=entity_name,
-            financial_year_start=financial_year_start,
-            financial_year_end=financial_year_end,
-            timestamp=timestamp,
-        )
+        try:
+            return solve_extracted_table(
+                seg_res.table,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+            )
+        except StageBSolverError as first_err:
+            # Universal targeted high-DPI re-read: pinpoint exact rows violating
+            # Opening + Tx Dr - Tx Cr == Closing (or retry small 1-2 page 2-col scans at 240 DPI).
+            mismatches = find_identity_mismatches(seg_res.table)
+            if mismatches:
+                patched_table, repaired_pages, extra_in, extra_out = repair_segment_identity_mismatches(
+                    target,
+                    triage,
+                    seg_res.table,
+                    mismatches,
+                    extractor_name=extractor_name,
+                    source_doc_id=resolved_doc_id,
+                    user_id=user_id or "system",
+                    dpi=HIGH_RES_REPAIR_DPI,
+                )
+                if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
+                    inference_metadata["stage_b"]["identity_mismatches"] = len(mismatches)
+                    inference_metadata["stage_b"]["repaired_pages"] = repaired_pages
+                    inference_metadata["stage_b"]["input_tokens"] += extra_in
+                    inference_metadata["stage_b"]["output_tokens"] += extra_out
+                return solve_extracted_table(
+                    patched_table,
+                    source_doc_id=resolved_doc_id,
+                    entity_name=entity_name,
+                    financial_year_start=financial_year_start,
+                    financial_year_end=financial_year_end,
+                    timestamp=timestamp,
+                )
+            if len(primary.page_numbers) <= 2:
+                retry_res = extract_segment_with_vision(
+                    target,
+                    triage,
+                    segment_index=seg_idx,
+                    extractor_name=extractor_name,
+                    source_doc_id=resolved_doc_id,
+                    user_id=user_id or "system",
+                    dpi=HIGH_RES_REPAIR_DPI,
+                )
+                if inference_metadata is not None and isinstance(inference_metadata.get("stage_b"), dict):
+                    inference_metadata["stage_b"]["high_dpi_retry"] = True
+                    inference_metadata["stage_b"]["input_tokens"] += retry_res.total_input_tokens
+                    inference_metadata["stage_b"]["output_tokens"] += retry_res.total_output_tokens
+                return solve_extracted_table(
+                    retry_res.table,
+                    source_doc_id=resolved_doc_id,
+                    entity_name=entity_name,
+                    financial_year_start=financial_year_start,
+                    financial_year_end=financial_year_end,
+                    timestamp=timestamp,
+                )
+            raise first_err
     except OpeningDifferenceError:
         raise
     except TruncatedTrialBalanceError as exc:

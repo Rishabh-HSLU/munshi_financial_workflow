@@ -14,6 +14,7 @@ from PIL import Image
 
 from src.ai import AIGatewayError, AIResponse
 from src.ingest.stage4_vision_extractors import (
+    repair_segment_identity_mismatches,
     GatewayVisionExtractor,
     VisionExtractionError,
     extract_segment_with_vision,
@@ -21,7 +22,7 @@ from src.ingest.stage4_vision_extractors import (
     parse_page_extraction_payload,
 )
 from src.ingest.stage_a_triage import DocumentTriage, PageTriage, TBSegment
-from src.ingest.stage_b_solver import solve_extracted_table
+from src.ingest.stage_b_solver import ExtractedRow, ExtractedTable, find_identity_mismatches, solve_extracted_table
 
 
 def _blank_img(width: int = 400, height: int = 600) -> Image.Image:
@@ -298,6 +299,79 @@ class Stage4VisionExtractorTests(unittest.TestCase):
         with self.assertRaises(VisionExtractionError):
             extractor.extract_page(_blank_img(), page_number=1, source_doc_id="quota_test")
         self.assertEqual(sleeps, [])
+
+
+    def test_bare_vision_brought_forward_hallucination_ignored_when_row0_is_ledger(self) -> None:
+        def fake_call_ai(*args, **kwargs) -> AIResponse:
+            return AIResponse(
+                content=json.dumps({
+                    "starts_with_brought_forward": True,
+                    "rows": [
+                        {"account_name": "Capital Account", "row_kind": "ledger", "closing_cr": "100.00"},
+                        {"account_name": "Cash", "row_kind": "ledger", "closing_dr": "100.00"},
+                    ],
+                }),
+                model_name="command-a-vision-07-2025",
+                input_tokens=50,
+                output_tokens=50,
+                finish_reason="stop",
+            )
+
+        p1 = PageTriage(
+            page_number=1, source_kind="scanned", rotation_deg=0, osd_confidence=5.0,
+            role="TB_START", entity_hint="Test Corp", fy_start=date(2024, 4, 1), fy_end=date(2025, 3, 31),
+            has_tb_title=True, has_tb_headers=True, has_grand_total=True,
+            has_carried_forward=False, starts_with_brought_forward=False, numeric_row_count=2,
+        )
+        triage = DocumentTriage(
+            source_path="t.pdf", total_pages=1, pages=(p1,),
+            segments=(TBSegment(0, (1,), (p1,), "Test Corp", date(2024, 4, 1), date(2025, 3, 31), True, False, "vision_stage_b"),),
+            primary_index=0, multi_tb_kind="single",
+        )
+        ext = get_vision_extractor("cohere-vision", call_ai_fn=fake_call_ai)
+        seg = extract_segment_with_vision("t.pdf", triage, extractor=ext, render_fn=lambda *a, **k: _blank_img())
+        self.assertFalse(seg.table.starts_with_brought_forward)
+        tb = solve_extracted_table(seg.table, source_doc_id="t")
+        self.assertEqual(len(tb.lines), 2)
+
+    def test_repair_segment_identity_mismatches_rereads_only_flagged_page(self) -> None:
+        rendered_calls: list[tuple[int, int]] = []
+
+        def fake_render(pdf, page_num, *, rotation_deg=0, dpi=240):
+            rendered_calls.append((page_num, dpi))
+            return _blank_img()
+
+        def fake_call_ai(*args, **kwargs) -> AIResponse:
+            return AIResponse(
+                content=json.dumps({
+                    "rows": [
+                        {"account_name": "Cash", "opening": "100.00 Dr", "tx_dr": "50.00", "tx_cr": "0.00", "closing_dr": "150.00"},
+                    ]
+                }),
+                model_name="gemini-3.5-flash-lite",
+                input_tokens=120,
+                output_tokens=40,
+                finish_reason="stop",
+            )
+
+        p1 = PageTriage(1, "scanned", 0, 5.0, "TB_START", "Corp", date(2024, 4, 1), date(2025, 3, 31), True, True, True, False, False, 2)
+        triage = DocumentTriage("t.pdf", 1, (p1,), (TBSegment(0, (1,), (p1,), "Corp", date(2024, 4, 1), date(2025, 3, 31), True, False, "vision_stage_b"),), 0, "single")
+        bad_table = ExtractedTable(
+            rows=(
+                ExtractedRow("Cash", page_number=1, opening="100.00 Dr", tx_dr="50.00", tx_cr="0.00", closing_dr="171.00"),
+                ExtractedRow("Capital", page_number=1, opening="150.00 Cr", tx_dr="0.00", tx_cr="0.00", closing_cr="150.00"),
+            )
+        )
+        mismatches = find_identity_mismatches(bad_table)
+        ext = get_vision_extractor("gemini-3.5-flash-lite", call_ai_fn=fake_call_ai)
+        patched, rep_pages, in_t, out_t = repair_segment_identity_mismatches(
+            "t.pdf", triage, bad_table, mismatches, extractor=ext, render_fn=fake_render
+        )
+        self.assertEqual(rendered_calls, [(1, 240)])
+        self.assertEqual(rep_pages, 1)
+        self.assertEqual((in_t, out_t), (120, 40))
+        tb = solve_extracted_table(patched, source_doc_id="t")
+        self.assertEqual(sum(l.current_year_debit for l in tb.lines), Decimal("150.00"))
 
 
 if __name__ == "__main__":

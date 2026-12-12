@@ -717,9 +717,16 @@ def solve_extracted_table(
     debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
     credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
 
-    tied_out = debit_sum == credit_sum and debit_sum > _ZERO and (
-        printed_gt is None or (debit_sum == printed_gt[0] and credit_sum == printed_gt[1])
-    )
+    def _matches_printed_gt(dr_s: Decimal, cr_s: Decimal, gt: tuple[Decimal, Decimal] | None) -> bool:
+        if gt is None:
+            return True
+        if dr_s == gt[0] and cr_s == gt[1]:
+            return True
+        if dr_s == cr_s and gt[0] == gt[1] and gt[0] == gt[0].to_integral_value():
+            return abs(dr_s - gt[0]) <= _MAX_SUBTREE_ROUNDING_DRIFT
+        return False
+
+    tied_out = debit_sum == credit_sum and debit_sum > _ZERO and _matches_printed_gt(debit_sum, credit_sum, printed_gt)
 
     if not tied_out and drifting_subtrees:
         fallback_leaves = _resolve_with_drifting_subtrees(normalized, leaves, drifting_subtrees, printed_gt)
@@ -765,4 +772,139 @@ def solve_extracted_table(
             financial_year_end=fy_end,
         ),
         lines=lines,
+    )
+
+
+@dataclass(frozen=True)
+class IdentityMismatch:
+    """A single row whose horizontal accounting identity (Opening + Tx Dr - Tx Cr == Closing) fails."""
+
+    page_number: int
+    row_index: int
+    account_name: str
+    expected_closing: Decimal
+    actual_closing: Decimal
+    delta: Decimal
+
+
+def find_identity_mismatches(table: ExtractedTable) -> list[IdentityMismatch]:
+    """Deterministically pinpoint rows where Opening + Tx Dr - Tx Cr != Closing.
+
+    Uses exact Decimal math (₹0, zero AI) to locate single-digit OCR typos on 4/6-column TBs.
+    """
+    mismatches: list[IdentityMismatch] = []
+    use_comparative = not _has_any_closing(table.rows) and _has_comparative(table.rows)
+    if use_comparative:
+        return mismatches
+
+    # First parse all rows so we can apply mixed-unit scaling consistently.
+    parsed_pairs: list[tuple[int, ExtractedRow, _NormalizedRow]] = []
+    for idx, row in enumerate(table.rows):
+        name = " ".join((row.account_name or "").split()).strip()
+        if not name or row.row_kind in ("header", "other", "bf", "cf", "grand_total", "total"):
+            continue
+        if _BROUGHT_FORWARD_RE.search(name) or _CARRIED_FORWARD_RE.search(name) or _GRAND_TOTAL_LABEL_RE.search(name):
+            continue
+        try:
+            op_signed, op_unsigned = _parse_opening(row)
+            tx_dr, _, _ = parse_decimal_cell(row.tx_dr, expected_side="dr")
+            tx_cr, _, _ = parse_decimal_cell(row.tx_cr, expected_side="cr")
+            cl_dr, cl_cr, cl_unsigned = _parse_closing(row)
+        except StageBSolverError:
+            continue
+        parsed_pairs.append(
+            (
+                idx,
+                row,
+                _NormalizedRow(
+                    name=name,
+                    page_number=row.page_number,
+                    indent_level=row.indent_level,
+                    is_bold=row.is_bold,
+                    row_kind=row.row_kind,
+                    opening_signed=op_signed,
+                    opening_unsigned_mag=op_unsigned,
+                    tx_dr=abs(tx_dr),
+                    tx_cr=abs(tx_cr),
+                    closing_dr=cl_dr,
+                    closing_cr=cl_cr,
+                    closing_unsigned_mag=cl_unsigned,
+                ),
+            )
+        )
+
+    if not parsed_pairs:
+        return mismatches
+
+    norm_rows = [item[2] for item in parsed_pairs]
+    scaled_rows, _ = _detect_and_normalize_mixed_units(norm_rows)
+
+    for (orig_idx, orig_row, _), nr in zip(parsed_pairs, scaled_rows, strict=True):
+        has_tx = (orig_row.tx_dr is not None) or (orig_row.tx_cr is not None)
+        has_op = nr.opening_signed is not None
+        if not has_op and not has_tx:
+            continue
+        if nr.closing_unsigned_mag is not None:
+            continue
+        # Require at least one non-zero opening or transaction to verify horizontal identity.
+        op_val = nr.opening_signed if nr.opening_signed is not None else _ZERO
+        if op_val == _ZERO and nr.tx_dr == _ZERO and nr.tx_cr == _ZERO:
+            continue
+        expected_cl = op_val + nr.tx_dr - nr.tx_cr
+        actual_cl = nr.closing_dr - nr.closing_cr
+        delta = actual_cl - expected_cl
+        if delta != _ZERO:
+            mismatches.append(
+                IdentityMismatch(
+                    page_number=nr.page_number,
+                    row_index=orig_idx,
+                    account_name=nr.name,
+                    expected_closing=expected_cl,
+                    actual_closing=actual_cl,
+                    delta=delta,
+                )
+            )
+    return mismatches
+
+
+def apply_row_corrections(
+    table: ExtractedTable,
+    corrections: dict[tuple[int, str], ExtractedRow],
+) -> ExtractedTable:
+    """Replace only matched (page_number, normalized_account_name) rows with re-read rows."""
+    if not corrections:
+        return table
+    updated: list[ExtractedRow] = []
+    for row in table.rows:
+        key = (row.page_number, " ".join((row.account_name or "").casefold().split()))
+        replacement = corrections.get(key)
+        if replacement is not None:
+            updated.append(
+                ExtractedRow(
+                    account_name=replacement.account_name or row.account_name,
+                    page_number=row.page_number,
+                    indent_level=row.indent_level if replacement.indent_level is None else replacement.indent_level,
+                    is_bold=row.is_bold if not replacement.is_bold else replacement.is_bold,
+                    row_kind=row.row_kind if replacement.row_kind == "ledger" and row.row_kind != "ledger" else replacement.row_kind,
+                    opening=replacement.opening,
+                    opening_dr=replacement.opening_dr,
+                    opening_cr=replacement.opening_cr,
+                    tx_dr=replacement.tx_dr,
+                    tx_cr=replacement.tx_cr,
+                    closing_dr=replacement.closing_dr,
+                    closing_cr=replacement.closing_cr,
+                    closing_signed=replacement.closing_signed,
+                    comparative_dr=replacement.comparative_dr if replacement.comparative_dr is not None else row.comparative_dr,
+                    comparative_cr=replacement.comparative_cr if replacement.comparative_cr is not None else row.comparative_cr,
+                )
+            )
+        else:
+            updated.append(row)
+    return ExtractedTable(
+        rows=tuple(updated),
+        entity_name=table.entity_name,
+        fy_start=table.fy_start,
+        fy_end=table.fy_end,
+        printed_grand_total=table.printed_grand_total,
+        starts_with_brought_forward=table.starts_with_brought_forward,
     )
