@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "count": 16,
-  "description": "16 original PDFs retained. TB001 corrected to review by authorization on 2026-12-12 because the page 4 control differs from both printed ledger sums.",
+  "count": 27,
+  "description": "16 original PDFs retained, including the authorized TB001 correction to review because the printed total differs from both ledger sums. New locks require three uncached expected outcomes.",
   "pdfs": {
     "TB001": {
       "expected_outcome": "needs_ca_review",
@@ -66,6 +66,50 @@
     "TB022clean": {
       "expected_outcome": "hard_integrity_block",
       "safe_end_state": "hard_integrity_block"
+    },
+    "TB007": {
+      "expected_outcome": "needs_ca_review",
+      "safe_end_state": "needs_ca_review"
+    },
+    "TB010": {
+      "expected_outcome": "needs_ca_review",
+      "safe_end_state": "needs_ca_review"
+    },
+    "TB011": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB012": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB025clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB027clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB028clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB029clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB030clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB031clean": {
+      "expected_outcome": "auto_verified",
+      "safe_end_state": "auto_verified"
+    },
+    "TB033clean": {
+      "expected_outcome": "needs_ca_review",
+      "safe_end_state": "needs_ca_review"
     }
   }
 }
