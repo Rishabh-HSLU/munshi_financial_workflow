@@ -25,6 +25,7 @@ from src.ingest.stage1_geometry import (
     GeoRow,
     PageGeometry,
     _collect_digital_spans,
+    _collapse_spaced_control_phrases,
     _is_banner_or_footer_row,
     _is_digital_page,
     _looks_like_amount_text,
@@ -59,7 +60,6 @@ MultiTBKind = Literal["none", "single", "multi_fy", "multi_entity", "mixed"]
 
 _VALID_ROTATIONS = frozenset({0, 90, 180, 270})
 
-_SPACED_LETTERS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
 _CID_TOKEN_RE = re.compile(r"\(cid:\d+\)", re.I)
 
 _TB_TITLE_RE = re.compile(
@@ -75,6 +75,7 @@ _NON_TB_STATEMENT_RE = re.compile(
     r"cash\s+flow\s+statement|"
     r"bank\s+reconciliation(?:\s+statement)?|"
     r"(?:fixed\s+assets?|depreciation)\s+schedule|"
+    r"party\s+ledger|day\s*book|daybook|"
     r"schedules?\s+(?:forming\s+part|to\s+(?:the\s+)?(?:balance|accounts|financial))|"
     r"notes?\s+(?:to|forming\s+part\s+of)\s+(?:the\s+)?(?:accounts|financial)|"
     r"significant\s+accounting\s+policies|"
@@ -82,6 +83,10 @@ _NON_TB_STATEMENT_RE = re.compile(
     r"audit\s+report|"
     r"form\s+no\.?\s*3c[bd]"
     r")\b",
+    re.I,
+)
+_NON_TB_INVENTORY_TITLE_RE = re.compile(
+    r"(?m)^\s*(?:stock[\s-]*in[\s-]*hand|stock\s+(?:group\s+)?summary)(?:\s+report)?\s*$",
     re.I,
 )
 
@@ -96,7 +101,7 @@ _BALANCE_HEADER_RE = re.compile(
 )
 _BROUGHT_FORWARD_RE = re.compile(r"\b(?:brought\s+forward|b\s*/\s*f|b\s*/\s*o)\b", re.I)
 _CARRIED_FORWARD_RE = re.compile(
-    r"\b(?:carried\s+(?:forward|over)|c\s*/\s*f|c\s*/\s*o|page\s+total|continued|contd\.?)\b",
+    r"\b(?:carried\s*(?:forward|over)|c\s*/\s*f|c\s*/\s*o|page\s+total|continued|contd\.?)\b",
     re.I,
 )
 _GRAND_TOTAL_RE = re.compile(
@@ -240,7 +245,41 @@ class DocumentTriage:
 
 
 def _collapse_spaced_letters(text: str) -> str:
-    return _SPACED_LETTERS_RE.sub(lambda m: m.group(0).replace(" ", ""), text)
+    text = _collapse_spaced_control_phrases(text)
+    tokens = text.split()
+    normalized: list[str] = []
+    word: list[str] = []
+
+    def flush_word() -> None:
+        if not word:
+            return
+        spaced_letters = sum(len(token) == 1 and token.isalpha() for token in word)
+        normalized.append("".join(word) if spaced_letters >= 2 else " ".join(word))
+        word.clear()
+
+    for token in tokens:
+        if not token.isalpha():
+            flush_word()
+            normalized.append(token)
+        elif not word:
+            word.append(token)
+        elif len(token) == 1 and token.isupper():
+            if len(word) == 1 and len(word[0]) == 1 and word[0].isupper():
+                word.append(token)
+            else:
+                flush_word()
+                word.append(token)
+        elif len(token) == 1 and token.islower():
+            word.append(token)
+        elif len(token) > 1 and token[0].islower() and sum(
+            len(part) == 1 and part.isalpha() for part in word
+        ) >= 2:
+            word.append(token)
+        else:
+            flush_word()
+            word.append(token)
+    flush_word()
+    return " ".join(normalized)
 
 
 def rotate_image_clockwise(image: Image.Image, rotation_deg: int) -> Image.Image:
@@ -636,7 +675,10 @@ def _detect_page_signals(
     top_lines, first_body_idx = _split_top_banner_lines(non_empty)
     top_text = "\n".join(top_lines)
     has_tb_title = bool(_TB_TITLE_RE.search(top_text))
-    has_non_tb_banner = bool(_NON_TB_STATEMENT_RE.search(top_text)) and not has_tb_title
+    has_non_tb_banner = bool(
+        (_NON_TB_STATEMENT_RE.search(top_text) or _NON_TB_INVENTORY_TITLE_RE.search(top_text))
+        and not has_tb_title
+    )
     has_tb_headers = _has_tb_column_headers(non_empty)
     fy_start, fy_end = _extract_fy_range(top_lines)
     entity_hint = _extract_entity_hint(top_lines)
@@ -1112,7 +1154,18 @@ def _combine_cross_page_rows(base_row: GeoRow, label_row: GeoRow, *, prepend: bo
     """Append or prepend label_row's particulars text into base_row."""
     base_first = base_row.cells[0]
     label_text = " ".join(c.text for c in label_row.cells).strip()
-    merged_text = f"{label_text} {base_first.text}".strip() if prepend else f"{base_first.text} {label_text}".strip()
+    left, right = (label_text, base_first.text) if prepend else (base_first.text, label_text)
+    left_word = left.rstrip().split()[-1].casefold() if left.rstrip().split() else ""
+    join_without_space = (
+        not left
+        or not right
+        or left[-1].isspace()
+        or right[0].isspace()
+        or left.endswith(("-", "/", "'", "’"))
+        or (right[0].islower() and left_word not in {"in", "of", "and", "or", "to", "for", "by", "the", "a"})
+    )
+    separator = "" if join_without_space else " "
+    merged_text = f"{left}{separator}{right}".strip()
     merged_first = GeoCell(
         text=merged_text,
         x0=base_first.x0,
@@ -1124,11 +1177,10 @@ def _combine_cross_page_rows(base_row: GeoRow, label_row: GeoRow, *, prepend: bo
         is_italic=base_first.is_italic,
         font_role=base_first.font_role,
         column_band=base_first.column_band,
-        tokens=(
-            tuple(tok for c in label_row.cells for tok in c.tokens) + base_first.tokens
-            if prepend
-            else base_first.tokens + tuple(tok for c in label_row.cells for tok in c.tokens)
-        ),
+        # The source token coordinates come from different pages and overlap at the
+        # page origin. Keep the already-joined label as one cell so Stage 3 does not
+        # remove the boundary space while reassembling token geometry.
+        tokens=(),
         raw_value=base_first.raw_value,
     )
     new_cells = (merged_first, *base_row.cells[1:])

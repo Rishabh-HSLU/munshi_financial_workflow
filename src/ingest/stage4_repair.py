@@ -1290,6 +1290,10 @@ def _ingest_pdf_stage_ab(
         }
 
     if not triage.segments:
+        non_tb_page = next((page for page in triage.pages if page.role == "NON_TB_STATEMENT"), None)
+        if non_tb_page is not None:
+            title = "; ".join(non_tb_page.top_preview) or "non-Trial-Balance statement"
+            raise MetadataSheetError(f"Document contains no Trial Balance table ({title})")
         return None
 
     seg_idx = 0 if triage.primary_index is None else triage.primary_index

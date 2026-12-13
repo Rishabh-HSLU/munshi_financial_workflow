@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation, localcontext
 from pathlib import Path
@@ -13,7 +13,14 @@ from typing import Literal, Protocol
 
 from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
-from src.ingest.stage1_geometry import DocumentGeometry, FontRole, GeoRow, GeoToken, PageGeometry
+from src.ingest.stage1_geometry import (
+    DocumentGeometry,
+    FontRole,
+    GeoRow,
+    GeoToken,
+    PageGeometry,
+    _collapse_spaced_control_phrases,
+)
 
 __all__ = [
     "ColumnSchemaLike",
@@ -37,7 +44,6 @@ _ZERO = Decimal("0")
 _TWO = Decimal("2")
 
 _DASH_TOKENS = frozenset({"", "-", "—", "–", "nil", "nil."})
-_SPACED_LETTERS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
 _SCIENTIFIC_RE = re.compile(r"\d\s*[eE]\s*[+-]?\d")
 _NUMERIC_BODY_RE = re.compile(
     r"^(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{2})*,\d{3}(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?|"
@@ -61,7 +67,7 @@ _PLAIN_TOTAL_RE = re.compile(
 )
 _PAGE_FURNITURE_RE = re.compile(
     r"\b(?:c\s*/\s*f|b\s*/\s*f|c\s*/\s*o|b\s*/\s*o|"
-    r"carried\s*forward|carried\s*over|brought\s*forward|"
+    r"carried\s*(?:forward|over)|brought\s*(?:forward|over)|"
     r"page\s*total|sub\s*-?\s*total|continued|contd\.?|"
     r"page\s*(?:no\.?)?\s*\d+\s*(?:of|/)\s*\d+)\b|"
     r"^©|\bcopyright\b|"
@@ -148,6 +154,7 @@ _MONEY_ROLES: tuple[str, ...] = (
     "opening_dr",
     "opening_cr",
     "opening_signed",
+    "tx_signed",
     "tx_dr",
     "tx_cr",
     "unadjusted_dr",
@@ -182,12 +189,14 @@ class ColumnSchemaLike(Protocol):
     opening_dr: ColumnInterval | None
     opening_cr: ColumnInterval | None
     opening_signed: ColumnInterval | None
+    tx_signed: ColumnInterval | None
     tx_dr: ColumnInterval | None
     tx_cr: ColumnInterval | None
     unadjusted_dr: ColumnInterval | None
     unadjusted_cr: ColumnInterval | None
     adjustment_dr: ColumnInterval | None
     adjustment_cr: ColumnInterval | None
+    metadata: Mapping[str, object]
     is_t_account: bool
     entity_name: str | None
     fy_start: date | None
@@ -284,8 +293,41 @@ class _SubtotalNode:
 
 
 def _normalize_text(text: str) -> str:
+    text = _collapse_spaced_control_phrases(text)
     collapsed = " ".join(text.split())
-    return _SPACED_LETTERS_RE.sub(lambda m: m.group(0).replace(" ", ""), collapsed)
+    tokens = collapsed.split()
+    normalized: list[str] = []
+    word: list[str] = []
+
+    def flush_word() -> None:
+        if word:
+            spaced_letters = sum(len(token) == 1 and token.isalpha() for token in word)
+            normalized.append("".join(word) if spaced_letters >= 2 else " ".join(word))
+            word.clear()
+
+    for token in tokens:
+        if not token.isalpha():
+            flush_word()
+            normalized.append(token)
+        elif not word:
+            word.append(token)
+        elif len(token) == 1 and token.isupper():
+            if len(word) == 1 and len(word[0]) == 1 and word[0].isupper():
+                word.append(token)
+            else:
+                flush_word()
+                word.append(token)
+        elif len(token) == 1 and token.islower():
+            word.append(token)
+        elif len(token) > 1 and token[0].islower() and sum(
+            len(part) == 1 and part.isalpha() for part in word
+        ) >= 2:
+            word.append(token)
+        else:
+            flush_word()
+            word.append(token)
+    flush_word()
+    return " ".join(normalized)
 
 
 def _repair_ocr_amount_text(text: str) -> str:
@@ -460,6 +502,7 @@ def _schema_columns(schema: ColumnSchemaLike) -> dict[str, ColumnInterval]:
         "opening_dr",
         "opening_cr",
         "opening_signed",
+        "tx_signed",
         "tx_dr",
         "tx_cr",
         "unadjusted_dr",
@@ -1184,6 +1227,82 @@ def _collapse_balanced_roots(
     ]
 
 
+def _collapse_contiguous_exact_subtotals(
+    entries: Sequence[ProjectedEntry],
+    *,
+    source_kind: str,
+    row_heights: Sequence[float],
+) -> list[ProjectedEntry]:
+    """Drop exact group/subtotal duplicates when PDF indentation is inconsistent.
+
+    Known Tally groups use the next group at the same or a shallower group depth as
+    their boundary. Other rows require an exact net match with at least two following,
+    visibly indented rows. Source balances are never changed; final Dr and Cr still
+    have to tie exactly before this projection can pass.
+    """
+    active = list(entries)
+    group_entries = [
+        entry for entry in entries
+        if " ".join(entry.account_name.casefold().split()) in _TALLY_GROUPS
+    ]
+    if group_entries:
+        group_depths_list = quantize_indentations(
+            [entry.indent_x for entry in group_entries],
+            source_kind=source_kind,
+            row_heights=row_heights,
+        )
+        group_depths = {
+            (entry.page_number, entry.row_index): depth
+            for entry, depth in zip(group_entries, group_depths_list, strict=True)
+        }
+    else:
+        group_depths = {}
+    positive_heights = [height for height in row_heights if height > 0]
+    tolerance = max(3.5, 0.35 * statistics.median(positive_heights)) if positive_heights else 3.5
+
+    while True:
+        changed = False
+        for idx in range(len(active) - 1, -1, -1):
+            parent = active[idx]
+            parent_key = (parent.page_number, parent.row_index)
+            parent_depth = group_depths.get(parent_key)
+            is_known_group = parent_depth is not None
+            end = len(active)
+            for child_idx in range(idx + 1, len(active)):
+                child = active[child_idx]
+                child_key = (child.page_number, child.row_index)
+                child_depth = group_depths.get(child_key)
+                if is_known_group and child_depth is not None and child_depth <= parent_depth:
+                    end = child_idx
+                    break
+                if not is_known_group and (
+                    child.indent_x < parent.indent_x - tolerance
+                    or (
+                        child.font_role in {"bold", "bold_italic"}
+                        and child.indent_x <= parent.indent_x + tolerance
+                    )
+                ):
+                    end = child_idx
+                    break
+
+            net = _ZERO
+            for child_count, child in enumerate(active[idx + 1 : end], start=1):
+                net += child.debit - child.credit
+                if net != parent.debit - parent.credit:
+                    continue
+                descendants = active[idx + 1 : idx + child_count + 1]
+                has_indent_evidence = any(
+                    descendant.indent_x > parent.indent_x + 1.0
+                    for descendant in descendants
+                )
+                if is_known_group or (child_count >= 2 and has_indent_evidence):
+                    del active[idx]
+                    changed = True
+                    break
+        if not changed:
+            return active
+
+
 def _build_suspect_boxes(
     *,
     explicit_flags: Sequence[FlaggedBox],
@@ -1399,12 +1518,31 @@ def _expected_closing_from_identity(
     has_op = schema.opening_signed is not None or (
         schema.opening_dr is not None and schema.opening_cr is not None
     )
-    if not (has_op and schema.tx_dr is not None and schema.tx_cr is not None):
+    has_tx = schema.tx_signed is not None or schema.tx_dr is not None or schema.tx_cr is not None
+    if not (has_op and has_tx):
         return None
 
     def _txt(role: str) -> str:
         ov = patches.get((page_number, row_index, role))
         return ov if ov is not None else _join_spans_text(by_col.get(role, ()))
+
+    def _tx_net() -> Decimal | None:
+        if schema.tx_signed is not None:
+            raw = _txt("tx_signed")
+            if not raw:
+                return _ZERO
+            value, tag = parse_stage3_amount(raw)
+            if value == _ZERO:
+                return _ZERO
+            if tag == "dr":
+                return abs(value)
+            if tag == "cr":
+                return -abs(value)
+            return value if value < _ZERO else None
+        td_raw, tc_raw = _txt("tx_dr"), _txt("tx_cr")
+        td_val, _ = parse_stage3_amount(td_raw, expected_side="dr") if td_raw else (_ZERO, None)
+        tc_val, _ = parse_stage3_amount(tc_raw, expected_side="cr") if tc_raw else (_ZERO, None)
+        return abs(td_val) - abs(tc_val)
 
     try:
         if schema.opening_signed is not None:
@@ -1424,13 +1562,13 @@ def _expected_closing_from_identity(
                     # closing amount is available, keep the opening side that reproduces it.
                     if closing_magnitude is None:
                         return None
-                    td_raw0, tc_raw0 = _txt("tx_dr"), _txt("tx_cr")
                     try:
-                        td0, _ = parse_stage3_amount(td_raw0, expected_side="dr") if td_raw0 else (_ZERO, None)
-                        tc0, _ = parse_stage3_amount(tc_raw0, expected_side="cr") if tc_raw0 else (_ZERO, None)
+                        tx_net = _tx_net()
                     except (AmountParseError, TypeError):
                         return None
-                    candidates = [abs(op_val) + abs(td0) - abs(tc0), -abs(op_val) + abs(td0) - abs(tc0)]
+                    if tx_net is None:
+                        return None
+                    candidates = [abs(op_val) + tx_net, -abs(op_val) + tx_net]
                     matches = [c for c in candidates if abs(abs(c) - abs(closing_magnitude)) <= Decimal("0.50")]
                     if len(matches) != 1:
                         return None
@@ -1441,13 +1579,12 @@ def _expected_closing_from_identity(
             oc_val, _ = parse_stage3_amount(oc_raw, expected_side="cr") if oc_raw else (_ZERO, None)
             op_net = abs(od_val) - abs(oc_val)
 
-        td_raw, tc_raw = _txt("tx_dr"), _txt("tx_cr")
-        td_val, _ = parse_stage3_amount(td_raw, expected_side="dr") if td_raw else (_ZERO, None)
-        tc_val, _ = parse_stage3_amount(tc_raw, expected_side="cr") if tc_raw else (_ZERO, None)
+        tx_net = _tx_net()
     except (AmountParseError, TypeError):
         return None
-
-    return op_net + abs(td_val) - abs(tc_val)
+    if tx_net is None:
+        return None
+    return op_net + tx_net
 
 
 def reconcile_stage3(
@@ -1469,6 +1606,15 @@ def reconcile_stage3(
     audit_time = timestamp or datetime.now(timezone.utc)
     if audit_time.tzinfo is None or audit_time.utcoffset() is None:
         raise ValueError("timestamp must be timezone-aware")
+
+    metadata = getattr(schema, "metadata", {})
+    raw_multiplier = metadata.get("amount_multiplier", "1") if isinstance(metadata, Mapping) else "1"
+    try:
+        amount_multiplier = Decimal(str(raw_multiplier))
+    except InvalidOperation as exc:
+        raise Stage3ReconciliationError(f"Invalid amount multiplier: {raw_multiplier!r}") from exc
+    if not amount_multiplier.is_finite() or amount_multiplier <= _ZERO:
+        raise Stage3ReconciliationError(f"Invalid amount multiplier: {raw_multiplier!r}")
 
     columns = _schema_columns(schema)
     ordered_rows: list[tuple[PageGeometry, GeoRow]] = [
@@ -1985,6 +2131,15 @@ def reconcile_stage3(
         if exp_val is not None:
             expected_by_key[(row.page_number, row.row_index)] = exp_val
 
+    if amount_multiplier != Decimal("1"):
+        main_entries = [replace(entry, debit=entry.debit * amount_multiplier, credit=entry.credit * amount_multiplier)
+                        for entry in main_entries]
+        t_debit_entries = [replace(entry, debit=entry.debit * amount_multiplier, credit=entry.credit * amount_multiplier)
+                           for entry in t_debit_entries]
+        t_credit_entries = [replace(entry, debit=entry.debit * amount_multiplier, credit=entry.credit * amount_multiplier)
+                            for entry in t_credit_entries]
+        expected_by_key = {key: value * amount_multiplier for key, value in expected_by_key.items()}
+
     # Extract printed Grand Total verbatim from table_end anchor.
     gt_row: GeoRow | None = None
     printed_grand_total: tuple[Decimal, Decimal] | None = None
@@ -1999,6 +2154,11 @@ def reconcile_stage3(
             dr_override=patches.get((gt_row.page_number, gt_row.row_index, "closing_dr")),
             cr_override=patches.get((gt_row.page_number, gt_row.row_index, "closing_cr")),
         )
+        if printed_grand_total is not None and amount_multiplier != Decimal("1"):
+            printed_grand_total = (
+                printed_grand_total[0] * amount_multiplier,
+                printed_grand_total[1] * amount_multiplier,
+            )
 
     # Bottom-up subtotal deduplication.
     source_kind = geometry.pages[0].source_kind
@@ -2156,6 +2316,31 @@ def reconcile_stage3(
             discrepancies = []
             if not printed_authoritative or printed_grand_total is None:
                 gt_flag = None
+
+    # Tally text PDFs can shift glyph starts enough that geometric indentation
+    # places a group heading beside its children. Re-prove contiguous subtotal
+    # identities on the untouched projected rows before sending a clean report
+    # to review; exact debit and credit pairs remain mandatory.
+    if not explicit_flags and gt_flag is None:
+        subtotal_kept = _collapse_contiguous_exact_subtotals(
+            main_entries,
+            source_kind=source_kind,
+            row_heights=row_heights,
+        )
+        subtotal_dr = _exact_sum([entry.debit for entry in subtotal_kept])
+        subtotal_cr = _exact_sum([entry.credit for entry in subtotal_kept])
+        if (
+            subtotal_kept
+            and subtotal_dr == subtotal_cr
+            and (
+                not printed_authoritative
+                or printed_grand_total is None
+                or (subtotal_dr == printed_grand_total[0] and subtotal_cr == printed_grand_total[1])
+            )
+        ):
+            kept = subtotal_kept
+            discrepancies = []
+            debit_sum, credit_sum = subtotal_dr, subtotal_cr
 
     resolved_entity = (
         entity_name

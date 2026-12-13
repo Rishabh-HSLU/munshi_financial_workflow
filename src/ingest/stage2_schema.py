@@ -24,6 +24,7 @@ from src.ingest.stage1_geometry import (
     GeoRow,
     GeoToken,
     PageGeometry,
+    _collapse_spaced_control_phrases,
     extract_document_geometry,
 )
 
@@ -46,6 +47,7 @@ _COLUMN_ROLE_ORDER = (
     "opening_dr",
     "opening_cr",
     "opening_signed",
+    "tx_signed",
     "tx_dr",
     "tx_cr",
     "unadjusted_dr",
@@ -70,7 +72,6 @@ _ALLOWED_LLM_KEYS = frozenset({
 })
 
 _DASH_TOKENS = frozenset({"", "-", "—", "–", "nil"})
-_SPACED_LETTERS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
 _AMOUNT_PARSE_RE = re.compile(r"^([+-]?[0-9]+(?:\.[0-9]+)?)(?:\s*(Dr|Cr)\.?)?$", re.I)
 _AMOUNT_LIKE_RE = re.compile(
     r"^[₹`(\s\-—–]*(?:INR\s*|Rs\.?\s*)?[\d,]+(?:\.\d+)?[\s)]*(?:Dr|Cr)?\.?$",
@@ -97,11 +98,16 @@ _MONTHS = {
     "dec": 12, "december": 12,
 }
 _FOOTER_RE = re.compile(
-    r"\b(?:grand\s*total|carried\s+forward|carried\s+over|brought\s+forward|page\s+total|c\s*/\s*f|b\s*/\s*f|continued)\b|^\s*total(?:\s+(?:debit|credit))?\s*$|^©|\bcopyright\b",
+    r"\b(?:grand\s*total|carried\s*(?:forward|over)|brought\s*(?:forward|over)|page\s+total|c\s*/\s*f|b\s*/\s*f|continued)\b|^\s*total(?:\s+(?:debit|credit))?\s*$|^©|\bcopyright\b",
     re.I,
 )
 _UNIT_ROW_RE = re.compile(
     r"^(?:[₹`$]+|rs\.?|inr|\(?\s*(?:rs\.?|inr|₹|amount\s+in\s+(?:rs\.?|inr|₹|lakhs?|crores?))\s*\)?|\(\s*\d+\s*\))$",
+    re.I,
+)
+_AMOUNT_SCALE_RE = re.compile(
+    r"\b(?:amounts?|rs\.?|inr|₹)\s*(?:\(\s*in\s*)?(?:in\s*)?[(:]?\s*"
+    r"(?P<unit>thousands?|lakhs?|crores?)\b",
     re.I,
 )
 _URL_OR_FILE_RE = re.compile(r"https?://|\.(?:pdf|xlsx|xls|csv)\b", re.I)
@@ -224,6 +230,7 @@ class ColumnSchema:
     opening_dr: ColumnInterval | None = None
     opening_cr: ColumnInterval | None = None
     opening_signed: ColumnInterval | None = None
+    tx_signed: ColumnInterval | None = None
     tx_dr: ColumnInterval | None = None
     tx_cr: ColumnInterval | None = None
     unadjusted_dr: ColumnInterval | None = None
@@ -312,8 +319,41 @@ class ColumnSchema:
 
 
 def _normalize_text(text: str) -> str:
+    text = _collapse_spaced_control_phrases(text)
     collapsed = " ".join(text.split())
-    return _SPACED_LETTERS_RE.sub(lambda m: m.group(0).replace(" ", ""), collapsed)
+    tokens = collapsed.split()
+    normalized: list[str] = []
+    word: list[str] = []
+
+    def flush_word() -> None:
+        if word:
+            spaced_letters = sum(len(token) == 1 and token.isalpha() for token in word)
+            normalized.append("".join(word) if spaced_letters >= 2 else " ".join(word))
+            word.clear()
+
+    for token in tokens:
+        if not token.isalpha():
+            flush_word()
+            normalized.append(token)
+        elif not word:
+            word.append(token)
+        elif len(token) == 1 and token.isupper():
+            if len(word) == 1 and len(word[0]) == 1 and word[0].isupper():
+                word.append(token)
+            else:
+                flush_word()
+                word.append(token)
+        elif len(token) == 1 and token.islower():
+            word.append(token)
+        elif len(token) > 1 and token[0].islower() and sum(
+            len(part) == 1 and part.isalpha() for part in word
+        ) >= 2:
+            word.append(token)
+        else:
+            flush_word()
+            word.append(token)
+    flush_word()
+    return " ".join(normalized)
 
 
 def _interval_overlap(a: ColumnInterval, b: ColumnInterval) -> float:
@@ -460,6 +500,26 @@ def _extract_fy_and_entity(
     return entity_name, None, None, False
 
 
+def _schema_metadata(rows: tuple[GeoRow, ...], data_start_idx: int, fy_assumed: bool) -> dict[str, object]:
+    """Collect deterministic banner metadata that changes how printed amounts are interpreted."""
+    metadata: dict[str, object] = {"fy_assumed": True} if fy_assumed else {}
+    scale_by_unit = {
+        "thousand": Decimal("1000"),
+        "lakh": Decimal("100000"),
+        "crore": Decimal("10000000"),
+    }
+    for row in rows[:data_start_idx]:
+        match = _AMOUNT_SCALE_RE.search(_normalize_text(row.text))
+        if match is None:
+            continue
+        unit = match.group("unit").casefold().rstrip("s")
+        scale = scale_by_unit.get(unit)
+        if scale is not None:
+            metadata["amount_multiplier"] = str(scale)
+            break
+    return metadata
+
+
 @dataclass(frozen=True)
 class _HeaderItem:
     text: str
@@ -470,8 +530,11 @@ class _HeaderItem:
 
 def _split_merged_t_header_cell(cell: GeoCell) -> list[_HeaderItem]:
     """Split PDF cells where a currency/side token glued onto 'Particulars'."""
+    whole_text = _normalize_text(cell.text)
+    if _PARTICULARS_EXACT_RE.fullmatch(whole_text):
+        return [_HeaderItem(whole_text, cell.x0, cell.x1)]
     if len(cell.tokens) < 2:
-        return [_HeaderItem(_normalize_text(cell.text), cell.x0, cell.x1)]
+        return [_HeaderItem(whole_text, cell.x0, cell.x1)]
     tokens: tuple[GeoToken, ...] = cell.tokens
     for idx in range(1, len(tokens)):
         prefix_text = " ".join(t.text for t in tokens[:idx]).strip()
@@ -911,7 +974,7 @@ def _try_t_account_schema(
         fy_start=fy_start,
         fy_end=fy_end,
         header_rows=tuple((r.page_number, r.row_index) for r in band_rows),
-        metadata={"fy_assumed": True} if fy_assumed else {},
+        metadata=_schema_metadata(page.rows, table_start_idx, fy_assumed),
     )
 
 
@@ -1079,6 +1142,8 @@ def _try_single_table_schema(
     for idx, (item, role) in enumerate(items):
         if idx == part_idx:
             continue
+        if role == "tx_group":
+            role = "tx_signed"
         if role is None:
             continue
         if role.startswith("aux_"):
@@ -1273,6 +1338,7 @@ def _try_single_table_schema(
         opening_dr=intervals.get("opening_dr"),
         opening_cr=intervals.get("opening_cr"),
         opening_signed=intervals.get("opening_signed"),
+        tx_signed=intervals.get("tx_signed"),
         tx_dr=intervals.get("tx_dr"),
         tx_cr=intervals.get("tx_cr"),
         unadjusted_dr=intervals.get("unadjusted_dr"),
@@ -1284,7 +1350,7 @@ def _try_single_table_schema(
         fy_start=fy_start,
         fy_end=fy_end,
         header_rows=tuple((r.page_number, r.row_index) for r in band_rows),
-        metadata={"fy_assumed": True} if fy_assumed else {},
+        metadata=_schema_metadata(page.rows, table_start_idx, fy_assumed),
     )
 
 
@@ -1672,6 +1738,7 @@ def _validate_llm_schema_payload(
         opening_dr=parsed_cols.get("opening_dr"),
         opening_cr=parsed_cols.get("opening_cr"),
         opening_signed=parsed_cols.get("opening_signed"),
+        tx_signed=parsed_cols.get("tx_signed"),
         tx_dr=parsed_cols.get("tx_dr"),
         tx_cr=parsed_cols.get("tx_cr"),
         unadjusted_dr=parsed_cols.get("unadjusted_dr"),
@@ -1684,7 +1751,7 @@ def _validate_llm_schema_payload(
         fy_end=fy_end or det_end,
         header_rows=tuple(header_rows),
         cache_key=cache_key,
-        metadata={"fy_assumed": True} if fy_assumed else {},
+        metadata=_schema_metadata(page.rows, start_pos, fy_assumed),
     )
     return schema, None, payload
 
@@ -1778,7 +1845,7 @@ def _call_stage2_llm_fallback(
         '"columns": {"particulars": [x_min, x_max], ...}, '
         '"entity_name": string|null, "fy_start": "YYYY-MM-DD"|null, "fy_end": "YYYY-MM-DD"|null}.\n'
         "Allowed column keys: particulars, credit_particulars, closing_dr, closing_cr, closing_signed, "
-        "opening_dr, opening_cr, opening_signed, tx_dr, tx_cr, unadjusted_dr, unadjusted_cr, "
+        "opening_dr, opening_cr, opening_signed, tx_signed, tx_dr, tx_cr, unadjusted_dr, unadjusted_cr, "
         "adjustment_dr, adjustment_cr. Intervals must be strictly non-overlapping x-bounds within "
         "page_width that cover the Stage 1 cells. table_start MUST be the first data row strictly AFTER the last row in header_rows. If the input is a metadata/index/non-TB sheet, set "
         "is_metadata_sheet=true with a short rejection_reason."

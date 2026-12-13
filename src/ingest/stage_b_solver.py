@@ -10,6 +10,7 @@ from typing import Callable, Literal
 
 from src.engine.suspense_validator import OpeningDifferenceError, reject_opening_difference
 from src.engine.trial_balance import LedgerAccountLine, TrialBalance, TrialBalanceHeader
+from src.ingest.stage1_geometry import _collapse_spaced_control_phrases
 
 __all__ = [
     "ExtractedRow",
@@ -39,7 +40,7 @@ _NUMERIC_BODY_RE = re.compile(r"^[+-]?\d+(?:\.\d+)?$")
 
 _BROUGHT_FORWARD_RE = re.compile(r"\b(?:brought\s+forward|b\s*/\s*f|b\s*/\s*o)\b", re.I)
 _CARRIED_FORWARD_RE = re.compile(
-    r"\b(?:carried\s+(?:forward|over)|c\s*/\s*f|c\s*/\s*o|page\s+total|continued|contd\.?)\b",
+    r"\b(?:carried\s*(?:forward|over)|c\s*/\s*f|c\s*/\s*o|page\s+total|continued|contd\.?)\b",
     re.I,
 )
 _GRAND_TOTAL_LABEL_RE = re.compile(
@@ -48,7 +49,6 @@ _GRAND_TOTAL_LABEL_RE = re.compile(
     r"^\s*total(?:\s+(?:debit|credit|dr|cr|closing|balance|balances|amount|rs\.?|inr))?(?:\s*\([^)]+\))?\s*:?\s*$",
     re.I,
 )
-
 _TALLY_GROUPS = frozenset({
     "branch/divisions", "branch / divisions", "capital account", "current assets",
     "current liabilities", "direct expenses", "direct incomes", "fixed assets",
@@ -296,6 +296,45 @@ def _parse_closing(row: ExtractedRow) -> tuple[Decimal, Decimal, Decimal | None]
         return _ZERO, _ZERO, val
 
     return _ZERO, _ZERO, None
+
+
+def _normalized_control_label(name: str) -> str:
+    """Collapse OCR letter spacing for control classification without changing ledger names."""
+    name = _collapse_spaced_control_phrases(name)
+    tokens = name.split()
+    normalized: list[str] = []
+    word: list[str] = []
+
+    def flush_word() -> None:
+        if not word:
+            return
+        spaced_letters = sum(len(token) == 1 and token.isalpha() for token in word)
+        normalized.append("".join(word) if spaced_letters >= 2 else " ".join(word))
+        word.clear()
+
+    for token in tokens:
+        if not token.isalpha():
+            flush_word()
+            normalized.append(token)
+        elif not word:
+            word.append(token)
+        elif len(token) == 1 and token.isupper():
+            if len(word) == 1 and len(word[0]) == 1 and word[0].isupper():
+                word.append(token)
+            else:
+                flush_word()
+                word.append(token)
+        elif len(token) == 1 and token.islower():
+            word.append(token)
+        elif len(token) > 1 and token[0].islower() and sum(
+            len(part) == 1 and part.isalpha() for part in word
+        ) >= 2:
+            word.append(token)
+        else:
+            flush_word()
+            word.append(token)
+    flush_word()
+    return " ".join(normalized)
 
 
 def _detect_and_normalize_mixed_units(
@@ -688,20 +727,21 @@ def solve_extracted_table(
     seen_data_row = False
     for row in table.rows:
         name = " ".join((row.account_name or "").split()).strip()
+        control_name = _normalized_control_label(name)
         if not name or row.row_kind in ("header", "other"):
             continue
 
-        if row.row_kind == "bf" or _BROUGHT_FORWARD_RE.search(name):
+        if row.row_kind == "bf" or _BROUGHT_FORWARD_RE.search(control_name):
             if not seen_data_row and row.page_number == 1:
                 raise TruncatedTrialBalanceError(
                     "Trial Balance rejected: first row on page 1 is Brought Forward (missing preceding pages)"
                 )
             continue
 
-        if row.row_kind == "cf" or _CARRIED_FORWARD_RE.search(name):
+        if row.row_kind == "cf" or _CARRIED_FORWARD_RE.search(control_name):
             continue
 
-        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(name):
+        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(control_name):
             # Capture printed closing Grand Total if present, then stop to drop post-total summary boxes.
             c_dr_raw = row.comparative_dr if use_comparative else row.closing_dr
             c_cr_raw = row.comparative_cr if use_comparative else row.closing_cr
@@ -803,9 +843,13 @@ def solve_extracted_table(
     tx_gt = None
     carries = {}
     for control in table.rows:
-        if control.row_kind not in ("bf", "cf", "grand_total", "total"):
+        control_name = _normalized_control_label(control.account_name)
+        is_grand_total = control.row_kind in ("grand_total", "total") or bool(
+            _GRAND_TOTAL_LABEL_RE.search(control_name)
+        )
+        if control.row_kind not in ("bf", "cf", "grand_total", "total") and not is_grand_total:
             continue
-        if control.row_kind in ("grand_total", "total"):
+        if is_grand_total:
             if control.tx_dr and control.tx_cr and not (control.closing_dr or control.closing_cr):
                 tx_gt = (parse_decimal_cell(control.tx_dr)[0], parse_decimal_cell(control.tx_cr)[0])
             break
@@ -884,6 +928,38 @@ def solve_extracted_table(
             credit_sum=credit_sum,
             printed_grand_total=printed_gt,
         )
+
+    # Zero-closing active ledgers do not affect tie-out, but keeping them preserves
+    # evidence that opening and transaction activity netted to zero. Never add group
+    # controls or parents with descendants to the canonical leaf list.
+    included_ids = {id(row) for row in leaves}
+    for idx, row in enumerate(normalized):
+        if id(row) in included_ids or row.row_kind != "ledger":
+            continue
+        if _normalized_control_label(row.name).casefold() in _TALLY_GROUPS:
+            continue
+        if row.closing_dr != _ZERO or row.closing_cr != _ZERO:
+            continue
+        has_activity = (
+            row.opening_signed not in (None, _ZERO)
+            or row.opening_unsigned_mag not in (None, _ZERO)
+            or row.tx_dr != _ZERO
+            or row.tx_cr != _ZERO
+        )
+        if not has_activity:
+            continue
+        has_descendant = False
+        if row.indent_level is not None:
+            for following in normalized[idx + 1:]:
+                if following.indent_level is not None and following.indent_level <= row.indent_level:
+                    break
+                if following.indent_level is not None and following.indent_level > row.indent_level:
+                    has_descendant = True
+                    break
+        if has_descendant:
+            continue
+        leaves.append(row)
+        included_ids.add(id(row))
 
     fy_start = financial_year_start or table.fy_start
     fy_end = financial_year_end or table.fy_end
@@ -1118,11 +1194,12 @@ def build_review_draft(
 
     for idx, row in enumerate(table.rows):
         name = " ".join((row.account_name or "").split()).strip()
+        control_name = _normalized_control_label(name)
         if not name or row.row_kind in ("header", "other", "bf", "cf"):
             continue
-        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(name):
+        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(control_name):
             break
-        if _BROUGHT_FORWARD_RE.search(name) or _CARRIED_FORWARD_RE.search(name):
+        if _BROUGHT_FORWARD_RE.search(control_name) or _CARRIED_FORWARD_RE.search(control_name):
             continue
 
         cl_dr = _ZERO
@@ -1197,7 +1274,8 @@ def build_review_draft(
     if printed is not None and printed != (final_dr, final_cr):
         footer_idx = next((
             i for i, row in enumerate(table.rows)
-            if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(row.account_name)
+            if row.row_kind in ("grand_total", "total")
+            or _GRAND_TOTAL_LABEL_RE.search(_normalized_control_label(row.account_name))
         ), len(table.rows))
         footer_page = table.rows[min(footer_idx, len(table.rows) - 1)].page_number if table.rows else 1
         control = {
@@ -1213,6 +1291,28 @@ def build_review_draft(
             flagged_rows.append({
                 "row_index": footer_idx, "page_number": footer_page, "account_name": "Printed Grand Total",
                 "reason": summary, "delta": f"Dr {final_dr - printed[0]}, Cr {final_cr - printed[1]}",
+            })
+
+    if not flagged_rows:
+        if ui_rows:
+            first_row = ui_rows[0]
+            reason = "Extraction failed without a row-level mismatch; verify this source row against the PDF."
+            first_row["flagged"] = True
+            first_row["flag_reason"] = reason
+            flagged_rows.append({
+                "row_index": first_row["row_index"],
+                "page_number": first_row["page_number"],
+                "account_name": first_row["account_name"],
+                "reason": reason,
+                "delta": None,
+            })
+        else:
+            flagged_rows.append({
+                "row_index": 0,
+                "page_number": 1,
+                "account_name": "Trial Balance source",
+                "reason": "No ledger row could be extracted; verify the source page and table bounds.",
+                "delta": None,
             })
 
     return {

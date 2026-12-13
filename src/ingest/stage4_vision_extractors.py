@@ -413,6 +413,25 @@ def _is_retryable_gateway_error(exc: BaseException) -> bool:
     return "timed out" in low or "timeout" in low or "temporarily unavailable" in low
 
 
+def _cohere_structurer_model(model_name: str) -> str | None:
+    """Choose a separately credentialed Cohere structurer for Gemini quota failures."""
+    if not model_name.strip().lower().startswith("gemini"):
+        return None
+    has_cohere_key = bool(os.getenv("COHERE_API_KEY", "").strip())
+    has_cohere_compat_key = any(
+        "cohere" in (os.getenv(url_name, "").strip().lower())
+        and bool(os.getenv(key_name, "").strip())
+        for url_name, key_name in (
+            ("AI_BASE_URL_F6", "AI_API_KEY_F6"),
+            ("AI_BASE_URL", "AI_API_KEY"),
+        )
+    )
+    if not (has_cohere_key or has_cohere_compat_key):
+        return None
+    fallback = os.getenv("STAGE_B_STRUCTURER_FALLBACK_MODEL", "command-a-03-2025").strip()
+    return fallback if fallback and fallback.casefold() != model_name.strip().casefold() else None
+
+
 def _compute_backoff_delay(exc: BaseException, attempt: int, base_backoff_s: float) -> float:
     m = _RETRY_AFTER_RE.search(str(exc))
     if m:
@@ -1175,26 +1194,41 @@ def _call_text_structurer(
     active_call_ai = call_ai_fn or call_ai
     active_sleep = sleep_fn or time.sleep
     t0 = time.perf_counter()
-    last_exc: Exception | None = None
-    with _scoped_extractor_env(model_name):
-        for attempt in range(max_retries + 1):
-            try:
-                resp = active_call_ai(
-                    messages,
-                    user_id=user_id,
-                    source_doc_id=source_doc_id or "stage_b_llamaparse",
-                    feature="F3",
-                    max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
-                    response_format={"type": "json_object"},
-                )
-                return resp, time.perf_counter() - t0
-            except AIGatewayError as exc:
-                last_exc = exc
-                if attempt < max_retries and _is_retryable_gateway_error(exc):
-                    active_sleep(_compute_backoff_delay(exc, attempt, base_backoff_s))
-                    continue
-                raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {exc}") from exc
-    raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {last_exc}")
+    active_model = model_name
+    switched_provider = False
+    while True:
+        with _scoped_extractor_env(active_model):
+            for attempt in range(max_retries + 1):
+                try:
+                    resp = active_call_ai(
+                        messages,
+                        user_id=user_id,
+                        source_doc_id=source_doc_id or "stage_b_llamaparse",
+                        feature="F3",
+                        max_output_tokens=DEFAULT_MAX_OUTPUT_TOKENS,
+                        response_format={"type": "json_object"},
+                    )
+                    return resp, time.perf_counter() - t0
+                except AIGatewayError as exc:
+                    if re.search(r"\bHTTP\s+429\b", str(exc), re.I) and not switched_provider:
+                        fallback_model = _cohere_structurer_model(active_model)
+                        if fallback_model:
+                            active_model = fallback_model
+                            switched_provider = True
+                            break
+                        raise VisionExtractionError(
+                            f"Page {page_number} structurer quota exhausted; no independent fallback is configured"
+                        ) from exc
+                    if attempt < max_retries and _is_retryable_gateway_error(exc):
+                        active_sleep(_compute_backoff_delay(exc, attempt, base_backoff_s))
+                        continue
+                    raise VisionExtractionError(f"Page {page_number} LlamaParse structuring failed: {exc}") from exc
+            else:
+                break
+        if not switched_provider:
+            break
+        switched_provider = False
+    raise VisionExtractionError(f"Page {page_number} LlamaParse structurer produced no response")
 
 
 def _structure_markdown_page_with_ai(

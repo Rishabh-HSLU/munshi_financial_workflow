@@ -14,6 +14,7 @@ from src.ingest.stage1_geometry import (
     GeoRow,
     GeoToken,
     PageGeometry,
+    _collapse_spaced_control_phrases,
 )
 
 _COL_WIDTH = 120.0
@@ -24,7 +25,6 @@ _SHORTHAND_DC_RE = re.compile(r"^([\d,]+(?:\.\d+)?)\s+([DC])\.?$")
 _MD_TAG_RE = re.compile(r"<[^>]+>")
 _MD_FMT_RE = re.compile(r"^\s*#+\s*|\*\*|__|\*")
 _PIPE_SEP_RE = re.compile(r"^[\s|:-]+$")
-_SPACED_LETTERS_RE = re.compile(r"\b(?:[A-Za-z]\s+){2,}[A-Za-z]\b")
 _GRAND_TOTAL_RE = re.compile(r"^\s*(?:grand\s*total|total)\s*$", re.I)
 _TOTAL_LABEL_RE = re.compile(r"\btotals?\b|grandtotal", re.I)
 _CONTINUE_TOTAL_RE = re.compile(
@@ -265,8 +265,41 @@ def _normalize_shorthand_dr_cr(tables: list[list[list[str]]]) -> None:
 
 
 def _normalize_label_text(text: str) -> str:
-    collapsed = " ".join(text.split())
-    return _SPACED_LETTERS_RE.sub(lambda m: m.group(0).replace(" ", ""), collapsed)
+    text = _collapse_spaced_control_phrases(text)
+    tokens = text.split()
+    normalized: list[str] = []
+    word: list[str] = []
+
+    def flush_word() -> None:
+        if not word:
+            return
+        spaced_letters = sum(len(token) == 1 and token.isalpha() for token in word)
+        normalized.append("".join(word) if spaced_letters >= 2 else " ".join(word))
+        word.clear()
+
+    for token in tokens:
+        if not token.isalpha():
+            flush_word()
+            normalized.append(token)
+        elif not word:
+            word.append(token)
+        elif len(token) == 1 and token.isupper():
+            if len(word) == 1 and len(word[0]) == 1 and word[0].isupper():
+                word.append(token)
+            else:
+                flush_word()
+                word.append(token)
+        elif len(token) == 1 and token.islower():
+            word.append(token)
+        elif len(token) > 1 and token[0].islower() and sum(
+            len(part) == 1 and part.isalpha() for part in word
+        ) >= 2:
+            word.append(token)
+        else:
+            flush_word()
+            word.append(token)
+    flush_word()
+    return " ".join(normalized)
 
 
 def _parse_total_decimal(cell_text: str) -> Decimal | None:

@@ -49,6 +49,26 @@ _BANNER_OR_FOOTER_RE = re.compile(
 )
 
 
+def _spaced_word_pattern(word: str) -> str:
+    return r"\s*".join(re.escape(char) for char in word)
+
+
+_SPACED_CONTROL_PATTERNS = (
+    (re.compile(rf"(?<![A-Za-z]){_spaced_word_pattern('grand')}\s*{_spaced_word_pattern('total')}(?![A-Za-z])", re.I), "Grand Total"),
+    (re.compile(rf"(?<![A-Za-z]){_spaced_word_pattern('carried')}\s*{_spaced_word_pattern('forward')}(?![A-Za-z])", re.I), "Carried Forward"),
+    (re.compile(rf"(?<![A-Za-z]){_spaced_word_pattern('carried')}\s*{_spaced_word_pattern('over')}(?![A-Za-z])", re.I), "Carried Over"),
+    (re.compile(rf"(?<![A-Za-z]){_spaced_word_pattern('brought')}\s*{_spaced_word_pattern('forward')}(?![A-Za-z])", re.I), "Brought Forward"),
+    (re.compile(rf"(?<![A-Za-z]){_spaced_word_pattern('brought')}\s*{_spaced_word_pattern('over')}(?![A-Za-z])", re.I), "Brought Over"),
+)
+
+
+def _collapse_spaced_control_phrases(text: str) -> str:
+    """Normalize OCR-inserted spaces inside common TB control phrases only."""
+    for pattern, canonical in _SPACED_CONTROL_PATTERNS:
+        text = pattern.sub(canonical, text)
+    return text
+
+
 def _derive_font_role(is_bold: bool, is_italic: bool, font_role: str) -> tuple[bool, bool, FontRole]:
     if font_role in {"bold", "italic", "bold_italic"} and not (is_bold or is_italic):
         is_bold = "bold" in font_role
