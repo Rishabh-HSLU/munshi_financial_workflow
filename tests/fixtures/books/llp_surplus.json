@@ -1,0 +1,85 @@
+{
+  "case_id": "llp_surplus",
+  "entity": "llp",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "agreed_distribution": "12000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Collect consulting fees",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "30000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Fee income",
+          "dr": "0.00",
+          "cr": "30000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Close profit and allocate approved share",
+      "lines": [
+        {
+          "account": "Fee income",
+          "dr": "30000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner current",
+          "dr": "0.00",
+          "cr": "12000.00"
+        },
+        {
+          "account": "Undistributed surplus",
+          "dr": "0.00",
+          "cr": "18000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "130000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Partner current",
+      "dr": "0.00",
+      "cr": "12000.00"
+    },
+    {
+      "account": "Undistributed surplus",
+      "dr": "0.00",
+      "cr": "18000.00"
+    }
+  ]
+}

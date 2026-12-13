@@ -1,0 +1,83 @@
+{
+  "case_id": "proprietorship_inventory",
+  "entity": "proprietorship",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [
+    "AS2"
+  ],
+  "facts": {
+    "estimated_sale_price": "28000.00",
+    "selling_cost": "2000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Purchase goods still on hand",
+      "lines": [
+        {
+          "account": "Inventory",
+          "dr": "30000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "30000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Reduce unsold stock to net realisable value",
+      "lines": [
+        {
+          "account": "Stock write-down",
+          "dr": "4000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Inventory",
+          "dr": "0.00",
+          "cr": "4000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Inventory",
+      "dr": "26000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Bank",
+      "dr": "70000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Stock write-down",
+      "dr": "4000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ]
+}

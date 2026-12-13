@@ -1,0 +1,102 @@
+{
+  "case_id": "partnership_remuneration",
+  "entity": "partnership",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "deed": "Working partner A receives the statutory ceiling.",
+    "book_profit_before_remuneration": "700000.00",
+    "rule": "Section 40(b), successor section 35(e)",
+    "first_slab": "600000.00",
+    "floor": "300000.00",
+    "first_rate": "0.90",
+    "excess_rate": "0.60",
+    "expected_deductible": "600000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Collect earned fees",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "700000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Fee income",
+          "dr": "0.00",
+          "cr": "700000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Credit deed remuneration and withhold partner tax",
+      "lines": [
+        {
+          "account": "Partner remuneration",
+          "dr": "600000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner A current",
+          "dr": "0.00",
+          "cr": "540000.00"
+        },
+        {
+          "account": "TDS payable",
+          "dr": "0.00",
+          "cr": "60000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "800000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Fee income",
+      "dr": "0.00",
+      "cr": "700000.00"
+    },
+    {
+      "account": "Partner remuneration",
+      "dr": "600000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A current",
+      "dr": "0.00",
+      "cr": "540000.00"
+    },
+    {
+      "account": "TDS payable",
+      "dr": "0.00",
+      "cr": "60000.00"
+    }
+  ]
+}

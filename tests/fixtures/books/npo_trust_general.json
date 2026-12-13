@@ -1,0 +1,105 @@
+{
+  "case_id": "npo_trust_general",
+  "entity": "npo_trust",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [
+    "AS5",
+    "AS29"
+  ],
+  "facts": {
+    "expected_prior_period_disclosure": "2000.00",
+    "counsel_best_estimate": "8000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "General fund",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Recognise probable and reliably estimated legal obligation",
+      "lines": [
+        {
+          "account": "Legal expense",
+          "dr": "8000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Legal provision",
+          "dr": "0.00",
+          "cr": "8000.00"
+        }
+      ]
+    },
+    {
+      "date": "2026-03-31",
+      "purpose": "Record omitted prior-period audit invoice separately",
+      "lines": [
+        {
+          "account": "Prior-period audit expense",
+          "dr": "2000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Audit payable",
+          "dr": "0.00",
+          "cr": "2000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Close separately disclosed expenses to unrestricted fund",
+      "lines": [
+        {
+          "account": "General fund",
+          "dr": "10000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Legal expense",
+          "dr": "0.00",
+          "cr": "8000.00"
+        },
+        {
+          "account": "Prior-period audit expense",
+          "dr": "0.00",
+          "cr": "2000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "General fund",
+      "dr": "0.00",
+      "cr": "90000.00"
+    },
+    {
+      "account": "Legal provision",
+      "dr": "0.00",
+      "cr": "8000.00"
+    },
+    {
+      "account": "Audit payable",
+      "dr": "0.00",
+      "cr": "2000.00"
+    }
+  ]
+}

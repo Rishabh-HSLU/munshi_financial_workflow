@@ -1,0 +1,70 @@
+{
+  "case_id": "llp_related_party",
+  "entity": "llp",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [
+    "AS18"
+  ],
+  "facts": {
+    "expected_disclosure": {
+      "relationship": "Enterprise controlled by designated partner",
+      "transaction": "Rent",
+      "expense": "9500.00",
+      "outstanding": "9500.00"
+    }
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Accrue rent to partner-controlled lessor",
+      "lines": [
+        {
+          "account": "Rent",
+          "dr": "9500.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Rent payable",
+          "dr": "0.00",
+          "cr": "9500.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Rent",
+      "dr": "9500.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Rent payable",
+      "dr": "0.00",
+      "cr": "9500.00"
+    }
+  ]
+}

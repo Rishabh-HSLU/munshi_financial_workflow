@@ -39,6 +39,7 @@ checks/
 ├── lint_ai_usage.py
 ├── lint_artifact_locations.py
 ├── lint_backtest_isolation.py
+├── lint_books_imports.py
 ├── lint_engine_imports.py
 ├── lint_export_imports.py
 ├── lint_f6_suggestions.py
@@ -60,6 +61,7 @@ checks/
 ├── statutory_layout.py
 ├── statutory_pdf.py
 ├── statutory_vectors.py
+├── validate_books_oracles.py
 └── validate_handoff_state.py
 datasets/
 docs/
@@ -123,9 +125,7 @@ tests/
 - `handoff_state.json` (root) is machine-checked by `checks/validate_handoff_state.py`: schema, regression lock (`reports/dev_regression_lock.json`), and global invariant commands fail closed. Never weaken it or its tests to pass.
 - `./init.sh --startup` first (uv/tooling + sync + handoff validator); `./init.sh --probe` after edits (Ruff + targeted invariant/smoke tests, <2s, no sync); `./init.sh --gate` or bare `./init.sh` before commit (full offline suite + all sensors; `--strict` args still pass through).
 - Stall Breaker: 2 consecutive flat `--probe` runs (same failure count, no reduction) = stop retrying that approach—record layer/nature/reason in `progress.txt` and change strategy or escalate; 3 identical failed retries = blocker, report and stop.
-- Hypothesis Budget for `probabilistic` and `hybrid` features: list 2–3 distinct candidate approaches before tuning.
-  State what evidence would distinguish the candidates.
-  Record the selected approach and its measured eval delta before further tuning.
+- Hypothesis Budget for `probabilistic` and `hybrid` features: list 2–3 distinct candidate approaches before tuning. State what evidence would distinguish the candidates. Record the selected approach and its measured eval delta before further tuning.
 ## Autonomy Level 2
 - Start from `reports/backtest_latest.json` and its linked traces under `reports/debug/`. Use `reports/backtest_mock.json` for the offline baseline and `tests/fixtures/backtest/README.md` for corpus details.
 - Diagnose from evidence and implement general fixes with deterministic regression tests. Keep backtest case IDs and entity and party names in fixtures or tests. Run `./init.sh`, record evidence in `progress.txt`, and commit each verified fix before any live rerun.

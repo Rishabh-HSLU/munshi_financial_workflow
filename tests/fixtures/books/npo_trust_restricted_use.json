@@ -1,0 +1,41 @@
+{
+  "case_id": "npo_trust_restricted_use",
+  "entity": "npo_trust",
+  "period_end": "2026-03-31",
+  "outcome": "REJECT_ERROR",
+  "as_hooks": [],
+  "facts": {
+    "donor_direction": "Literacy tuition only."
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Restricted literacy fund",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Charge unrelated building work to literacy grant",
+      "lines": [
+        {
+          "account": "Restricted literacy fund",
+          "dr": "5000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "5000.00"
+        }
+      ]
+    }
+  ],
+  "expected_error": "RESTRICTED_FUND_PURPOSE"
+}

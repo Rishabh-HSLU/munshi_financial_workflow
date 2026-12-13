@@ -1,0 +1,103 @@
+{
+  "case_id": "partnership_tds_crossing",
+  "entity": "partnership",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "section": "194T",
+    "annual_threshold": "20000.00",
+    "tds_rate": "0.10"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2025-12-01",
+      "purpose": "First commission credit",
+      "lines": [
+        {
+          "account": "Partner commission",
+          "dr": "15000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner A current",
+          "dr": "0.00",
+          "cr": "15000.00"
+        }
+      ]
+    },
+    {
+      "date": "2026-03-31",
+      "purpose": "Additional commission credit",
+      "lines": [
+        {
+          "account": "Partner commission",
+          "dr": "6000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner A current",
+          "dr": "0.00",
+          "cr": "6000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Withhold on cumulative partner credits",
+      "lines": [
+        {
+          "account": "Partner A current",
+          "dr": "2100.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "TDS payable",
+          "dr": "0.00",
+          "cr": "2100.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Partner commission",
+      "dr": "21000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A current",
+      "dr": "0.00",
+      "cr": "18900.00"
+    },
+    {
+      "account": "TDS payable",
+      "dr": "0.00",
+      "cr": "2100.00"
+    }
+  ]
+}

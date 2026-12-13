@@ -1,0 +1,89 @@
+{
+  "case_id": "llp_maturity",
+  "entity": "llp",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "instalments": [
+      {
+        "due": "2027-03-31",
+        "principal": "20000.00"
+      },
+      {
+        "due": "2027-04-01",
+        "principal": "40000.00"
+      }
+    ]
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Receive term loan",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "60000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Term loan",
+          "dr": "0.00",
+          "cr": "60000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Present principal due within twelve months",
+      "lines": [
+        {
+          "account": "Term loan",
+          "dr": "20000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Current maturities",
+          "dr": "0.00",
+          "cr": "20000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "160000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Term loan",
+      "dr": "0.00",
+      "cr": "40000.00"
+    },
+    {
+      "account": "Current maturities",
+      "dr": "0.00",
+      "cr": "20000.00"
+    }
+  ]
+}

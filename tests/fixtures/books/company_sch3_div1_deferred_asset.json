@@ -1,0 +1,93 @@
+{
+  "case_id": "company_sch3_div1_deferred_asset",
+  "entity": "company_sch3_div1",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [
+    "AS22"
+  ],
+  "facts": {
+    "enacted_tax_rate": "0.25",
+    "recovery_evidence": "Contracted taxable orders support reversal; no carried-forward losses."
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Accrue warranty deductible on settlement",
+      "lines": [
+        {
+          "account": "Warranty expense",
+          "dr": "16000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Warranty provision",
+          "dr": "0.00",
+          "cr": "16000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Recognise recoverable timing difference",
+      "lines": [
+        {
+          "account": "Non-current DTA",
+          "dr": "4000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Deferred tax benefit",
+          "dr": "0.00",
+          "cr": "4000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Warranty expense",
+      "dr": "16000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Warranty provision",
+      "dr": "0.00",
+      "cr": "16000.00"
+    },
+    {
+      "account": "Non-current DTA",
+      "dr": "4000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Deferred tax benefit",
+      "dr": "0.00",
+      "cr": "4000.00"
+    }
+  ]
+}

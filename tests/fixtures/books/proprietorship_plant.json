@@ -1,0 +1,123 @@
+{
+  "case_id": "proprietorship_plant",
+  "entity": "proprietorship",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [
+    "AS10"
+  ],
+  "facts": {
+    "book_units_used": "1000.00",
+    "book_rate_per_unit": "4.00",
+    "tax_block_rate": "0.15",
+    "tax_opening_wdv": "0.00",
+    "tax_assets": [
+      {
+        "machine": "A",
+        "put_to_use": "2025-10-03",
+        "days": "180",
+        "cost": "40000.00",
+        "expected_tax_depreciation": "6000.00"
+      },
+      {
+        "machine": "B",
+        "put_to_use": "2025-10-04",
+        "days": "179",
+        "cost": "40000.00",
+        "expected_tax_depreciation": "3000.00"
+      }
+    ],
+    "expected_tax_closing_wdv": "71000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2025-10-03",
+      "purpose": "Install and commission machine A",
+      "lines": [
+        {
+          "account": "Plant",
+          "dr": "40000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "40000.00"
+        }
+      ]
+    },
+    {
+      "date": "2025-10-04",
+      "purpose": "Commission machine B",
+      "lines": [
+        {
+          "account": "Plant",
+          "dr": "40000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "40000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Record usage-based book depreciation",
+      "lines": [
+        {
+          "account": "Book depreciation",
+          "dr": "4000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Accumulated depreciation",
+          "dr": "0.00",
+          "cr": "4000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Plant",
+      "dr": "80000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Bank",
+      "dr": "20000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Book depreciation",
+      "dr": "4000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Accumulated depreciation",
+      "dr": "0.00",
+      "cr": "4000.00"
+    }
+  ]
+}

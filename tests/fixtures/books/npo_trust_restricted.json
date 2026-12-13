@@ -1,0 +1,99 @@
+{
+  "case_id": "npo_trust_restricted",
+  "entity": "npo_trust",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {},
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "General fund",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Receive literacy grant",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "40000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Restricted literacy fund",
+          "dr": "0.00",
+          "cr": "40000.00"
+        }
+      ]
+    },
+    {
+      "date": "2026-03-31",
+      "purpose": "Pay eligible literacy costs",
+      "lines": [
+        {
+          "account": "Literacy expense",
+          "dr": "15000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "15000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Release grant to match eligible expenditure",
+      "lines": [
+        {
+          "account": "Restricted literacy fund",
+          "dr": "15000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Restricted grant income",
+          "dr": "0.00",
+          "cr": "15000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "125000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "General fund",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Restricted literacy fund",
+      "dr": "0.00",
+      "cr": "25000.00"
+    },
+    {
+      "account": "Literacy expense",
+      "dr": "15000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Restricted grant income",
+      "dr": "0.00",
+      "cr": "15000.00"
+    }
+  ]
+}

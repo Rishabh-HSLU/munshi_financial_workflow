@@ -1,0 +1,89 @@
+{
+  "case_id": "company_sch3_div1_current_maturities",
+  "entity": "company_sch3_div1",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "repayments": [
+      {
+        "due": "2026-08-01",
+        "amount": "30000.00"
+      },
+      {
+        "due": "2028-08-01",
+        "amount": "60000.00"
+      }
+    ]
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Draw secured borrowing",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "90000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Non-current borrowing",
+          "dr": "0.00",
+          "cr": "90000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Classify next instalment as current borrowing",
+      "lines": [
+        {
+          "account": "Non-current borrowing",
+          "dr": "30000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Current maturities",
+          "dr": "0.00",
+          "cr": "30000.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "190000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Non-current borrowing",
+      "dr": "0.00",
+      "cr": "60000.00"
+    },
+    {
+      "account": "Current maturities",
+      "dr": "0.00",
+      "cr": "30000.00"
+    }
+  ]
+}

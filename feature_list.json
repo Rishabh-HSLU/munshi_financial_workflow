@@ -256,5 +256,19 @@
     "description": "Zero-build offline UI in src/api/static/: page 1 multi-client dashboard (upload boxes, job status incl. blocked/ca_review), page 2 workspace with draggable split pane, left Inspect/Adjustments/Settings/Sign-Off tabs and right BS/P&L/Appropriation/Cash Flow/Notes/PDF tabs. 422 needs_ca_review opens the side-by-side PDF CA Review Cockpit with exact Decimal totals; hard_integrity_block opens an integrity modal. Fast contract is checks/lint_gui_contract.py (routes, literal workflow targets, offline assets, stateless API).",
     "mode": "deterministic",
     "passes": true
+  },
+  {
+    "id": "books-piece-1",
+    "name": "Stage 00-A Piece 1: Pre-code sensors and accounting oracles",
+    "description": "Guard books imports and exact arithmetic, and verify 25 synthetic entity-specific accounting oracles offline.",
+    "mode": "deterministic",
+    "passes": true
+  },
+  {
+    "id": "books-piece-2",
+    "name": "Stage 00-A Piece 2: Deterministic books implementation",
+    "description": "Implement the books workflow against the Stage 00-A golden accounting oracles.",
+    "mode": "deterministic",
+    "passes": false
   }
 ]

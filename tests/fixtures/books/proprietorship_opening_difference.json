@@ -1,0 +1,22 @@
+{
+  "case_id": "proprietorship_opening_difference",
+  "entity": "proprietorship",
+  "period_end": "2026-03-31",
+  "outcome": "REJECT_ERROR",
+  "as_hooks": [],
+  "facts": {},
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "99999.99"
+    }
+  ],
+  "vouchers": [],
+  "expected_error": "UNBALANCED_OPENING"
+}

@@ -1,0 +1,65 @@
+{
+  "case_id": "partnership_tds_threshold",
+  "entity": "partnership",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "section": "194T",
+    "annual_qualifying_total": "20000.00",
+    "expected_tds": "0.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Annual working partner commission",
+      "lines": [
+        {
+          "account": "Partner commission",
+          "dr": "20000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner A current",
+          "dr": "0.00",
+          "cr": "20000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Partner commission",
+      "dr": "20000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A current",
+      "dr": "0.00",
+      "cr": "20000.00"
+    }
+  ]
+}

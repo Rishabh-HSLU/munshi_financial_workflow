@@ -1,0 +1,69 @@
+{
+  "case_id": "partnership_interest",
+  "entity": "partnership",
+  "period_end": "2027-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "deed_rate": "0.15",
+    "maximum_deductible_rate": "0.12",
+    "expected_tax_deduction": "12000.00",
+    "expected_add_back": "3000.00",
+    "rule": "Section 35(e), Income-tax Act 2025",
+    "period_start": "2026-04-01",
+    "capital_held_all_year": "100000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2027-03-31",
+      "purpose": "Accrue full-year interest under deed",
+      "lines": [
+        {
+          "account": "Partner interest",
+          "dr": "15000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner A current",
+          "dr": "0.00",
+          "cr": "15000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Partner interest",
+      "dr": "15000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A current",
+      "dr": "0.00",
+      "cr": "15000.00"
+    }
+  ]
+}

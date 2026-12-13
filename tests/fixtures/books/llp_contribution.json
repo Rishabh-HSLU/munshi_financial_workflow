@@ -1,0 +1,55 @@
+{
+  "case_id": "llp_contribution",
+  "entity": "llp",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "agreed_contribution": "160000.00",
+    "expected_actual": "125000.00",
+    "expected_uncalled": "35000.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Receive additional contribution",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "25000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Partner contributions",
+          "dr": "0.00",
+          "cr": "25000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "125000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner contributions",
+      "dr": "0.00",
+      "cr": "125000.00"
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "case_id": "company_sch3_div1_deferred_liability",
+  "entity": "company_sch3_div1",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [
+    "AS22",
+    "AS10"
+  ],
+  "facts": {
+    "closing_tax_wdv": "80000.00",
+    "book_carrying_value": "90000.00",
+    "enacted_tax_rate": "0.25"
+  },
+  "opening_balances": [
+    {
+      "account": "Plant",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Book depreciation",
+      "lines": [
+        {
+          "account": "Depreciation",
+          "dr": "10000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Accumulated depreciation",
+          "dr": "0.00",
+          "cr": "10000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Recognise taxable timing difference",
+      "lines": [
+        {
+          "account": "Deferred tax expense",
+          "dr": "2500.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Non-current DTL",
+          "dr": "0.00",
+          "cr": "2500.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Plant",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Depreciation",
+      "dr": "10000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Accumulated depreciation",
+      "dr": "0.00",
+      "cr": "10000.00"
+    },
+    {
+      "account": "Deferred tax expense",
+      "dr": "2500.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Non-current DTL",
+      "dr": "0.00",
+      "cr": "2500.00"
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "case_id": "npo_trust_corpus",
+  "entity": "npo_trust",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {
+    "donor_direction": "Preserve corpus principal permanently."
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "General fund",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Receive donation with written corpus direction",
+      "lines": [
+        {
+          "account": "Bank",
+          "dr": "50000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Corpus fund",
+          "dr": "0.00",
+          "cr": "50000.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "150000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "General fund",
+      "dr": "0.00",
+      "cr": "100000.00"
+    },
+    {
+      "account": "Corpus fund",
+      "dr": "0.00",
+      "cr": "50000.00"
+    }
+  ]
+}

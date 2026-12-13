@@ -76,17 +76,24 @@ if [[ "$MODE" == "startup" ]]; then
     exit 0
 fi
 
+run_books_sensors() {
+    PYTHONPATH=. uv run python -m checks.lint_books_imports
+    PYTHONPATH=. uv run python -m checks.validate_books_oracles
+}
+
 if [[ "$MODE" == "probe" ]]; then
     if [[ ! -x .venv/bin/python ]]; then
         echo "Error: .venv is missing. Run ./init.sh --startup first." >&2
         exit 1
     fi
     uv run --no-sync ruff check
-    uv run --no-sync python -m unittest tests.test_handoff_state tests.test_import_boundary -q
+    UV_NO_SYNC=1 run_books_sensors
+    PYTHONPATH=. uv run --no-sync python -m unittest tests.test_books_sensors tests.test_handoff_state tests.test_import_boundary -q
     exit 0
 fi
 
 uv sync
+run_books_sensors
 uv run ruff check
 uv run python checks/validate_handoff_state.py
 uv run python checks/audit_diff.py

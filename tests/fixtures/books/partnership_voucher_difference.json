@@ -1,0 +1,39 @@
+{
+  "case_id": "partnership_voucher_difference",
+  "entity": "partnership",
+  "period_end": "2026-03-31",
+  "outcome": "REJECT_ERROR",
+  "as_hooks": [],
+  "facts": {},
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Partner A capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Record partner withdrawal",
+      "lines": [
+        {
+          "account": "Partner A current",
+          "dr": "1000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "1001.00"
+        }
+      ]
+    }
+  ],
+  "expected_error": "UNBALANCED_VOUCHER"
+}

@@ -1,0 +1,68 @@
+{
+  "case_id": "proprietorship_drawings",
+  "entity": "proprietorship",
+  "period_end": "2026-03-31",
+  "outcome": "VALID_TB",
+  "as_hooks": [],
+  "facts": {},
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Personal withdrawal",
+      "lines": [
+        {
+          "account": "Drawings",
+          "dr": "7500.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Bank",
+          "dr": "0.00",
+          "cr": "7500.00"
+        }
+      ]
+    }
+  ],
+  "expected_closing_entries": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Close drawings against owner capital",
+      "lines": [
+        {
+          "account": "Owner capital",
+          "dr": "7500.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Drawings",
+          "dr": "0.00",
+          "cr": "7500.00"
+        }
+      ]
+    }
+  ],
+  "expected_tb": [
+    {
+      "account": "Bank",
+      "dr": "92500.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Owner capital",
+      "dr": "0.00",
+      "cr": "92500.00"
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "case_id": "company_sch3_div1_share_capital",
+  "entity": "company_sch3_div1",
+  "period_end": "2026-03-31",
+  "outcome": "REJECT_ERROR",
+  "as_hooks": [],
+  "facts": {
+    "approved_share_issue": "0.00"
+  },
+  "opening_balances": [
+    {
+      "account": "Bank",
+      "dr": "100000.00",
+      "cr": "0.00"
+    },
+    {
+      "account": "Share capital",
+      "dr": "0.00",
+      "cr": "100000.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "date": "2026-03-31",
+      "purpose": "Transfer surplus to share capital without an issue",
+      "lines": [
+        {
+          "account": "Retained earnings",
+          "dr": "5000.00",
+          "cr": "0.00"
+        },
+        {
+          "account": "Share capital",
+          "dr": "0.00",
+          "cr": "5000.00"
+        }
+      ]
+    }
+  ],
+  "expected_error": "FROZEN_SHARE_CAPITAL"
+}
