@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from http.client import HTTPException
 import json
@@ -12,12 +13,20 @@ import urllib.error
 import urllib.request
 import uuid
 
-from .gateway import AIGatewayError, active_call_policy
+from .gateway import AIGatewayError, _decimal_env, active_call_policy, record_external_ocr_usage
 
 DEFAULT_LLAMA_BASE_URL = "https://api.cloud.llamaindex.ai"
 DEFAULT_LLAMA_TIER = "cost_effective"
 DEFAULT_POLL_TIMEOUT_SECONDS = 180.0
 DEFAULT_POLL_INTERVAL_SECONDS = 1.5
+
+# LlamaCloud pay-as-you-go is $1.50 per 1,000 credits. The v2 parse tiers use
+# 3, 10, and 25 credits per page; contracted and Pro rates can be overridden.
+_LLAMA_PARSE_USD_PER_PAGE = {
+    "cost-effective": ("LLAMA_PARSE_COST_EFFECTIVE_USD_PER_PAGE", Decimal("0.0045")),
+    "agentic": ("LLAMA_PARSE_AGENTIC_USD_PER_PAGE", Decimal("0.015")),
+    "agentic-plus": ("LLAMA_PARSE_AGENTIC_PLUS_USD_PER_PAGE", Decimal("0.0375")),
+}
 
 
 class TableOCRError(AIGatewayError):
@@ -56,6 +65,41 @@ def _cache_path(pdf_bytes: bytes, backend: str, tier: str) -> Path | None:
     cache_dir = Path(os.getenv("TABLE_OCR_CACHE_DIR", "reports/table_ocr_cache"))
     digest = sha256(pdf_bytes).hexdigest()[:24]
     return cache_dir / f"{backend}_{tier}_{digest}.json"
+
+
+def _llamaparse_usd_per_page(tier: str) -> tuple[str, Decimal]:
+    normalized = tier.strip().lower().replace("_", "-").replace(" ", "-")
+    config = _LLAMA_PARSE_USD_PER_PAGE.get(normalized)
+    if config is None:
+        raise TableOCRError(
+            f"Unsupported LlamaParse tier {tier!r}; expected cost-effective, agentic, or agentic-plus"
+        )
+    env_name, default_rate = config
+    raw = os.getenv(env_name)
+    if raw is None or not raw.strip():
+        return normalized, default_rate
+    try:
+        rate = Decimal(raw)
+    except InvalidOperation as exc:
+        raise TableOCRError(f"{env_name} must be a positive Decimal, got {raw!r}") from exc
+    if not rate.is_finite() or rate <= 0:
+        raise TableOCRError(f"{env_name} must be a positive Decimal, got {raw!r}")
+    return normalized, rate
+
+
+def _record_llamaparse_usage(
+    pdf_bytes: bytes, tier_name: str, tier_usd_rate: Decimal, pages: int, *,
+    cache_hit: bool, status: str = "success",
+) -> None:
+    record_external_ocr_usage(
+        user_id="system",
+        source_doc_id=sha256(pdf_bytes).hexdigest(),
+        model_name=f"llamaparse:{tier_name}",
+        pages=pages,
+        usd_cost_per_page=tier_usd_rate,
+        cache_hit=cache_hit,
+        status=status,
+    )
 
 
 def _http_json(
@@ -182,20 +226,45 @@ def parse_pdf_tables(pdf_path: str | Path, *, backend: str | None = None, tier: 
     path = Path(pdf_path)
     pdf_bytes = path.read_bytes()
     resolved_tier = (tier or os.getenv("LLAMA_PARSE_TIER", DEFAULT_LLAMA_TIER)).strip() or DEFAULT_LLAMA_TIER
+    tier_name = tier_usd_rate = None
+    if resolved_backend == "llamaparse":
+        tier_name, tier_usd_rate = _llamaparse_usd_per_page(resolved_tier)
 
     cached = _cache_path(pdf_bytes, resolved_backend, resolved_tier)
     if cached is not None and cached.is_file():
+        cached_pages = None
         try:
             payload = json.loads(cached.read_text(encoding="utf-8"))
             if isinstance(payload, list) and payload:
-                return [(int(item["page"]), str(item["markdown"])) for item in payload]
+                cached_pages = [(int(item["page"]), str(item["markdown"])) for item in payload]
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        if cached_pages is not None:
+            if resolved_backend == "llamaparse":
+                assert tier_name is not None and tier_usd_rate is not None
+                _record_llamaparse_usage(
+                    pdf_bytes, tier_name, tier_usd_rate, len(cached_pages), cache_hit=True,
+                )
+            return cached_pages
 
     if resolved_backend == "llamaparse":
-        pages = _parse_with_llamaparse(path, pdf_bytes, tier=resolved_tier)
+        assert tier_name is not None and tier_usd_rate is not None
+        # Fail closed before the external request if we cannot translate its
+        # page charge into INR for the shared usage ledger.
+        _decimal_env("USD_TO_INR_RATE", required=True)
+        try:
+            pages = _parse_with_llamaparse(path, pdf_bytes, tier=resolved_tier)
+        except Exception:
+            _record_llamaparse_usage(
+                pdf_bytes, tier_name, tier_usd_rate, 0, cache_hit=False, status="failure",
+            )
+            raise
     else:
         raise TableOCRError(f"Unsupported PDF_OCR_BACKEND {resolved_backend!r}; expected 'llamaparse'")
+
+    _record_llamaparse_usage(
+        pdf_bytes, tier_name, tier_usd_rate, len(pages), cache_hit=False,
+    )
 
     if cached is not None:
         try:

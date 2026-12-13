@@ -69,6 +69,8 @@ class UsageRecord:
     raw_usd_cost: Decimal
     inr_cost: Decimal
     status: str
+    pages: int | None = None
+    cache_hit: bool | None = None
 
     def __post_init__(self) -> None:
         if isinstance(self.input_tokens, bool) or not isinstance(self.input_tokens, int) or self.input_tokens < 0:
@@ -81,6 +83,12 @@ class UsageRecord:
                 raise ValueError(f"{field} must be a finite non-negative Decimal")
         if self.status not in {"success", "failure"}:
             raise ValueError("status must be success or failure")
+        if self.pages is not None and (
+            isinstance(self.pages, bool) or not isinstance(self.pages, int) or self.pages < 0
+        ):
+            raise ValueError("pages must be a non-negative integer")
+        if self.cache_hit is not None and not isinstance(self.cache_hit, bool):
+            raise ValueError("cache_hit must be a boolean")
 
 
 class AIGatewayError(RuntimeError):
@@ -152,8 +160,58 @@ def _append_record(record: UsageRecord) -> None:
     payload = asdict(record)
     payload["raw_usd_cost"] = str(record.raw_usd_cost)
     payload["inr_cost"] = str(record.inr_cost)
+    if record.pages is None:
+        payload.pop("pages")
+    if record.cache_hit is None:
+        payload.pop("cache_hit")
     with path.open("a", encoding="utf-8") as ledger:
         ledger.write(json.dumps(payload, sort_keys=True) + "\n")
+
+
+def record_external_ocr_usage(
+    *, user_id: str, source_doc_id: str, model_name: str, pages: int,
+    usd_cost_per_page: Decimal, cache_hit: bool = False, status: str = "success",
+) -> UsageRecord:
+    """Append exact per-page external OCR usage to the shared usage ledger.
+
+    External OCR providers do not report token usage through ``call_ai``. This
+    helper records their page-based USD charge and the corresponding INR amount
+    while retaining the same append-only usage format.
+    """
+    if isinstance(pages, bool) or not isinstance(pages, int) or pages < 0:
+        raise ValueError("pages must be a non-negative integer")
+    if not isinstance(cache_hit, bool):
+        raise ValueError("cache_hit must be a boolean")
+    if not isinstance(user_id, str) or not user_id.strip():
+        raise ValueError("user_id must be non-empty text")
+    if not isinstance(source_doc_id, str):
+        raise ValueError("source_doc_id must be text")
+    if not isinstance(model_name, str) or not model_name.strip():
+        raise ValueError("model_name must be non-empty text")
+    per_page_rate = _cost_rate(usd_cost_per_page, "usd_cost_per_page")
+
+    if cache_hit or pages == 0:
+        raw_usd = Decimal("0.00")
+        inr_cost = Decimal("0.00")
+    else:
+        exchange_rate = _decimal_env("USD_TO_INR_RATE", required=True)
+        raw_usd = Decimal(pages) * per_page_rate
+        inr_cost = raw_usd * exchange_rate
+    record = UsageRecord(
+        user_id=user_id.strip(),
+        source_doc_id=source_doc_id,
+        feature="TABLE_OCR",
+        model_name=model_name.strip(),
+        input_tokens=0,
+        output_tokens=0,
+        raw_usd_cost=raw_usd,
+        inr_cost=inr_cost,
+        status=status,
+        pages=pages,
+        cache_hit=cache_hit,
+    )
+    _append_record(record)
+    return record
 
 
 def resolve_model_name(feature: str, *, mock: bool | None = None) -> str:
