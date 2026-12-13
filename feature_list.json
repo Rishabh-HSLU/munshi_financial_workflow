@@ -298,5 +298,26 @@
     "description": "Wire the four CA review tabs, pattern approvals, ledger edits and client queries to Piece 5A.",
     "mode": "hybrid",
     "passes": false
+  },
+  {
+    "id": "books-piece-6",
+    "name": "Piece 6: Deferred",
+    "description": "Deferred pending a separate brief.",
+    "mode": "deterministic",
+    "passes": false
+  },
+  {
+    "id": "books-piece-7",
+    "name": "Piece 7: Six-form CMA and 60-second credit spreading",
+    "description": "Produce exact annual spreads, credit ratios, MPBF and tie-outs through JSON and formula-driven Excel endpoints verified in LibreOffice Calc.",
+    "mode": "deterministic",
+    "passes": true
+  },
+  {
+    "id": "books-piece-8",
+    "name": "Piece 8: Pending",
+    "description": "Reserved for the next deterministic books milestone.",
+    "mode": "deterministic",
+    "passes": false
   }
 ]

@@ -25,6 +25,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter
 from xlrd import XLRDError
 
+from src.credit_spread_router import router as credit_router
 from src.engine.adjustments import Adjustment, apply_adjustments
 from src.engine.balance_sheet import (
     CompiledBalanceSheet, LedgerMapping, PartnerTerms, compile_balance_sheet,
@@ -36,6 +37,7 @@ from src.ingest import Stage4RepairError, ingest_trial_balance
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 app = FastAPI()
+app.include_router(credit_router)
 trial_balance_json = TypeAdapter(TrialBalance)
 statement_json = TypeAdapter(CompiledBalanceSheet)
 

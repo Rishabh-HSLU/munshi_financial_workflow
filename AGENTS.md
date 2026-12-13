@@ -64,6 +64,7 @@ docs/
     └── hybrid_ingestion_v2.md
 reports/
 src/
+├── credit_spread_router.py
 ├── ai/
 │   ├── __init__.py
 │   ├── balance_sheet.py
@@ -76,6 +77,11 @@ src/
 │   ├── main.py
 │   └── static/
 ├── books/
+│   ├── cma/
+│   │   ├── __init__.py
+│   │   ├── models.py
+│   │   ├── engine.py
+│   │   └── excel.py
 │   ├── __init__.py
 │   ├── models.py
 │   ├── ledger.py
@@ -116,6 +122,7 @@ src/
 │   └── stage4_vision_extractors.py
 └── schema.py
 tests/
+├── test_books_cma.py
 ├── test_books_reconcile.py
 ├── test_books_triage.py
 └── fixtures/
@@ -124,6 +131,7 @@ tests/
         └── README.md
 ```
 ## Workflow
+- Piece 7 serves POST `/api/credit/spread` and `/api/credit/spread/excel`. Supply consecutive years, exact INR strings, tangible assets and separate short-term bank debt. Nayak uses the ₹5 crore working-capital limit. Form VI starts after the baseline year and requires reserves to roll forward by PAT less dividends. Undefined ratios are blank. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_cma` with LibreOffice Calc.
 - Stage 00-A uses exact Decimal postings. `src/books/schedules.py` reconciles eight schedules and `src/books/snapshot.py` transfers nominal balances and opens the next ledger. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_core tests.test_books_schedules`.
 - Stage 00-B returns one `ReconciliationException` per external discrepancy for Piece 5. Supply signed bank balances, one-based statement sequences and unpaid March 31 invoice amounts. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_reconcile`.
 - Stage 00-C Piece 5A uses `src.ai.triage.triage_exceptions` with `AI_MODEL=command-a-03-2025` and a gateway ledger under `reports/`. Totals sum absolute differences. Pass original exceptions and explicit row or pattern edits to `apply_ca_decisions`. Approvals require head, head_side, counter_account and purpose. Row queries override batch approvals. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_triage` offline. Only with live authorization use `PYTHONPATH=. uv run python -m src.ai.triage --live --k 3 --no-cache`. Piece 5B owns UI wiring.
