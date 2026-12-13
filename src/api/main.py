@@ -25,6 +25,8 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter
 from xlrd import XLRDError
 
+from src.books.models import ZERO
+from src.books.reconcile import ReconciliationException
 from src.engine.adjustments import Adjustment, apply_adjustments
 from src.engine.balance_sheet import (
     CompiledBalanceSheet, LedgerMapping, PartnerTerms, compile_balance_sheet,
@@ -294,6 +296,90 @@ def suggest(body: SuggestRequest):
          "requires_review": row.requires_review}
         for row in rows
     ]}, headers={"X-AI-Cost-INR": _usage_cost_inr()})
+
+
+class BooksTriageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    exceptions: list[ReconciliationException]
+    user_id: str = "local-ca"
+
+
+class BooksTriageApplyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    exceptions: list[ReconciliationException]
+    decisions: dict[str, dict[str, str | None]]
+    posting_date: date
+
+
+@app.post("/api/books/triage")
+def books_triage(
+    body: Annotated[BooksTriageRequest, BeforeValidator(_require_decimal_strings)],
+):
+    from ..ai.triage import triage_exceptions
+
+    try:
+        payload = triage_exceptions(body.exceptions, user_id=body.user_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return JSONResponse(
+        status_code=422,
+        content=payload,
+        headers={"X-AI-Cost-INR": _usage_cost_inr()},
+    )
+
+
+@app.post("/api/books/triage/apply")
+def books_triage_apply(
+    body: Annotated[BooksTriageApplyRequest, BeforeValidator(_require_decimal_strings)],
+):
+    from ..ai.triage import apply_ca_decisions
+
+    try:
+        result = apply_ca_decisions(
+            body.exceptions,
+            body.decisions,
+            posting_date=body.posting_date,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+    vouchers = []
+    grand_dr = ZERO
+    grand_cr = ZERO
+    for voucher in result["vouchers"]:
+        v_dr = sum((line.dr for line in voucher.lines), ZERO)
+        v_cr = sum((line.cr for line in voucher.lines), ZERO)
+        grand_dr += v_dr
+        grand_cr += v_cr
+        vouchers.append({
+            "date": voucher.date.isoformat(),
+            "purpose": voucher.purpose,
+            "lines": [
+                {
+                    "account": line.account,
+                    "dr": format(line.dr, ".2f"),
+                    "cr": format(line.cr, ".2f"),
+                }
+                for line in voucher.lines
+            ],
+            "total_dr": format(v_dr, ".2f"),
+            "total_cr": format(v_cr, ".2f"),
+            "drift": format(v_dr - v_cr, ".2f"),
+        })
+
+    return JSONResponse(
+        {
+            "vouchers": vouchers,
+            "parked": result["parked"],
+            "client_queries": result["client_queries"],
+            "total_dr": format(grand_dr, ".2f"),
+            "total_cr": format(grand_cr, ".2f"),
+            "drift": format(grand_dr - grand_cr, ".2f"),
+        },
+        headers={"X-AI-Cost-INR": _usage_cost_inr()},
+    )
 
 
 # Explicit asset routes keep the offline boundary inspectable.

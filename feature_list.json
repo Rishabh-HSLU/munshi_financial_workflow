@@ -297,6 +297,13 @@
     "name": "Stage 00-C Piece 5B: Keyboard-first Warm-Stone 422 UI",
     "description": "Wire the four CA review tabs, pattern approvals, ledger edits and client queries to Piece 5A.",
     "mode": "hybrid",
+    "passes": true
+  },
+  {
+    "id": "books-piece-6",
+    "name": "Stage 00-D Piece 6: End-to-end books closing and finalization bridge",
+    "description": "Wire approved triage vouchers into deterministic books closing, schedules, multi-year snapshots and Stage 02-04 statutory statements with exact Decimal tie-out.",
+    "mode": "hybrid",
     "passes": false
   }
 ]

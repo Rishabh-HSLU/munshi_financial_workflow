@@ -15,7 +15,7 @@
   };
 
   const state = {
-    view: "dashboard", // 'dashboard' | 'workspace'
+    view: "dashboard", // 'dashboard' | 'workspace' | 'triage'
     splitPct: 41,
     filterStatus: "all",
     searchQuery: "",
@@ -40,7 +40,43 @@
       purpose: "",
     },
     jvSeq: 0,
+    triage: {
+      exceptions: [],
+      draft: null,
+      activeTab: "bank_cash",
+      postingDate: "2026-03-31",
+      rowEdits: {},
+      batchEdits: {},
+      postedResult: null,
+      loading: false,
+      error: "",
+    },
   };
+
+  const TRIAGE_TABS = [
+    { id: "bank_cash", label: "Bank / Cash" },
+    { id: "gst", label: "GST" },
+    { id: "tds_26as", label: "26AS / AIS" },
+    { id: "msme_43bh", label: "MSME 43B(h)" },
+  ];
+
+  const TRIAGE_LEDGER_HEADS = [
+    "Cash in Hand",
+    "Drawings",
+    "Bank Charges",
+    "Input GST",
+    "Output GST",
+    "TDS Receivable",
+    "Income",
+    "MSME 43B(h)",
+    "Office Cash",
+    "Office Petty Cash",
+    "Partner Drawings",
+    "Bank Account",
+    "GST Payable",
+    "TDS Payable",
+    "Sundry Creditors",
+  ];
 
   function esc(str) {
     return String(str ?? "")
@@ -1676,21 +1712,481 @@
     `;
   }
 
+  function triageCounterAccount(source) {
+    if (source === "bank" || source === "books" || source === "loan") return "Bank Account";
+    if (source === "GSTR-1" || source === "GSTR-2B" || source === "GSTR-3B") return "GST Payable";
+    if (source === "26AS" || source === "AIS") return "TDS Payable";
+    return "Sundry Creditors";
+  }
+
+  function triageHeadSide(amountDiff) {
+    return String(amountDiff ?? "").trim().startsWith("-") ? "dr" : "cr";
+  }
+
+  function absDecimalStr(value) {
+    const s = String(value ?? "0").trim();
+    return s.startsWith("-") ? s.slice(1) : s;
+  }
+
+  function allTriageItems() {
+    const tabs = state.triage.draft?.tabs || {};
+    return TRIAGE_TABS.flatMap(t => tabs[t.id]?.items || []);
+  }
+
+  function findTriageItem(rowId) {
+    return allTriageItems().find(item => item.id === rowId) || null;
+  }
+
+  function effectiveTriageDecision(item) {
+    const rowEdit = state.triage.rowEdits[item.id];
+    const batchEdit = state.triage.batchEdits[item.pattern_group_key];
+    if (rowEdit?.action === "ask_client") {
+      return {
+        status: "parked",
+        action: "ask_client",
+        head: "",
+        clientQueryText: rowEdit.client_query_text || item.client_query_text || "Please clarify this entry and share supporting documents.",
+      };
+    }
+    if (rowEdit?.action === "approve" && rowEdit.head) {
+      return {
+        status: "staged",
+        action: "approve",
+        head: rowEdit.head,
+        counterAccount: rowEdit.counter_account || triageCounterAccount(item.source),
+        headSide: rowEdit.head_side || triageHeadSide(item.amount_diff),
+        purpose: rowEdit.purpose || `CA triage: ${item.narration}`,
+      };
+    }
+    if (!rowEdit && batchEdit?.head) {
+      return {
+        status: "staged",
+        action: "approve_batch",
+        head: batchEdit.head,
+        counterAccount: batchEdit.counter_account || triageCounterAccount(item.source),
+        headSide: batchEdit.head_side || triageHeadSide(item.amount_diff),
+        purpose: batchEdit.purpose || `CA batch triage: ${item.narration}`,
+      };
+    }
+    return {
+      status: "pending",
+      action: null,
+      head: rowEdit?.draftHead || "",
+      clientQueryText: item.client_query_text || "",
+    };
+  }
+
+  function computeTriageMetrics() {
+    const tabs = state.triage.draft?.tabs || {};
+    const tabStats = {};
+    const unresolvedValues = [];
+    const queryLines = [];
+    const parkedItems = [];
+    let stagedCount = 0;
+    let approvedCount = 0;
+
+    for (const tab of TRIAGE_TABS) {
+      const items = tabs[tab.id]?.items || [];
+      const tabUnresolved = [];
+      let tabPending = 0;
+      for (const item of items) {
+        const eff = effectiveTriageDecision(item);
+        const absAmt = absDecimalStr(item.amount_diff);
+        if (eff.status === "staged") {
+          stagedCount += 1;
+          approvedCount += 1;
+        } else {
+          tabUnresolved.push(absAmt);
+          unresolvedValues.push(absAmt);
+          if (eff.status === "parked") {
+            stagedCount += 1;
+            parkedItems.push({ item, question: eff.clientQueryText });
+            const label = String(item.narration || "").replace(/\s+/g, " ").trim();
+            queryLines.push(`${queryLines.length + 1}. ${item.source} · ${label} · ₹${item.amount_diff} — ${eff.clientQueryText}`);
+          } else {
+            tabPending += 1;
+          }
+        }
+      }
+      tabStats[tab.id] = {
+        total: items.length,
+        pending: tabPending,
+        unresolvedInr: exactSumDecimals(tabUnresolved),
+      };
+    }
+
+    return {
+      totalUnresolvedInr: exactSumDecimals(unresolvedValues),
+      stagedCount,
+      approvedCount,
+      parkedItems,
+      whatsappText: queryLines.join("\n"),
+      tabStats,
+    };
+  }
+
+  function buildTriageDecisions() {
+    const decisions = {};
+    for (const [pattern, batch] of Object.entries(state.triage.batchEdits)) {
+      if (batch?.head) {
+        decisions[pattern] = {
+          action: "approve_batch",
+          head: batch.head,
+          counter_account: batch.counter_account,
+          head_side: batch.head_side,
+          purpose: batch.purpose,
+        };
+      }
+    }
+    for (const [rowId, edit] of Object.entries(state.triage.rowEdits)) {
+      if (edit?.action === "approve" && edit.head) {
+        decisions[rowId] = {
+          action: "approve",
+          head: edit.head,
+          counter_account: edit.counter_account,
+          head_side: edit.head_side,
+          purpose: edit.purpose,
+        };
+      } else if (edit?.action === "ask_client") {
+        decisions[rowId] = {
+          action: "ask_client",
+          client_query_text: edit.client_query_text,
+        };
+      }
+    }
+    return decisions;
+  }
+
+  function refreshTriageLiveChrome() {
+    const m = computeTriageMetrics();
+    const counterEl = document.getElementById("triageUnresolvedInr");
+    if (counterEl) {
+      counterEl.textContent = `Unresolved ₹${formatIndianNumber(m.totalUnresolvedInr, 2)}`;
+      const pill = counterEl.closest(".triage-counter-pill");
+      if (pill) pill.classList.toggle("is-clear", m.totalUnresolvedInr === "0.00");
+    }
+    const stagedEl = document.getElementById("triageStagedCount");
+    if (stagedEl) stagedEl.textContent = `${m.stagedCount} staged`;
+    const parkedEl = document.getElementById("triageParkedCount");
+    if (parkedEl) parkedEl.textContent = `${m.parkedItems.length} parked`;
+    const postBtn = document.getElementById("triageConfirmPostBtn");
+    if (postBtn) postBtn.disabled = m.stagedCount === 0 || state.triage.loading;
+
+    for (const tab of TRIAGE_TABS) {
+      const meta = document.getElementById(`triageTabMeta-${tab.id}`);
+      const st = m.tabStats[tab.id];
+      if (meta && st) meta.textContent = `${st.total} · ₹${formatIndianNumber(st.unresolvedInr, 2)}`;
+    }
+
+    document.querySelectorAll("tr.triage-row").forEach(tr => {
+      const rowId = tr.getAttribute("data-triage-row-id");
+      const item = findTriageItem(rowId);
+      if (!item) return;
+      const eff = effectiveTriageDecision(item);
+      tr.classList.toggle("is-staged", eff.status === "staged");
+      tr.classList.toggle("is-parked", eff.status === "parked");
+      const badge = tr.querySelector(".triage-status-badge");
+      if (badge) {
+        badge.classList.toggle("is-staged", eff.status === "staged");
+        badge.classList.toggle("is-parked", eff.status === "parked");
+        badge.textContent = eff.status === "staged"
+          ? (eff.action === "approve_batch" ? "Batch Staged" : "Staged")
+          : eff.status === "parked"
+            ? "Parked (Query)"
+            : "Pending";
+      }
+    });
+
+    const drawerBody = document.getElementById("triageQueryDrawerBody");
+    if (drawerBody) {
+      drawerBody.innerHTML = renderTriageDrawerBody(m);
+      const copyBtn = document.getElementById("triageCopyWhatsappBtn");
+      if (copyBtn) copyBtn.onclick = () => copyTriageWhatsapp(m.whatsappText);
+    }
+  }
+
+  async function copyTriageWhatsapp(text) {
+    if (!text) {
+      showToast("No parked client queries to copy yet.", "amber");
+      return;
+    }
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(text);
+      }
+      state.triage.lastCopiedWhatsapp = text;
+      showToast("WhatsApp client query copied.", "emerald");
+    } catch {
+      state.triage.lastCopiedWhatsapp = text;
+      showToast("WhatsApp query ready to copy.", "emerald");
+    }
+  }
+
+  async function loadBooksTriage(exceptions, opts = {}) {
+    state.triage.loading = true;
+    state.triage.error = "";
+    try {
+      const resp = await fetch("/api/books/triage", postJson({
+        exceptions,
+        user_id: opts.userId || state.userId,
+      }));
+      updateCost(resp);
+      const data = await resp.json().catch(() => ({}));
+      if (resp.status !== 422 && !resp.ok) {
+        throw new Error(typeof data.detail === "string" ? data.detail : "Books triage request failed.");
+      }
+      if (!data.review_draft) {
+        throw new Error(typeof data.detail === "string" ? data.detail : "Missing review draft payload.");
+      }
+      state.triage = {
+        exceptions: [...exceptions],
+        draft: data.review_draft,
+        activeTab: opts.activeTab || "bank_cash",
+        postingDate: opts.postingDate || state.triage.postingDate || "2026-03-31",
+        rowEdits: {},
+        batchEdits: {},
+        postedResult: null,
+        loading: false,
+        error: "",
+      };
+      state.view = "triage";
+      render();
+      return data;
+    } catch (err) {
+      state.triage.loading = false;
+      state.triage.error = err.message;
+      showToast(err.message, "amber");
+      throw err;
+    }
+  }
+
+  async function applyBooksTriage() {
+    const metrics = computeTriageMetrics();
+    if (metrics.stagedCount === 0) {
+      showToast("Stage at least one approval or client query first.", "amber");
+      return null;
+    }
+    state.triage.loading = true;
+    render();
+    try {
+      const data = await apiJson(await fetch("/api/books/triage/apply", postJson({
+        exceptions: state.triage.exceptions,
+        decisions: buildTriageDecisions(),
+        posting_date: state.triage.postingDate,
+      })));
+      state.triage.postedResult = data;
+      state.triage.loading = false;
+      render();
+      showToast(`Posted ${data.vouchers.length} balanced voucher(s) (drift ₹${data.drift}).`, "emerald");
+      return data;
+    } catch (err) {
+      state.triage.loading = false;
+      state.triage.error = err.message;
+      render();
+      showToast(err.message, "amber");
+      throw err;
+    }
+  }
+
+  function renderTriageDrawerBody(m) {
+    if (!m.parkedItems.length) {
+      return `<p class="empty-note">Press <span class="triage-kbd">Alt+Q</span> on any row to park a query for the client.</p>`;
+    }
+    const listHtml = m.parkedItems.map(({ item, question }) => `
+      <div class="triage-voucher-item">
+        <div><strong>${esc(item.narration)}</strong> · <span class="mono-num">₹${esc(item.amount_diff)}</span></div>
+        <div style="color:var(--ink-secondary);margin-top:3px;">${esc(question)}</div>
+      </div>
+    `).join("");
+    return `
+      <div class="triage-voucher-list">${listHtml}</div>
+      <textarea id="triageWhatsappPreview" class="triage-whatsapp-box" readonly>${esc(m.whatsappText)}</textarea>
+      <button id="triageCopyWhatsappBtn" type="button" class="btn btn-outline btn-xs">Copy WhatsApp Query</button>
+    `;
+  }
+
+  function renderBooksTriage() {
+    if (!state.triage.draft) {
+      return `
+        <div class="triage-cockpit">
+          <div class="triage-header">
+            <div class="triage-header-left">
+              <button id="triageBackBtn" type="button" class="btn btn-subtle btn-xs">← Clients</button>
+              <div>
+                <div class="ws-title">422 Reconciliation Triage Cockpit</div>
+                <div class="ws-sub">Keyboard-first CA review for Bank/Cash, GST, 26AS/AIS, and MSME 43B(h) exceptions.</div>
+              </div>
+            </div>
+          </div>
+          <div class="empty-state">
+            No reconciliation draft loaded yet. Load books exceptions via <code>POST /api/books/triage</code> to begin CA review.
+          </div>
+        </div>
+      `;
+    }
+
+    const m = computeTriageMetrics();
+    const activeItems = state.triage.draft.tabs?.[state.triage.activeTab]?.items || [];
+    const tabsHtml = TRIAGE_TABS.map(tab => {
+      const st = m.tabStats[tab.id] || { total: 0, unresolvedInr: "0.00" };
+      return `
+        <button type="button" class="triage-tab-btn ${state.triage.activeTab === tab.id ? "active" : ""}" data-triage-tab="${tab.id}">
+          <span>${esc(tab.label)}</span>
+          <span id="triageTabMeta-${tab.id}" class="triage-tab-meta mono-num">${st.total} · ₹${formatIndianNumber(st.unresolvedInr, 2)}</span>
+        </button>
+      `;
+    }).join("");
+
+    const rowsHtml = activeItems.length ? activeItems.map((item, idx) => {
+      const eff = effectiveTriageDecision(item);
+      const isDr = String(item.amount_diff).startsWith("-");
+      const dateLabel = item.metadata?.date || state.triage.postingDate;
+      const statusText = eff.status === "staged"
+        ? (eff.action === "approve_batch" ? "Batch Staged" : "Staged")
+        : eff.status === "parked"
+          ? "Parked (Query)"
+          : "Pending";
+      const aiHead = item.suggested_head || "MANUAL_CA_REVIEW";
+      return `
+        <tr class="triage-row ${eff.status === "staged" ? "is-staged" : eff.status === "parked" ? "is-parked" : ""}"
+            data-triage-row-id="${esc(item.id)}"
+            data-pattern-key="${esc(item.pattern_group_key)}">
+          <td>
+            <div class="triage-evidence-top">
+              <span class="triage-narration">${esc(item.narration)}</span>
+              <span class="triage-amount mono-num ${isDr ? "is-dr" : "is-cr"}">₹${esc(item.amount_diff)}</span>
+            </div>
+            <div class="triage-evidence-meta">
+              <span class="mono-num">${esc(dateLabel)}</span>
+              <span>${esc(item.source)} · ${esc(item.code)}</span>
+              <span class="triage-status-badge ${eff.status === "staged" ? "is-staged" : eff.status === "parked" ? "is-parked" : ""}">${statusText}</span>
+            </div>
+          </td>
+          <td>
+            <input type="text"
+                   class="triage-ledger-input"
+                   list="triageLedgerHeadsList"
+                   data-triage-input-id="${esc(item.id)}"
+                   data-triage-row-idx="${idx}"
+                   data-pattern-key="${esc(item.pattern_group_key)}"
+                   placeholder="Type ledger head or press Enter for AI (${esc(aiHead)})"
+                   value="${esc(eff.head)}" />
+            <div class="triage-ai-hint">
+              AI hint: <strong>${esc(aiHead)}</strong> (${esc(item.confidence || "low")}) — ${esc(item.rationale || "")}
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("") : `<tr><td colspan="2"><div class="empty-note">No exceptions in this tab.</div></td></tr>`;
+
+    const posted = state.triage.postedResult;
+    const postedHtml = posted ? `
+      <section id="triagePostedResult" class="triage-posted-card">
+        <div class="triage-drawer-head">
+          <h3 class="triage-drawer-title">Posted Vouchers (${posted.vouchers.length}) · Drift ₹${esc(posted.drift)}</h3>
+          <span class="ca-balanced-pill mono-num">Dr ₹${formatIndianNumber(posted.total_dr, 2)} = Cr ₹${formatIndianNumber(posted.total_cr, 2)}</span>
+        </div>
+        <div class="triage-voucher-list">
+          ${posted.vouchers.map(v => `
+            <div class="triage-voucher-item">
+              <div><strong>${esc(v.purpose)}</strong> · <span class="mono-num">${esc(v.date)}</span> · Drift ₹${esc(v.drift)}</div>
+              <div class="mono-num" style="color:var(--ink-secondary);margin-top:3px;">
+                ${v.lines.map(l => `${esc(l.account)}: Dr ₹${esc(l.dr)} / Cr ₹${esc(l.cr)}`).join(" | ")}
+              </div>
+            </div>
+          `).join("")}
+        </div>
+        ${posted.client_queries ? `<div style="font-size:12.5px;"><strong>Consolidated Client Queries:</strong><pre class="triage-whatsapp-box" style="min-height:80px;margin:6px 0 0;">${esc(posted.client_queries)}</pre></div>` : ""}
+      </section>
+    ` : "";
+
+    const headsList = TRIAGE_LEDGER_HEADS.map(h => `<option value="${esc(h)}"></option>`).join("");
+
+    return `
+      <div class="triage-cockpit">
+        <datalist id="triageLedgerHeadsList">${headsList}</datalist>
+        <div class="triage-header">
+          <div class="triage-header-left">
+            <button id="triageBackBtn" type="button" class="btn btn-subtle btn-xs">← Clients</button>
+            <div>
+              <div class="ws-title">422 Reconciliation Triage <span class="ca-review-badge">HTTP 422 · Staged Only</span></div>
+              <div class="ws-sub">Keyboard-first CA review. Nothing posts until you explicitly confirm.</div>
+            </div>
+            <span class="triage-counter-pill ${m.totalUnresolvedInr === "0.00" ? "is-clear" : ""}">
+              <span id="triageUnresolvedInr" class="mono-num">Unresolved ₹${formatIndianNumber(m.totalUnresolvedInr, 2)}</span>
+            </span>
+            <span id="triageStagedCount" class="triage-stat-pill mono-num">${m.stagedCount} staged</span>
+            <span id="triageParkedCount" class="triage-stat-pill mono-num">${m.parkedItems.length} parked</span>
+          </div>
+          <div class="triage-header-right">
+            <label style="font-size:12.5px;color:var(--ink-secondary);">
+              Posting Date
+              <input id="triagePostingDate" type="date" class="input triage-date-input mono-num" value="${esc(state.triage.postingDate)}" />
+            </label>
+            <button id="triageConfirmPostBtn" type="button" class="btn btn-primary" ${m.stagedCount === 0 || state.triage.loading ? "disabled" : ""}>
+              Confirm &amp; Post Approved Vouchers
+            </button>
+          </div>
+        </div>
+
+        <div class="triage-tabs" role="tablist" aria-label="Triage sources">${tabsHtml}</div>
+
+        <div class="triage-kbd-bar">
+          <span><span class="triage-kbd">Enter</span> Fill AI suggestion &amp; next</span>
+          <span>Type head to override immediately</span>
+          <span><span class="triage-kbd">↑</span>/<span class="triage-kbd">↓</span>/<span class="triage-kbd">Tab</span> Move rows</span>
+          <span><span class="triage-kbd">Ctrl+Shift+A</span> Batch pattern</span>
+          <span><span class="triage-kbd">Alt+Q</span> Park to Client Query Drawer</span>
+        </div>
+
+        <div class="triage-grid">
+          <div class="triage-table-wrap">
+            <table class="triage-table">
+              <thead>
+                <tr>
+                  <th style="width:52%;">Exact Evidence (Date · Narration · ₹ · Rule)</th>
+                  <th style="width:48%;">Ledger Head (Type-Ahead &amp; AI Suggestion)</th>
+                </tr>
+              </thead>
+              <tbody>${rowsHtml}</tbody>
+            </table>
+          </div>
+
+          <aside id="triageQueryDrawer" class="triage-drawer">
+            <div class="triage-drawer-head">
+              <h3 class="triage-drawer-title">Client Query Drawer</h3>
+              <span class="triage-stat-pill mono-num">${m.parkedItems.length} parked</span>
+            </div>
+            <div id="triageQueryDrawerBody">${renderTriageDrawerBody(m)}</div>
+          </aside>
+        </div>
+
+        ${postedHtml}
+      </div>
+    `;
+  }
+
   let lastRenderKey = "";
 
   function render() {
     document.body.classList.toggle("view-workspace", state.view === "workspace");
     document.getElementById("navDashboardBtn").classList.toggle("active", state.view === "dashboard");
     document.getElementById("navWorkspaceBtn").classList.toggle("active", state.view === "workspace");
+    const navTriageBtn = document.getElementById("navTriageBtn");
+    if (navTriageBtn) navTriageBtn.classList.toggle("active", state.view === "triage");
 
-    const renderKey = `${state.view}:${state.activeJobId || ""}:${state.leftTab}:${state.rightTab}`;
+    const renderKey = `${state.view}:${state.activeJobId || ""}:${state.leftTab}:${state.rightTab}:${state.triage.activeTab}`;
     const prevLeft = document.querySelector(".left-body")?.scrollTop ?? 0;
     const prevRight = document.querySelector(".right-scroll")?.scrollTop ?? 0;
     const preserveScroll = renderKey === lastRenderKey && state.view === "workspace";
     lastRenderKey = renderKey;
 
     const root = document.getElementById("appRoot");
-    root.innerHTML = state.view === "dashboard" ? renderDashboard() : renderWorkspace();
+    root.innerHTML = state.view === "dashboard"
+      ? renderDashboard()
+      : state.view === "triage"
+        ? renderBooksTriage()
+        : renderWorkspace();
     bindViewEvents();
 
     if (preserveScroll) {
@@ -2152,12 +2648,150 @@
         showToast("Reset pane split to default.");
       };
     }
+    // Books 422 Triage Cockpit bindings
+    const triageBack = document.getElementById("triageBackBtn");
+    if (triageBack) triageBack.onclick = () => { state.view = "dashboard"; render(); };
+
+    const triageDate = document.getElementById("triagePostingDate");
+    if (triageDate) triageDate.onchange = e => { state.triage.postingDate = e.target.value || "2026-03-31"; };
+
+    document.querySelectorAll("[data-triage-tab]").forEach(btn => {
+      btn.onclick = () => {
+        state.triage.activeTab = btn.getAttribute("data-triage-tab");
+        render();
+      };
+    });
+
+    const copyWhatsappBtn = document.getElementById("triageCopyWhatsappBtn");
+    if (copyWhatsappBtn) {
+      copyWhatsappBtn.onclick = () => copyTriageWhatsapp(computeTriageMetrics().whatsappText);
+    }
+
+    const confirmTriagePostBtn = document.getElementById("triageConfirmPostBtn");
+    if (confirmTriagePostBtn) {
+      confirmTriagePostBtn.onclick = () => applyBooksTriage().catch(() => {});
+    }
+
+    const triageInputs = [...document.querySelectorAll(".triage-ledger-input")];
+    triageInputs.forEach((inp, idx) => {
+      const rowId = inp.getAttribute("data-triage-input-id");
+      const pattern = inp.getAttribute("data-pattern-key");
+      const item = findTriageItem(rowId);
+      if (!item) return;
+
+      inp.oninput = e => {
+        const raw = e.target.value;
+        const trimmed = raw.trim();
+        if (trimmed && trimmed !== "MANUAL_CA_REVIEW") {
+          state.triage.rowEdits[rowId] = {
+            action: "approve",
+            head: trimmed,
+            draftHead: raw,
+            counter_account: triageCounterAccount(item.source),
+            head_side: triageHeadSide(item.amount_diff),
+            purpose: `CA triage: ${item.narration}`,
+          };
+        } else if (trimmed) {
+          state.triage.rowEdits[rowId] = { action: "draft", draftHead: raw };
+        } else {
+          delete state.triage.rowEdits[rowId];
+        }
+        refreshTriageLiveChrome();
+      };
+
+      inp.onkeydown = e => {
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "a") {
+          e.preventDefault();
+          const head = inp.value.trim() || (item.suggested_head && item.suggested_head !== "MANUAL_CA_REVIEW" ? item.suggested_head : "");
+          if (!head || head === "MANUAL_CA_REVIEW") {
+            showToast("Type a ledger head first before batch-applying with Ctrl+Shift+A.", "amber");
+            return;
+          }
+          state.triage.batchEdits[pattern] = {
+            action: "approve_batch",
+            head,
+            counter_account: triageCounterAccount(item.source),
+            head_side: triageHeadSide(item.amount_diff),
+            purpose: `CA batch triage: ${item.narration}`,
+          };
+          let count = 0;
+          for (const candidate of allTriageItems()) {
+            if (candidate.pattern_group_key !== pattern) continue;
+            if (state.triage.rowEdits[candidate.id]?.action === "ask_client") continue;
+            delete state.triage.rowEdits[candidate.id];
+            const el = triageInputs.find(node => node.getAttribute("data-triage-input-id") === candidate.id);
+            if (el) el.value = head;
+            count += 1;
+          }
+          refreshTriageLiveChrome();
+          showToast(`Batch-staged "${head}" across ${count} matching rows.`, "emerald");
+          return;
+        }
+
+        if (e.altKey && e.key.toLowerCase() === "q") {
+          e.preventDefault();
+          state.triage.rowEdits[rowId] = {
+            action: "ask_client",
+            client_query_text: item.client_query_text || "Please clarify this entry and share supporting documents.",
+          };
+          inp.value = "";
+          refreshTriageLiveChrome();
+          if (triageInputs[idx + 1]) triageInputs[idx + 1].focus();
+          return;
+        }
+
+        if (e.key === "ArrowDown") {
+          e.preventDefault();
+          if (triageInputs[idx + 1]) triageInputs[idx + 1].focus();
+          return;
+        }
+
+        if (e.key === "ArrowUp") {
+          e.preventDefault();
+          if (triageInputs[idx - 1]) triageInputs[idx - 1].focus();
+          return;
+        }
+
+        if (e.key === "Enter") {
+          e.preventDefault();
+          let trimmed = inp.value.trim();
+          if (!trimmed) {
+            if (item.suggested_head && item.suggested_head !== "MANUAL_CA_REVIEW") {
+              trimmed = item.suggested_head;
+              inp.value = trimmed;
+            } else {
+              showToast("Enter a ledger head or press Alt+Q to park for client query.", "amber");
+              return;
+            }
+          }
+          if (trimmed === "MANUAL_CA_REVIEW") {
+            showToast("Enter a valid ledger head or press Alt+Q to park.", "amber");
+            return;
+          }
+          state.triage.rowEdits[rowId] = {
+            action: "approve",
+            head: trimmed,
+            draftHead: inp.value,
+            counter_account: triageCounterAccount(item.source),
+            head_side: triageHeadSide(item.amount_diff),
+            purpose: `CA triage: ${item.narration}`,
+          };
+          refreshTriageLiveChrome();
+          if (triageInputs[idx + 1]) triageInputs[idx + 1].focus();
+        }
+      };
+    });
+
+    // Global navigation & modal listeners
   }
 
   // Global navigation & modal listeners
   document.getElementById("brandHomeBtn").onclick = () => { state.view = "dashboard"; render(); };
   document.getElementById("navDashboardBtn").onclick = () => { state.view = "dashboard"; render(); };
   document.getElementById("navWorkspaceBtn").onclick = () => { state.view = "workspace"; render(); };
+  const navTriageGlobal = document.getElementById("navTriageBtn");
+  if (navTriageGlobal) navTriageGlobal.onclick = () => { state.view = "triage"; render(); };
+  if (typeof window !== "undefined") window.munshiLoadBooksTriage = loadBooksTriage;
   document.getElementById("modalCloseBtn").onclick = closeModal;
   document.getElementById("modalCancelBtn").onclick = closeModal;
   document.getElementById("fileUploadInput").onchange = e => {

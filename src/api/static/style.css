@@ -890,3 +890,47 @@ button { cursor: pointer; }
 .ca-swap-btn { background:#b45309; color:#fff; border:0; border-radius:5px; padding:4px 7px; font-size:12px; cursor:pointer; white-space:nowrap; }
 .ca-pdf-bar { display:flex; justify-content:space-between; align-items:center; padding:6px 8px; background:#fafaf9; border:1px solid #e7e5e4; border-radius:6px; margin-bottom:8px; font-size:13.5px; color:#57534e; }
 .ca-pdf-iframe { flex:1; width:100%; min-height:540px; border:1px solid #e7e5e4; border-radius:6px; background:#f5f5f4; }
+
+/* === Piece 5B: Keyboard-First Warm-Stone 422 Triage Cockpit === */
+.triage-cockpit { display:flex; flex-direction:column; gap:12px; }
+.triage-header { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; padding:12px 16px; }
+.triage-header-left { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.triage-header-right { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.triage-counter-pill { display:inline-flex; align-items:center; gap:6px; padding:5px 11px; border-radius:999px; background:var(--amber-bg); border:1px solid var(--amber-border); color:var(--amber); font-weight:600; font-size:13.5px; }
+.triage-counter-pill.is-clear { background:#ecfdf5; border-color:#a7f3d0; color:var(--emerald); }
+.triage-stat-pill { padding:4px 9px; border-radius:6px; background:var(--bg-subtle); border:1px solid var(--border); color:var(--ink-secondary); font-size:12.5px; }
+.triage-date-input { width:146px; padding:6px 9px; font-size:13px; }
+.triage-tabs { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.triage-tab-btn { display:inline-flex; align-items:center; gap:8px; padding:8px 13px; border-radius:7px; border:1px solid var(--border); background:var(--bg-surface); color:var(--ink-secondary); font-size:13.5px; font-weight:500; }
+.triage-tab-btn:hover { border-color:var(--border-strong); color:var(--ink); }
+.triage-tab-btn.active { background:var(--ink); color:#fff; border-color:var(--ink); }
+.triage-tab-meta { font-size:12px; opacity:0.85; }
+.triage-kbd-bar { display:flex; align-items:center; gap:14px; flex-wrap:wrap; padding:8px 12px; border-radius:7px; background:var(--bg-muted); border:1px solid var(--border); font-size:12.5px; color:var(--ink-secondary); }
+.triage-kbd { display:inline-block; padding:1px 6px; border-radius:4px; border:1px solid var(--border-strong); background:#fff; color:var(--ink); font-family:var(--font-mono); font-size:11.5px; font-weight:600; }
+.triage-grid { display:grid; grid-template-columns:minmax(0, 1.85fr) minmax(300px, 1fr); gap:14px; align-items:start; }
+@media (max-width: 1020px) { .triage-grid { grid-template-columns:1fr; } }
+.triage-table-wrap { background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; overflow:auto; }
+.triage-table { width:100%; border-collapse:collapse; font-size:13.5px; }
+.triage-table th { text-align:left; padding:10px 12px; background:var(--bg-subtle); color:var(--ink-secondary); border-bottom:1px solid var(--border); font-weight:600; }
+.triage-table td { padding:10px 12px; border-bottom:1px solid var(--bg-muted); vertical-align:top; }
+.triage-row.is-staged { background:#f0fdf4; box-shadow:inset 3px 0 0 var(--emerald); }
+.triage-row.is-parked { background:var(--amber-bg); box-shadow:inset 3px 0 0 var(--amber); }
+.triage-evidence-top { display:flex; align-items:baseline; justify-content:space-between; gap:10px; }
+.triage-narration { font-weight:600; color:var(--ink); }
+.triage-amount { font-weight:600; white-space:nowrap; }
+.triage-amount.is-dr { color:var(--rose); }
+.triage-amount.is-cr { color:var(--emerald); }
+.triage-evidence-meta { display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-top:4px; font-size:12px; color:var(--ink-muted); }
+.triage-status-badge { display:inline-block; padding:1px 7px; border-radius:999px; font-size:11.5px; font-weight:600; background:var(--bg-muted); color:var(--ink-secondary); border:1px solid var(--border); }
+.triage-status-badge.is-staged { background:#dcfce7; color:#166534; border-color:#86efac; }
+.triage-status-badge.is-parked { background:#fef3c7; color:#92400e; border-color:#fcd34d; }
+.triage-ledger-input { width:100%; border:1px solid var(--border-strong); border-radius:6px; padding:7px 10px; background:#fff; color:var(--ink); font-size:13.5px; }
+.triage-ledger-input:focus { outline:2px solid #d97706; border-color:#d97706; }
+.triage-ai-hint { margin-top:5px; font-size:12px; color:var(--ink-muted); }
+.triage-drawer { background:var(--bg-surface); border:1px solid var(--border); border-radius:8px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+.triage-drawer-head { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+.triage-drawer-title { margin:0; font-size:15px; font-weight:600; }
+.triage-whatsapp-box { width:100%; min-height:170px; font-family:var(--font-mono); font-size:12px; background:var(--bg-subtle); border:1px solid var(--border); border-radius:6px; padding:9px; resize:vertical; }
+.triage-posted-card { background:var(--bg-surface); border:1px solid #86efac; border-radius:8px; padding:14px; display:flex; flex-direction:column; gap:10px; }
+.triage-voucher-list { display:flex; flex-direction:column; gap:8px; }
+.triage-voucher-item { border:1px solid var(--border); border-radius:6px; padding:9px 11px; background:var(--bg-subtle); font-size:13px; }
