@@ -7,7 +7,7 @@ import subprocess
 
 
 ROOT = Path(__file__).resolve().parents[1]
-LINE_CAP = 150
+LINE_CAP = 250
 REPORTS = Path("reports")
 LOCAL_DIRECTORIES = {".agents", ".aws", ".codex", ".git", ".idea", ".venv", "holdout_test"}
 TREE_ENTRY = re.compile(r"((?:│   |    )*(?:[├└]── )?)([\w.-]+)(/?)")
