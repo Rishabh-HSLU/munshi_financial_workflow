@@ -280,9 +280,16 @@
   },
   {
     "id": "books-piece-4",
-    "name": "Stage 00-A Piece 4",
-    "description": "Next deterministic books milestone. Scope pending.",
+    "name": "Stage 00-B Piece 4: Deterministic external proof and reconciliation",
+    "description": "Verify bank and OD movements, BRS, loan splits, GST, 26AS and AIS, and March 31 MSME disallowances with exact Decimal exceptions.",
     "mode": "deterministic",
+    "passes": true
+  },
+  {
+    "id": "books-piece-5",
+    "name": "Piece 5: Reconciliation exception triage",
+    "description": "Use the typed ReconciliationException handoff for CA review.",
+    "mode": "hybrid",
     "passes": false
   }
 ]
