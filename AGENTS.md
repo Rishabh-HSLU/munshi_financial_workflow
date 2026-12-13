@@ -1,14 +1,6 @@
 # Project Rules
 ```text
-.env.example
-.gitignore
-AGENTS.md
-init.sh
-feature_list.json
 handoff_state.json
-progress.txt
-pyproject.toml
-uv.lock
 checks/
 ├── __init__.py
 ├── __main__.py
@@ -83,6 +75,12 @@ src/
 │   ├── __init__.py
 │   ├── main.py
 │   └── static/
+├── books/
+│   ├── __init__.py
+│   ├── models.py
+│   ├── ledger.py
+│   ├── closing.py
+│   └── bridge.py
 ├── engine/
 │   ├── adjustments.py
 │   ├── balance_sheet.py
@@ -117,6 +115,7 @@ tests/
         └── README.md
 ```
 ## Workflow
+- Stage 00-A uses exact Decimal postings in `src/books/`. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_core` for the books oracles and final BS bridge.
 - Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md): the shipped UI is the 2-page Warm-Stone dashboard/workspace with the 422 `review_draft` CA Review Cockpit (element-id shell, draggable split pane); the F15a/F15b/F15c and Phase 3 contracts there are gated-legibility history, while `checks/lint_gui_contract.py` is the fast offline contract. Catalog flags (`warm-stone-ui`, `patch3-422-ca-review`) track the shipped state. Loop objectives (3 safe end-states, locked targets, Bucket A->B->C triage): [LOOP_OBJECTIVES.md](docs/references/LOOP_OBJECTIVES.md).
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` (see Handoff cadence below) syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.

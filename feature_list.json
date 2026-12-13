@@ -269,6 +269,6 @@
     "name": "Stage 00-A Piece 2: Deterministic books implementation",
     "description": "Implement the books workflow against the Stage 00-A golden accounting oracles.",
     "mode": "deterministic",
-    "passes": false
+    "passes": true
   }
 ]
