@@ -125,6 +125,7 @@ tests/
 ├── test_books_cma.py
 ├── test_books_reconcile.py
 ├── test_books_triage.py
+├── test_books_triage_ui.py
 └── fixtures/
     ├── triage_golden.json
     └── backtest/
@@ -135,6 +136,7 @@ tests/
 - Stage 00-A uses exact Decimal postings. `src/books/schedules.py` reconciles eight schedules and `src/books/snapshot.py` transfers nominal balances and opens the next ledger. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_core tests.test_books_schedules`.
 - Stage 00-B returns one `ReconciliationException` per external discrepancy for Piece 5. Supply signed bank balances, one-based statement sequences and unpaid March 31 invoice amounts. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_reconcile`.
 - Stage 00-C Piece 5A uses `src.ai.triage.triage_exceptions` with `AI_MODEL=command-a-03-2025` and a gateway ledger under `reports/`. Totals sum absolute differences. Pass original exceptions and explicit row or pattern edits to `apply_ca_decisions`. Approvals require head, head_side, counter_account and purpose. Row queries override batch approvals. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_triage` offline. Only with live authorization use `PYTHONPATH=. uv run python -m src.ai.triage --live --k 3 --no-cache`. Piece 5B owns UI wiring.
+- Stage 00-C Piece 5B adds `POST /api/books/triage` (HTTP 422 cockpit draft) and `POST /api/books/triage/apply` (balanced `Dr == Cr` vouchers + WhatsApp queries) plus the keyboard-first Warm-Stone 422 Triage Cockpit (`Enter`, direct-type override, `↑`/`↓`/`Tab`, `Ctrl+Shift+A` batch, `Alt+Q` query drawer, explicit Confirm & Post). Run `PYTHONPATH=. uv run python -m unittest tests.test_books_triage_ui` offline.
 - Follow [the UI blueprint](docs/references/UI_BLUEPRINT.md): the shipped UI is the 2-page Warm-Stone dashboard/workspace with the 422 `review_draft` CA Review Cockpit (element-id shell, draggable split pane); the F15a/F15b/F15c and Phase 3 contracts there are gated-legibility history, while `checks/lint_gui_contract.py` is the fast offline contract. Catalog flags (`warm-stone-ui`, `patch3-422-ca-review`) track the shipped state. Loop objectives (3 safe end-states, locked targets, Bucket A->B->C triage): [LOOP_OBJECTIVES.md](docs/references/LOOP_OBJECTIVES.md).
 - Use Python 3.13+, `uv`, and Poppler (`pdftotext` and `pdftoppm`). `./init.sh` (see Handoff cadence below) syncs dependencies and runs all sensors, unit tests, and the F11 backtest in mock mode.
 - Read `progress.txt` and the feature's `mode` in `feature_list.json`. Verify one feature at a time, mark it passing in the catalog, record evidence in `progress.txt`, then commit.

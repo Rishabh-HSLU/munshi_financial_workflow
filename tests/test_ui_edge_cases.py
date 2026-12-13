@@ -116,7 +116,8 @@ class ReviewEdgeCaseTests(unittest.TestCase):
                   .replace("SOURCE", json.dumps(APP_JS))
                   .replace("HELPERS", json.dumps(extracted_helpers()))
                   .replace("BODY", json.dumps("(async()=>{\n" + body + "\n})().catch(e=>{throw e});")))
-        result = subprocess.run(["node", "-e", script], capture_output=True, text=True)
+        # The full UI bundle can exceed the OS limit for a single argument.
+        result = subprocess.run(["node", "-"], input=script, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_warm_stone_shell_loads_and_navigation_toggles_body_class(self):

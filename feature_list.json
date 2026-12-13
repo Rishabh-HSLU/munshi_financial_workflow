@@ -297,7 +297,7 @@
     "name": "Stage 00-C Piece 5B: Keyboard-first Warm-Stone 422 UI",
     "description": "Wire the four CA review tabs, pattern approvals, ledger edits and client queries to Piece 5A.",
     "mode": "hybrid",
-    "passes": false
+    "passes": true
   },
   {
     "id": "books-piece-6",
