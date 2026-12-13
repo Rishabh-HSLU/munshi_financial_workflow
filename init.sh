@@ -80,6 +80,7 @@ uv sync
 uv run ruff check
 uv run python checks/validate_handoff_state.py
 uv run python checks/lint_sensor_immutability.py
+uv run python -m checks.lint_repo_hygiene
 uv run python checks/lint_agent_docs.py
 uv run python checks/lint_gui_contract.py
 uv run python -m checks.check_ui_stress

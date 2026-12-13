@@ -45,6 +45,7 @@ checks/
 ├── lint_hybrid_ingestion.py
 ├── lint_output_hygiene.py
 ├── lint_pdf_ai_sensor.py
+├── lint_repo_hygiene.py
 ├── lint_secret_hygiene.py
 ├── lint_sensor_immutability.py
 ├── lint_suspense_validator.py

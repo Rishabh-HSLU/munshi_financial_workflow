@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
-  "checkpoint_commit": "5eaea84336374b61ae5a2a98eb9d4b88f8889fb1",
-  "autonomy_level": 2,
+  "checkpoint_commit": "7775c8bc45079adf36cc8def01e9cc34cf9cba55",
+  "autonomy_level": 3,
   "global_invariants": [
     {
       "name": "exact_decimal_zero_float_money_paths",
@@ -23,12 +23,18 @@
     }
   ],
   "regression_locks": {
-    "offline_tests_min_pass": 429,
+    "offline_tests_min_pass": 457,
     "lock_file": "reports/dev_regression_lock.json",
     "max_allowed_regressions": 0
   },
   "active_stage": {
     "name": "harness_handoff_contract",
     "failed_strategies": []
+  },
+  "graduation_policy": {
+    "min_k": 3,
+    "required_pass_pow_k": 1.0,
+    "require_uncached": true,
+    "target_lock_file": "reports/dev_regression_lock.json"
   }
 }

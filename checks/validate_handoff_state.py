@@ -10,8 +10,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = "1.0"
-EXPECTED_AUTONOMY_LEVEL = 2
-MIN_OFFLINE_TESTS = 429
+EXPECTED_AUTONOMY_LEVEL = 3
+MIN_OFFLINE_TESTS = 457
 EXPECTED_LOCK_FILE = "reports/dev_regression_lock.json"
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 COMMAND_TIMEOUT_SECONDS = 120
@@ -52,6 +52,21 @@ def validate_state(state, root: Path, run_commands: bool = True) -> list[str]:
 
     if not _is_int(state.get("autonomy_level")) or state.get("autonomy_level") != EXPECTED_AUTONOMY_LEVEL:
         errors.append(f"autonomy_level must be {EXPECTED_AUTONOMY_LEVEL}")
+
+    policy = state.get("graduation_policy")
+    if not isinstance(policy, dict):
+        errors.append("Set graduation_policy to an object with all four graduation requirements")
+    else:
+        k = policy.get("min_k")
+        if not _is_int(k) or k < 3:
+            errors.append("Set graduation_policy.min_k to an integer >= 3")
+        score = policy.get("required_pass_pow_k")
+        if isinstance(score, bool) or score != 1.0:
+            errors.append("Set graduation_policy.required_pass_pow_k to 1.0")
+        if policy.get("require_uncached") is not True:
+            errors.append("Set graduation_policy.require_uncached to true")
+        if policy.get("target_lock_file") != EXPECTED_LOCK_FILE:
+            errors.append(f"Set graduation_policy.target_lock_file to {EXPECTED_LOCK_FILE}")
 
     locks = state.get("regression_locks")
     if not isinstance(locks, dict):
