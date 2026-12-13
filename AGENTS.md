@@ -126,12 +126,14 @@ tests/
 ├── test_books_reconcile.py
 ├── test_books_triage.py
 ├── test_books_triage_ui.py
+├── test_stage00_ui_flow.py
 └── fixtures/
     ├── triage_golden.json
     └── backtest/
         └── README.md
 ```
 ## Workflow
+- Stage 00 Door 2 uses Close Books (Skip Tally) on Clients. Download the JSON template from `GET /api/books/sample/{entity_type}`, replace the books, mappings, reconciliation evidence and CMA years, then upload. `POST /api/books/close-and-compile` requires approval or a client query for each discrepancy. Only approved vouchers post. Verify all five entities and the Chrome downloads offline with `PYTHONPATH=. uv run python -m unittest tests.test_stage00_ui_flow`.
 - Piece 7 serves POST `/api/credit/spread` and `/api/credit/spread/excel`. Supply consecutive years, exact INR strings, tangible assets and separate short-term bank debt. Nayak uses the ₹5 crore working-capital limit. Form VI starts after the baseline year and requires reserves to roll forward by PAT less dividends. Undefined ratios are blank. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_cma` with LibreOffice Calc.
 - Stage 00-A uses exact Decimal postings. `src/books/schedules.py` reconciles eight schedules and `src/books/snapshot.py` transfers nominal balances and opens the next ledger. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_core tests.test_books_schedules`.
 - Stage 00-B returns one `ReconciliationException` per external discrepancy for Piece 5. Supply signed bank balances, one-based statement sequences and unpaid March 31 invoice amounts. Run `PYTHONPATH=. uv run python -m unittest tests.test_books_reconcile`.

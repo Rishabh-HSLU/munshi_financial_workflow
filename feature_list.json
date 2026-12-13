@@ -319,5 +319,12 @@
     "description": "Reserved for the next deterministic books milestone.",
     "mode": "deterministic",
     "passes": false
+  },
+  {
+    "id": "stage00-ui-integration",
+    "name": "Close Books (Skip Tally) in Warm-Stone",
+    "description": "Review reconciliation exceptions, close books and open statements, eight schedules, the next FY snapshot and six-form CMA in the workspace.",
+    "mode": "hybrid",
+    "passes": true
   }
 ]

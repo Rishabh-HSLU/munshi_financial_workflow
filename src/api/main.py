@@ -8,7 +8,7 @@ the same compile body and layout, unit, and allow_draft query parameters.
 
 from dataclasses import replace
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 import json
 import os
 from pathlib import Path
@@ -25,8 +25,15 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter
 from xlrd import XLRDError
 
-from src.books.models import ZERO
-from src.books.reconcile import ReconciliationException
+from src.books import (
+    Books, ScheduleInputs, build_schedules, close_books, dump_snapshot, to_trial_balance,
+)
+from src.books.cma import CMARequest, spread
+from src.books.models import ZERO, Input, Text
+from src.books.reconcile import (
+    BankEntry, BankStatement, GSTAmounts, GSTOutward, LoanPayment, MSMEInvoice, ReconciliationException, TDSCredit,
+    reconcile_bank, reconcile_gst, reconcile_tds, section_43bh, verify_emi,
+)
 from src.credit_spread_router import router as credit_router
 from src.engine.adjustments import Adjustment, apply_adjustments
 from src.engine.balance_sheet import (
@@ -39,7 +46,8 @@ from src.ingest import Stage4RepairError, ingest_trial_balance
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 app = FastAPI()
-app.include_router(credit_router)
+# Keep both existing credit routes directly inspectable in app.routes.
+app.router.routes.extend(credit_router.routes)
 trial_balance_json = TypeAdapter(TrialBalance)
 statement_json = TypeAdapter(CompiledBalanceSheet)
 
@@ -347,6 +355,10 @@ def books_triage_apply(
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 
+    return JSONResponse(_posted_vouchers(result), headers={"X-AI-Cost-INR": _usage_cost_inr()})
+
+
+def _posted_vouchers(result):
     vouchers = []
     grand_dr = ZERO
     grand_cr = ZERO
@@ -371,17 +383,179 @@ def books_triage_apply(
             "drift": format(v_dr - v_cr, ".2f"),
         })
 
-    return JSONResponse(
-        {
-            "vouchers": vouchers,
-            "parked": result["parked"],
-            "client_queries": result["client_queries"],
-            "total_dr": format(grand_dr, ".2f"),
-            "total_cr": format(grand_cr, ".2f"),
-            "drift": format(grand_dr - grand_cr, ".2f"),
-        },
-        headers={"X-AI-Cost-INR": _usage_cost_inr()},
+    return {
+        "vouchers": vouchers,
+        "parked": result["parked"],
+        "client_queries": result["client_queries"],
+        "total_dr": format(grand_dr, ".2f"),
+        "total_cr": format(grand_cr, ".2f"),
+        "drift": format(grand_dr - grand_cr, ".2f"),
+    }
+
+
+class GSTReports(Input):
+    books_outward: GSTOutward
+    gstr1: GSTOutward
+    gstr3b_outward: GSTOutward
+    books_itc: GSTAmounts
+    gstr2b: GSTAmounts
+    gstr3b_itc: GSTAmounts
+
+
+class BooksCloseRequest(Input):
+    entity_name: Text
+    books: Books
+    bank: BankStatement | None = None
+    bank_entries: tuple[BankEntry, ...] = ()
+    tds_books: tuple[TDSCredit, ...] = ()
+    form26as: tuple[TDSCredit, ...] = ()
+    ais: tuple[TDSCredit, ...] | None = None
+    gst: GSTReports | None = None
+    loans: tuple[LoanPayment, ...] = ()
+    msme_invoices: tuple[MSMEInvoice, ...] = ()
+    schedule_inputs: ScheduleInputs = ScheduleInputs()
+    mappings: dict[str, LedgerMapping] = {}
+    partners: Annotated[dict[str, PartnerTerms] | None, BeforeValidator(_require_decimal_strings)] = None
+    cma: CMARequest
+    decisions: dict[str, dict[str, str | None]] = {}
+    posting_date: date | None = None
+
+    def reconcile(self):
+        issues = []
+        if self.bank:
+            issues.extend(reconcile_bank(self.bank, self.bank_entries))
+        elif self.bank_entries:
+            raise ValueError("Supply the bank statement for the book entries")
+        issues.extend(reconcile_tds(self.tds_books, self.form26as, self.ais))
+        for payment in self.loans:
+            issues.extend(verify_emi(payment))
+        if self.gst:
+            issues.extend(reconcile_gst(**dict(self.gst)))
+        if self.msme_invoices:
+            issues.extend(section_43bh(self.msme_invoices, self.books.period_end))
+        return issues
+
+
+BOOK_ENTITIES = {
+    "company_schedule_iii": ("company_sch3_div1", "Share capital", "Private Limited"),
+    "llp": ("llp", "Contribution", "LLP"),
+    "partnership": ("partnership", "Partners' capital accounts", "& Partners"),
+    "proprietorship": ("proprietorship", "Proprietor's capital", "Services"),
+    "npo": ("npo_trust", "Capital fund", "Trust"),
+}
+
+
+@app.get("/api/books/sample/{entity_type}")
+def books_sample(entity_type: str):
+    entity_type = {"company_sch3_div1": "company_schedule_iii", "npo_trust": "npo"}.get(entity_type, entity_type)
+    if entity_type not in BOOK_ENTITIES:
+        raise HTTPException(404, "Unknown entity type")
+    entity, capital, suffix = BOOK_ENTITIES[entity_type]
+    partners = None
+    if entity in ("llp", "partnership"):
+        partners = {f"Partner {i}": {"ratio_percent": "50"} for i in (1, 2)}
+    heads = {
+        capital: capital, "Bank Account": "Cash and cash equivalents",
+        "Cash in Hand": "Cash and cash equivalents", "Service revenue": "Revenue",
+        "Salaries": "Expenses", "Rent": "Expenses", "Term loan": "Long-term borrowings",
+        "Cash credit": "Short-term borrowings",
+    }
+    entries = [
+        dict(narration="NEFT annual service receipts", inflow="1200000"),
+        dict(narration="Payroll transfer", outflow="900000"),
+        dict(narration="Office rent", outflow="60000"),
+    ]
+    vouchers = []
+    for entry, name in zip(entries, ("Service revenue", "Salaries", "Rent"), strict=True):
+        amount = entry.get("inflow") or entry["outflow"]
+        debit, credit = ("Bank Account", name) if "inflow" in entry else (name, "Bank Account")
+        vouchers.append(dict(date="2026-03-30", purpose=entry["narration"],
+                             lines=[dict(account=debit, dr=amount), dict(account=credit, cr=amount)]))
+    rows = [dict(**entry, sequence=i, balance=balance)
+            for i, (entry, balance) in enumerate(zip(entries, ("2700000", "1800000", "1740000"), strict=True), 1)]
+    rows.append(dict(sequence=4, narration="ATM WDL/3103", outflow="5000", balance="1735000"))
+    credit = dict(tan="PNEA12345B", section="194J", income="100000")
+    years = [
+        dict(year=2026+i, kind=kind, limits=dict(working_capital="200000", term="300000"),
+             turnover="1200000", cost_of_sales="0", operating_expenses="960000",
+             depreciation="0", interest="0", tax="0", principal_due="50000",
+             cash=str(Decimal("1740000") + i * Decimal("190000")), inventory="0", receivables="0", other_current_assets="0",
+             net_fixed_assets="0", payables="0", other_current_liabilities="0",
+             bank_borrowings="200000", term_debt=str(Decimal("300000") - i * Decimal("50000")), capital="1000000",
+             reserves=str(Decimal("240000") * (i + 1)))
+        for i, kind in enumerate(("Actual", "Estimated", "Projected"))
+    ]
+    return dict(
+        entity_name=f"Sahyadri Learning {suffix}",
+        books=dict(entity=entity, period_end="2026-03-31", vouchers=vouchers, opening_balances=[
+            dict(account="Bank Account", dr="1500000"), dict(account=capital, cr="1000000"),
+            dict(account="Term loan", cr="300000"), dict(account="Cash credit", cr="200000"),
+        ]),
+        mappings={name: dict(head=head, ca_approved=True) for name, head in heads.items()},
+        partners=partners, bank_entries=entries, bank=dict(opening="1500000", closing="1735000", rows=rows),
+        tds_books=[dict(**credit, tds="10000")], form26as=[dict(**credit, tds="9500")],
+        cma=dict(msme=entity != "npo_trust", years=years),
     )
+
+
+def _offline_review(issues):
+    """Reuse Piece 5 evidence keys and copy without contacting a provider."""
+    from ..ai import triage
+
+    tabs = {key: dict(items=[], unresolved_inr=ZERO) for key in triage.TABS}
+    for key, pattern, issue in triage._rows(issues):
+        tab = tabs[triage.TAB[issue.source]]
+        head = triage.MANUAL
+        if issue.code == "UNMATCHED_STATEMENT" and issue.amount_diff < ZERO and issue.narration.upper().startswith("ATM WDL"):
+            head = "Cash in Hand"
+        reason, question = triage.COPY[head]
+        tab["items"].append(dict(
+            **issue.model_dump(mode="json"), id=key, pattern_group_key=pattern, suggested_head=head,
+            confidence="low", rationale=reason, client_query_text=question, auto_post_allowed=False,
+        ))
+        tab["unresolved_inr"] += abs(issue.amount_diff)
+    total = sum((tab["unresolved_inr"] for tab in tabs.values()), ZERO)
+    for tab in tabs.values():
+        tab["unresolved_inr"] = format(tab["unresolved_inr"], ".2f")
+    return JSONResponse(status_code=422, content=dict(
+        status_code=422, exceptions=[i.model_dump(mode="json") for i in issues],
+        review_draft=dict(status="needs_ca_review", tabs=tabs, auto_post_allowed=False,
+                          unresolved_inr=format(total, ".2f")),
+    ), headers={"X-AI-Cost-INR": "0"})
+
+
+@app.post("/api/books/close-and-compile")
+def close_and_compile(body: BooksCloseRequest):
+    from ..ai.triage import apply_ca_decisions
+
+    try:
+        with localcontext() as ctx:
+            ctx.prec = 80
+            issues = body.reconcile()
+            result = apply_ca_decisions(issues, body.decisions, posting_date=body.posting_date or body.books.period_end)
+            # Piece 5 parks both omitted rows and explicit client queries. Only queries may carry forward.
+            if any(key not in body.decisions for key in result["parked"]):
+                return _offline_review(issues)
+            books = body.books.model_copy(update={"vouchers": (*body.books.vouchers, *result["vouchers"])})
+            closed = close_books(books)
+            schedules = build_schedules(closed, body.schedule_inputs)
+            entity = next(k for k, v in BOOK_ENTITIES.items() if v[0] == books.entity)
+            tb = to_trial_balance(closed, body.entity_name, "books-" + books.period_end.isoformat())
+            mappings = {p.account: body.mappings[p.account] for p in closed.balances if p.account in body.mappings}
+            request = CompileRequest(trial_balance=tb, entity_type=entity, mappings=mappings,
+                                     partners=body.partners, mode="draft", require_ca_approval=True)
+            statement = _compile(request)
+            nominal = tuple(k for k, v in mappings.items() if v.head in ("Revenue", "Expenses"))
+            snapshot = json.loads(dump_snapshot(closed, extra_nominals=nominal))
+            return JSONResponse(dict(
+                **request.model_dump(mode="json"), statement=statement_json.dump_python(statement, mode="json"),
+                schemas=detect(DetectRequest(trial_balance=tb, entity_type=entity))["schemas"],
+                schedules=TypeAdapter(dict).dump_python(schedules, mode="json"), snapshot=snapshot,
+                cma=body.cma.model_dump(mode="json"), spread=spread(body.cma).model_dump(mode="json"),
+                triage=_posted_vouchers(result),
+            ), headers={"X-AI-Cost-INR": "0"})
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 # Explicit asset routes keep the offline boundary inspectable.

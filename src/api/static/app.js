@@ -648,6 +648,134 @@
   }
 
   // PAGE 1: Multi-Client Batch Dashboard
+  function saveBooksFile(blob, name) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  }
+
+  async function closeBooks(payload, decisions = {}, posting_date = null) {
+    const response = await fetch("/api/books/close-and-compile", postJson({...payload, decisions, posting_date}));
+    let data;
+    try {
+      data = await apiJson(response);
+    } catch (error) {
+      const draft = error.payload?.review_draft;
+      if (response.status !== 422 || !draft) throw error;
+      state.triage = {
+        books: payload, draft, exceptions: error.payload.exceptions,
+        activeTab: Object.keys(draft.tabs).find(key => draft.tabs[key].items.length),
+        postingDate: payload.books.period_end, rowEdits: {}, batchEdits: {},
+        loading: false, postedResult: null, error: "",
+      };
+      state.view = "triage";
+      render();
+      document.querySelector(".triage-ledger-input")?.focus();
+      return;
+    }
+    const tb = data.trial_balance;
+    const job = {
+      id: crypto.randomUUID(), clientName: tb.header.entity_name, fileName: "Books · " + payload.books.period_end,
+      entityType: data.entity_type, tb, sumDr: exactSumDecimals(tb.lines.map(l => l.current_year_debit)),
+      hasPY: false, schemas: data.schemas, statement: data.statement, mappings: data.mappings,
+      suggestions: [], adjustments: [], partners: data.partners, mode: "draft", layout: "",
+      assumptions: data.triage.client_queries ? [data.triage.client_queries] : [],
+      pdfUrl: null, pdfStale: true, revision: 0, books: data,
+    };
+    ensureMappings(job);
+    recomputeJobStatus(job);
+    state.jobs.unshift(job);
+    Object.assign(state, {activeJobId: job.id, view: "workspace", leftTab: "inspect", rightTab: "bs",
+      selectedHead: null, selectedCfRow: null, quickLedgerSearch: ""});
+    if (state.triage.books === payload) {
+      state.triage.loading = false;
+      state.triage.postedResult = data.triage;
+      state.triage.books = null;
+      state.triage.closed = true;
+    }
+    render();
+  }
+
+  function renderBooksTab(job) {
+    const data = job.books;
+    const notice = job.revision ? "<p>These figures reflect the original books before workspace edits.</p>" : "";
+    if (state.rightTab === "cma") {
+      const rows = [["DSCR", "dscr"], ["Current Ratio", "current_ratio"], ["TOL/TNW", "tol_tnw"],
+        ["Debt/Equity", "debt_equity"], ["Tandon II MPBF (₹)", "tandon_ii"], ["Nayak MPBF (₹)", "nayak"]];
+      const years = data.spread.years;
+      return `<div class="paper-sheet books-paper"><h2>Bank Loan (CMA)</h2>
+        <button id="downloadCma" class="btn btn-primary">Download 6-Form CMA Excel</button>
+        ${notice}<p>Based on supplied annual figures. Blank cells indicate unavailable ratios or limits.</p>
+        <div class="stmt-table-wrap"><table class="stmt-table"><thead><tr><th>Measure</th>
+          ${years.map(y => `<th class="num-col">FY ${esc(y.inputs.year)}<br>${esc(y.inputs.kind)}</th>`).join("")}
+        </tr></thead><tbody>${rows.map(([label, key]) => `<tr><td>${label}</td>
+          ${years.map(y => `<td class="num-col mono-num">${esc(y.ratios[key] ?? y[key])}</td>`).join("")}
+        </tr>`).join("")}</tbody></table></div></div>`;
+    }
+    const names = {AS10: "Fixed assets", Ageing: "Receivables and payables", AS2: "Inventory",
+      AS9: "Revenue", AS22: "Income taxes", AS5: "Prior periods", AS18: "Related parties", AS29: "Provisions and contingencies"};
+    function rows(value, label = "") {
+      if (value && typeof value === "object" && Object.keys(value).length) {
+        return Object.entries(value).map(([key, child]) =>
+          rows(child, [label, key.replaceAll("_", " ")].filter(Boolean).join(" · "))).join("");
+      }
+      return `<tr><td>${esc(label)}</td><td class="num-col mono-num">${value == null || typeof value === "object" ? "—" : esc(value)}</td></tr>`;
+    }
+    return `<div class="paper-sheet books-paper"><h2>AS Schedules · ₹</h2>
+      <button id="downloadSnapshot" class="btn btn-primary">Download FY t+1 Snapshot</button>
+      ${notice}${data.triage.client_queries ? `<p>Pending client queries<br>${esc(data.triage.client_queries)}</p>` : ""}
+      ${Object.entries(data.schedules).map(([key, schedule]) => `
+        <h3 data-schedule="${esc(key)}">${esc(key)} · ${names[key]}</h3>
+        <table class="stmt-table"><tbody>${rows(schedule)}</tbody></table>`).join("")}</div>`;
+  }
+
+  function bindBooks() {
+    const sample = document.getElementById("booksSample");
+    if (sample) {
+      const file = document.getElementById("booksUpload");
+      const entity = document.getElementById("booksEntity");
+      async function load(upload) {
+        file.disabled = sample.disabled = entity.disabled = true;
+        try {
+          const payload = upload ? JSON.parse(await upload.text())
+            : await apiJson(await fetch(`/api/books/sample/${entity.value}`));
+          const expected = {company_schedule_iii: "company_sch3_div1", npo: "npo_trust"}[entity.value] || entity.value;
+          if (payload.books?.entity !== expected) throw new Error("Choose the entity type shown in the books file.");
+          await closeBooks(payload);
+        } catch (err) {
+          showToast(err.message, "amber");
+        } finally {
+          file.value = "";
+          file.disabled = sample.disabled = entity.disabled = false;
+        }
+      }
+      sample.onclick = () => load();
+      document.getElementById("browseBooks").onclick = () => file.click();
+      file.onchange = () => { if (file.files.length) load(file.files[0]); };
+      document.getElementById("booksTemplate").onclick = async () => {
+        try {
+          const payload = await apiJson(await fetch(`/api/books/sample/${entity.value}`));
+          saveBooksFile(new Blob([JSON.stringify(payload, null, 2)], {type: "application/json"}), "books-template.json");
+        } catch (err) { showToast(err.message, "amber"); }
+      };
+    }
+    const snapshot = document.getElementById("downloadSnapshot");
+    if (snapshot) snapshot.onclick = () => saveBooksFile(
+      new Blob([JSON.stringify(getJob().books.snapshot, null, 2)], {type: "application/json"}), "fy-opening.json");
+    const cma = document.getElementById("downloadCma");
+    if (cma) cma.onclick = async () => {
+      cma.disabled = true;
+      try {
+        const response = await fetch("/api/credit/spread/excel", postJson(getJob().books.cma));
+        if (!response.ok) await apiJson(response);
+        saveBooksFile(await response.blob(), "cma.xlsx");
+      } catch (err) { showToast(err.message, "amber"); }
+      finally { cma.disabled = false; }
+    };
+  }
+
   function renderDashboard() {
     const total = state.jobs.length;
     const readyCount = state.jobs.filter(j => j.status === "ready").length;
@@ -759,6 +887,17 @@
         </div>
 
         <div class="boxes-stack">${boxesHtml}</div>
+        <details class="card books-door">
+          <summary id="booksDoor">Close Books (Skip Tally)</summary>
+          <div class="books-controls">
+            <select id="booksEntity" class="input" aria-label="Books entity type">
+              ${ENTITIES.map(e => `<option value="${e.id}">${esc(e.label)}</option>`).join("")}
+            </select>
+            <button class="btn btn-outline" id="browseBooks">Upload raw books (JSON)</button>
+            <button class="btn btn-subtle" id="booksTemplate">Download template</button>
+            <button class="btn btn-primary" id="booksSample">Load Sample Indian CA Case</button>
+          </div>
+        </details>
 
         <div class="card">
           <div class="table-toolbar">
@@ -1425,6 +1564,7 @@
     }
 
     const rightPaperHtml = (() => {
+      if (job.books && ["schedules", "cma"].includes(state.rightTab)) return renderBooksTab(job);
       if (state.rightTab === "pdf") {
         return `
           <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
@@ -1640,7 +1780,7 @@
               <span class="dot ${tallied ? "dot-emerald" : "dot-rose"}"></span>
               ${tallied ? "Balance Sheet Tallied · Equity &amp; Liabilities == Assets" : `Difference: ₹${formatIndianNumber(diffCy, 2)}`}
             </span>
-            <span class="mono-num" style="color:#78716c;">Exact Decimal</span>
+            <span class="mono-num" style="color:#78716c;">${job.books ? "Diff ₹" + formatIndianNumber(diffCy, 2) : "Exact Decimal"}</span>
           </div>
           ${stmt.pending_ca_review?.children?.length ? `
             <div style="margin-top:10px;font-size:11px;color:#92400e;">
@@ -1698,6 +1838,9 @@
                 <button type="button" class="${state.rightTab === "cf" ? "active" : ""}" data-right-tab="cf">Cash Flow</button>
                 <button type="button" class="${state.rightTab === "notes" ? "active" : ""}" data-right-tab="notes">Notes</button>
                 <button type="button" class="${state.rightTab === "pdf" ? "active" : ""}" data-right-tab="pdf">PDF</button>
+                ${job.books ? `
+                  <button type="button" class="${state.rightTab === "schedules" ? "active" : ""}" data-right-tab="schedules">AS Schedules</button>
+                  <button type="button" class="${state.rightTab === "cma" ? "active" : ""}" data-right-tab="cma">Bank Loan (CMA)</button>` : ""}
               </div>
               <div class="seg-switch">
                 <button type="button" class="${state.unitMode === "rupees" ? "active" : ""}" data-unit-mode="rupees">₹ Exact</button>
@@ -1857,6 +2000,11 @@
     return decisions;
   }
 
+  function triagePostDisabled(metrics) {
+    return !metrics.stagedCount || state.triage.loading || state.triage.closed ||
+      Boolean(state.triage.books && metrics.stagedCount < state.triage.exceptions.length);
+  }
+
   function refreshTriageLiveChrome() {
     const m = computeTriageMetrics();
     const counterEl = document.getElementById("triageUnresolvedInr");
@@ -1870,7 +2018,7 @@
     const parkedEl = document.getElementById("triageParkedCount");
     if (parkedEl) parkedEl.textContent = `${m.parkedItems.length} parked`;
     const postBtn = document.getElementById("triageConfirmPostBtn");
-    if (postBtn) postBtn.disabled = m.stagedCount === 0 || state.triage.loading;
+    if (postBtn) postBtn.disabled = triagePostDisabled(m);
 
     for (const tab of TRIAGE_TABS) {
       const meta = document.getElementById(`triageTabMeta-${tab.id}`);
@@ -1969,6 +2117,9 @@
     state.triage.loading = true;
     render();
     try {
+      if (state.triage.books) {
+        return await closeBooks(state.triage.books, buildTriageDecisions(), state.triage.postingDate);
+      }
       const data = await apiJson(await fetch("/api/books/triage/apply", postJson({
         exceptions: state.triage.exceptions,
         decisions: buildTriageDecisions(),
@@ -2069,10 +2220,10 @@
                    data-triage-input-id="${esc(item.id)}"
                    data-triage-row-idx="${idx}"
                    data-pattern-key="${esc(item.pattern_group_key)}"
-                   placeholder="Type ledger head or press Enter for AI (${esc(aiHead)})"
+                   placeholder="Type ledger head or press Enter (${esc(aiHead)})"
                    value="${esc(eff.head)}" />
             <div class="triage-ai-hint">
-              AI hint: <strong>${esc(aiHead)}</strong> (${esc(item.confidence || "low")}) — ${esc(item.rationale || "")}
+              ${state.triage.books ? "Review hint" : "AI hint"}: <strong>${esc(aiHead)}</strong> (${esc(item.confidence || "low")}) — ${esc(item.rationale || "")}
             </div>
           </td>
         </tr>
@@ -2123,7 +2274,7 @@
               Posting Date
               <input id="triagePostingDate" type="date" class="input triage-date-input mono-num" value="${esc(state.triage.postingDate)}" />
             </label>
-            <button id="triageConfirmPostBtn" type="button" class="btn btn-primary" ${m.stagedCount === 0 || state.triage.loading ? "disabled" : ""}>
+            <button id="triageConfirmPostBtn" type="button" class="btn btn-primary" ${triagePostDisabled(m) ? "disabled" : ""}>
               Confirm &amp; Post Approved Vouchers
             </button>
           </div>
@@ -2145,7 +2296,7 @@
               <thead>
                 <tr>
                   <th style="width:52%;">Exact Evidence (Date · Narration · ₹ · Rule)</th>
-                  <th style="width:48%;">Ledger Head (Type-Ahead &amp; AI Suggestion)</th>
+                  <th style="width:48%;">Ledger Head (Type-Ahead &amp; ${state.triage.books ? "Review" : "AI"} Suggestion)</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
@@ -2198,6 +2349,7 @@
   }
 
   function bindViewEvents() {
+    bindBooks();
     const fileInput = document.getElementById("fileUploadInput");
 
     // Page 1 events
@@ -2778,6 +2930,15 @@
           };
           refreshTriageLiveChrome();
           if (triageInputs[idx + 1]) triageInputs[idx + 1].focus();
+          else if (state.triage.books) {
+            const next = allTriageItems().find(row => effectiveTriageDecision(row).status === "pending");
+            if (next) {
+              state.triage.activeTab = Object.keys(state.triage.draft.tabs).find(key =>
+                state.triage.draft.tabs[key].items.includes(next));
+              render();
+              document.querySelector(`[data-triage-input-id="${next.id}"]`)?.focus();
+            }
+          }
         }
       };
     });

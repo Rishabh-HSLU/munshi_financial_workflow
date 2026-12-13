@@ -934,3 +934,12 @@ button { cursor: pointer; }
 .triage-posted-card { background:var(--bg-surface); border:1px solid #86efac; border-radius:8px; padding:14px; display:flex; flex-direction:column; gap:10px; }
 .triage-voucher-list { display:flex; flex-direction:column; gap:8px; }
 .triage-voucher-item { border:1px solid var(--border); border-radius:6px; padding:9px 11px; background:var(--bg-subtle); font-size:13px; }
+
+.books-door { margin-bottom: 16px; padding: 14px 18px; }
+.books-door summary { cursor: pointer; font-weight: 600; }
+.books-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.books-controls select { width: auto; max-width: 100%; }
+.right-toolbar .seg-switch:has([data-right-tab="cma"]) { flex-wrap: wrap; }
+.books-paper h3 { margin: 24px 0 6px; font-size: 15px; }
+.books-paper p { white-space: pre-line; color: var(--ink-secondary); margin: 14px 0; }
+.books-paper .stmt-table-wrap { overflow-x: auto; }
