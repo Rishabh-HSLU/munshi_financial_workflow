@@ -24,11 +24,11 @@ def valid_state():
             {"name": "noop", "command": ["{python}", "-c", "pass"]},
         ],
         "regression_locks": {
-            "offline_tests_min_pass": 457,
+            "offline_tests_min_pass": 460,
             "lock_file": "reports/dev_regression_lock.json",
             "max_allowed_regressions": 0,
         },
-        "active_stage": {"name": "test", "failed_strategies": []},
+        "active_stage": {"name": "test", "failed_strategies": [], "min_delta_to_continue": 0.02, "recent_eval_deltas": []},
     }
 
 
@@ -53,7 +53,7 @@ class HandoffStateTests(unittest.TestCase):
     def test_real_handoff_state_passes(self):
         state = json.loads((ROOT / "handoff_state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["autonomy_level"], 3)
-        self.assertEqual(state["regression_locks"]["offline_tests_min_pass"], 457)
+        self.assertEqual(state["regression_locks"]["offline_tests_min_pass"], 460)
         self.assertEqual(state["regression_locks"]["lock_file"], "reports/dev_regression_lock.json")
         self.assertEqual(state["regression_locks"]["max_allowed_regressions"], 0)
         self.assertEqual(state["active_stage"]["failed_strategies"], [])
@@ -116,6 +116,19 @@ class HandoffStateTests(unittest.TestCase):
         self.assertTrue(any("src/old.py" in error for error in errors))
         git("commit", "--allow-empty", "-qm", "advance again")
         self.assertTrue(any("11 commits behind" in error for error in violations(self.root)))
+
+    def test_two_recent_small_deltas_stall(self):
+        for values, stalled in [([], False), ([0], False), ([1, 0.019, -1], True),
+                                ([0, 0, 0.02], False), ([0.02, 0.01], False)]:
+            with self.subTest(values=values):
+                errors = self.errors(lambda s, values=values: s["active_stage"].update(recent_eval_deltas=values))
+                self.assertEqual(bool(errors), stalled)
+
+    def test_malformed_stall_history_fails_closed(self):
+        for key, value in [("recent_eval_deltas", None), ("recent_eval_deltas", [True]),
+                           ("recent_eval_deltas", [float("nan")]), ("min_delta_to_continue", 0)]:
+            with self.subTest(key=key, value=value):
+                self.assertTrue(self.errors(lambda s, key=key, value=value: s["active_stage"].update({key: value})))
 
     def test_missing_lock_file_fails_closed(self):
         (self.root / "reports" / "dev_regression_lock.json").unlink()

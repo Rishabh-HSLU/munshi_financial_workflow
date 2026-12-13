@@ -13,6 +13,7 @@ from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, Thr
 from contextlib import contextmanager
 from decimal import Decimal, InvalidOperation
 import inspect
+import json
 import os
 from pathlib import Path
 import sys
@@ -123,7 +124,9 @@ class _EvalBudgetPolicy:
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     """Parse command line arguments for the evaluation runner."""
     parser = argparse.ArgumentParser(description="Run evaluation suites against the FastAPI application")
-    parser.add_argument("--suite", required=True, help="Name of the test suite to run")
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--oracle", action="store_true", help="Score golden ledger routing offline")
+    action.add_argument("--suite", help="Name of the test suite to run")
     parser.add_argument("--mode", choices=["mock", "live"], default="mock", help="Test mode: mock or live")
     parser.add_argument("--k", type=int, default=1, help="Number of trials per case and pass@k metric (k>=1)")
     parser.add_argument("--budget", type=float, default=50.0, help="F12 INR spend cap for live mode")
@@ -576,10 +579,38 @@ def generate_deck_markdown(deck: Dict[str, Any]) -> str:
     return PDF_E2E_Grader()._generate_deck_markdown(deck)
 
 
+def run_oracle(fixture: Path) -> int:
+    from src.ai.balance_sheet import _fast_path_suggestions
+
+    rows = json.loads(fixture.read_text())["ledgers"]
+    results = []
+    with patch("src.ai.balance_sheet.call_ai", side_effect=AssertionError("oracle must run offline")):
+        for row in rows:
+            name = row["ledger_name"]
+            matched, review = _fast_path_suggestions({name: row["context"]}, row["entity_type"])
+            suggestion = matched.get(name)
+            route = "review" if name in review else "fast_path"
+            head = suggestion.head if suggestion else None
+            passed = (route, head) == (row["expected_route"], row["expected_head"])
+            results.append({"id": row["case_id"], "passed": passed})
+            if not passed:
+                print(f"Oracle mismatch: {row['case_id']}", file=sys.stderr)
+    if not results or len({r["id"] for r in results}) != len(results):
+        raise ValueError("oracle requires distinct, nonempty golden cases")
+    metrics = PDF_E2E_Grader().grade(results)
+    score = metrics["pass_pow_k_score"]
+    print(f"Oracle: {metrics['passed_tests']}/{len(results)} golden cases, score {score}")
+    return int(score != 1.0 or metrics["passed_tests"] != len(results))
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     """Main entry point for the evaluation runner."""
     try:
         args = parse_args(argv)
+        if args.oracle:
+            if args.mode != "mock":
+                raise ValueError("--oracle requires offline mode")
+            return run_oracle(ROOT / "tests/fixtures/f6_golden_ledgers.json")
         suite_name = args.suite.lower()
         mode = args.mode.lower()
         k = max(1, args.k)

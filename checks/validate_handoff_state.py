@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_VERSION = "1.0"
 EXPECTED_AUTONOMY_LEVEL = 3
-MIN_OFFLINE_TESTS = 457
+MIN_OFFLINE_TESTS = 460
 EXPECTED_LOCK_FILE = "reports/dev_regression_lock.json"
 COMMIT_RE = re.compile(r"[0-9a-f]{40}")
 COMMAND_TIMEOUT_SECONDS = 120
@@ -19,6 +20,10 @@ COMMAND_TIMEOUT_SECONDS = 120
 
 def _is_int(value) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _finite_number(value) -> bool:
+    return _is_int(value) or (isinstance(value, float) and math.isfinite(value))
 
 
 def _git_ok(root: Path, *args: str) -> bool:
@@ -123,6 +128,16 @@ def validate_state(state, root: Path, run_commands: bool = True) -> list[str]:
         isinstance(item, str) for item in active.get("failed_strategies", [])
     ):
         errors.append("active_stage.failed_strategies must be a list of strings")
+
+    if isinstance(active, dict):
+        threshold = active.get("min_delta_to_continue")
+        deltas = active.get("recent_eval_deltas")
+        if not _finite_number(threshold) or threshold <= 0:
+            errors.append("active_stage.min_delta_to_continue must be a positive finite number")
+        elif not isinstance(deltas, list) or not all(_finite_number(delta) for delta in deltas):
+            errors.append("active_stage.recent_eval_deltas must be a list of finite numbers")
+        elif len(deltas) >= 2 and all(delta < threshold for delta in deltas[-2:]):
+            errors.append("Stall Breaker: last two eval deltas below min_delta_to_continue")
 
     return errors
 

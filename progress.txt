@@ -1,4 +1,4 @@
-# Current State (2026-12-12)
+# Current State (2026-12-13)
 
 - **Stages 02–04 (100% locked):** 20/20 on `any_file_e2e`, 8/8 Excels pass; all 5 entity types (Company Schedule III, LLP, Partnership, Proprietorship, NPO) and PDF/Excel exports verified. `F6` runs on paid Cohere `command-a-03-2025`.
 - **Stage 01 — Stage A (`stage_a_triage.py`, `stage1_geometry.py`):** Deterministic ₹0 triage, 0/90/180/270° rotation recovery, multi-statement/multi-TB slicing, digital fast-path router, cross-page wrap stitching. Verified **28/28 (`mismatches=0`)** on `datasets/dev_corpus/`.
@@ -13,7 +13,8 @@
 
 # Recent Milestones
 
+- **2026-12-13 — Harness controls:** Added the eval stall breaker, hypothesis budget, cadence log, diff auditor, golden oracle and dry-run graduation CLI. Offline probe and full gate exited 0 with Ruff clean and 469 tests passing. Oracle scored 50/50. Graduation preview on reports/loop_final_k3.json found zero new locks. Mock F11 retained its two known fixture-contract failures at INR 0.
+
 - **2026-12-12 — Dev regression lock promotion:** Locked all 27 PDFs with three expected outcomes in the uncached run. Held 27/27 with check_regression_lock on the same 84 trials. The 16 original IDs remain mandatory. ./init.sh exit 0, 429 tests passed, mock F11 6/8 with two known fixture contract errors.
 - **2026-12-12 — Clean-TB adversarial harness:** Added synthetic PDF/table invariants for Indian layouts, spaced controls, contra children, metadata abstention, review-row pinning, P&L opening balances, and Gemini-429 provider switching. Fixed OCR control normalization and exact subtotal deduplication for inconsistent Tally indentation; final `./init.sh` passed 453 tests, Ruff, all sensors, and the 4-file holdout at ₹0. Mock F11 remains 6/8 with two known fixture-contract errors.
 - **2026-12-12 — Dated OCR captions:** Second uncached sweep 26/28 for both pass metrics, 27/28 safe. Both table OCR tiers returned a dated full-width title in TB023clean. Recognize the caption and fiscal date without the quota-limited structurer. Fresh responses from both tiers yielded all 26 lines at ₹850200445. ./init.sh exit 0.
-- **2026-12-12 — Uncached dev ratchet:** Promoted eleven new 3/3 expected outcomes from reports/loop_full_k3.json. All sixteen original IDs retained. Rerun all 27 locks with --k 3 --no-cache after the outage fixes. Lock shape tested with ./init.sh exit 0.

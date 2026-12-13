@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "checkpoint_commit": "7775c8bc45079adf36cc8def01e9cc34cf9cba55",
+  "checkpoint_commit": "7b3f35be3a20d5a6440ee652cd778367285f4b93",
   "autonomy_level": 3,
   "global_invariants": [
     {
@@ -23,13 +23,15 @@
     }
   ],
   "regression_locks": {
-    "offline_tests_min_pass": 457,
+    "offline_tests_min_pass": 460,
     "lock_file": "reports/dev_regression_lock.json",
     "max_allowed_regressions": 0
   },
   "active_stage": {
     "name": "harness_handoff_contract",
-    "failed_strategies": []
+    "failed_strategies": [],
+    "min_delta_to_continue": 0.02,
+    "recent_eval_deltas": []
   },
   "graduation_policy": {
     "min_k": 3,

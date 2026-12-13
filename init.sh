@@ -33,6 +33,16 @@ case "${1:-}" in
         GATE_ARGS=("$@")
         ;;
 esac
+
+record_cadence() {
+    local status=$?
+    mkdir -p reports
+    printf '{"ts":"%s","mode":"%s","exit_code":%d}\n' "$(date -u +%FT%TZ)" "$MODE" "$status" >> reports/eval_cadence.jsonl
+    exit "$status"
+}
+if [[ "$MODE" != "startup" ]]; then
+    trap record_cadence EXIT
+fi
 if [[ "$MODE" != "gate" && $# -gt 0 ]]; then
     echo "Error: unexpected arguments for --$MODE: $*" >&2
     exit 1
@@ -79,6 +89,7 @@ fi
 uv sync
 uv run ruff check
 uv run python checks/validate_handoff_state.py
+uv run python checks/audit_diff.py
 uv run python checks/lint_sensor_immutability.py
 uv run python -m checks.lint_repo_hygiene
 uv run python checks/lint_agent_docs.py
