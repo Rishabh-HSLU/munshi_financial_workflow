@@ -286,9 +286,16 @@
     "passes": true
   },
   {
-    "id": "books-piece-5",
-    "name": "Piece 5: Reconciliation exception triage",
-    "description": "Use the typed ReconciliationException handoff for CA review.",
+    "id": "books-piece-5a",
+    "name": "Stage 00-C Piece 5A: Hybrid ambiguity triage",
+    "description": "Validate gateway suggestions for the 422 review draft. Build balanced vouchers only from CA decisions and consolidate parked client queries.",
+    "mode": "hybrid",
+    "passes": true
+  },
+  {
+    "id": "books-piece-5b",
+    "name": "Stage 00-C Piece 5B: Keyboard-first Warm-Stone 422 UI",
+    "description": "Wire the four CA review tabs, pattern approvals, ledger edits and client queries to Piece 5A.",
     "mode": "hybrid",
     "passes": false
   }
