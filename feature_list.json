@@ -270,5 +270,19 @@
     "description": "Implement the books workflow against the Stage 00-A golden accounting oracles.",
     "mode": "deterministic",
     "passes": true
+  },
+  {
+    "id": "books-piece-3",
+    "name": "Stage 00-A2 Piece 3: AS schedules and multi-year snapshots",
+    "description": "Reconcile eight schedules to closed books and carry exact balance sheet amounts into the next fiscal year across five entities.",
+    "mode": "deterministic",
+    "passes": true
+  },
+  {
+    "id": "books-piece-4",
+    "name": "Stage 00-A Piece 4",
+    "description": "Next deterministic books milestone. Scope pending.",
+    "mode": "deterministic",
+    "passes": false
   }
 ]
