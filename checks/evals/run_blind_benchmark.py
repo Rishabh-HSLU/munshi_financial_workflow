@@ -115,6 +115,11 @@ def _suggest(contexts, entity_key, source_doc_id, offline, result):
         ai_mapped=sum(
             1 for s in suggestions if s.source != "deterministic" and s.head is not None
         ),
+        # Preserve the F6 sign guard signal without exporting suggestion text.
+        sign_mismatch=any(
+            s.head is None and s.rationale.startswith("The balance side conflicts with the suggested head.")
+            for s in suggestions
+        ),
         unmapped_ledgers=unmapped,
         unmapped_count=len(unmapped),
     )

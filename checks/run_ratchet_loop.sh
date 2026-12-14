@@ -296,7 +296,8 @@ if [[ "$SUITE" == blind_benchmark ]]; then
         "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$AGENT_BIN" "$AGENT" \
         "$WAIT_FOR_CREDITS" "$CREDIT_POLL_SECONDS" "$MAX_CREDIT_WAIT_SECONDS" \
         "$CREDIT_PATTERN" "$CREDIT_ERROR_PATTERN" <<'PY'
-from decimal import Decimal
+from collections import deque
+from decimal import Decimal, InvalidOperation
 import json
 import os
 from pathlib import Path
@@ -409,6 +410,44 @@ def run_trial(cmd):
     return card
 
 
+class Rejection(ValueError):
+    """Only trusted, prompt-safe gate diagnostics may use this exception."""
+
+
+def symptoms(result, diff):
+    # Classify locally. Never copy financial values, reasons, previews or exception text.
+    error = result.get("error_class")
+    if error and error not in ("ValueError", "KeyError", "TypeError", "HTTPException",
+                               "RuntimeError", "InvalidOperation", "ValidationError", "JSONDecodeError"):
+        error = "Exception"
+    message = str(result.get("error", "")).partition("raw_preview=")[0]
+    categories, causes = [], []
+    if result.get("sign_mismatch") is True or re.search(
+        r"sign[_ ]mismatch|balance side conflicts with (?:the )?suggested head", message, re.I
+    ):
+        categories.append("sign_mismatch")
+        causes.append("balance side conflicts with suggested head")
+    if error == "JSONDecodeError" or re.search(
+        r"JSON (?:object|array|parse|decode)|invalid JSON|JSONDecodeError|F6 response contains duplicate", message, re.I
+    ):
+        categories.append("json_parse_error")
+        causes.append("invalid JSON response or mapping structure")
+    if match := re.search(r"\braw_type=(str|dict|list|NoneType|int|float|bool|bytes)\b", message):
+        causes.append("raw_type=" + match[1])
+    if result["unmapped_count"] or result["status"] == "UNMAPPED" or "unapproved head" in message:
+        categories.append("unmapped_head")
+        causes.append("unapproved head" if "unapproved head" in message else "missing head mapping")
+    if diff:
+        categories.append("bs_diff")
+    try:
+        pnl = Decimal(str(result.get("pnl_diff", 0)))
+    except InvalidOperation:
+        pnl = None
+    if pnl and pnl.is_finite():
+        categories.append("pnl_diff")
+    return dict(categories=categories, causes=causes, error_class=error or None)
+
+
 def evaluate():
     cmd = ["uv", "run", "python", "checks/evals/run_blind_benchmark.py", "--json-stdout"]
     if mode == "mock" or dry == "1":
@@ -418,12 +457,12 @@ def evaluate():
         card = retry_credits("blind_benchmark", lambda: run_trial(cmd))
         rows = card["cases"]
         if len(rows) != len(cases) or {r["case_id"] for r in rows} != cases.keys():
-            raise ValueError("Incomplete or duplicate blind cases")
+            raise Rejection("Incomplete or duplicate blind cases")
         for row in rows:
             cid = row["case_id"]
             case = cases[cid]
             if ("raw_books" in row) != bool(case.get("input_raw_books_file")):
-                raise ValueError("Raw books coverage changed")
+                raise Rejection("Raw books coverage changed")
             for variant in ("tb", "raw_books") if "raw_books" in row else ("tb",):
                 result = row if variant == "tb" else row[variant]
                 status, count = result["status"], result["unmapped_count"]
@@ -432,8 +471,8 @@ def evaluate():
                         or type(count) is not int or count < 0 or "grading_error" in result
                         or (diff is not None and not diff.is_finite())
                         or (status == "PASS" and (diff != 0 or count))):
-                    raise ValueError("Invalid blind result")
-                results[trial, cid, variant] = (status, count, diff, result.get("error_class"))
+                    raise Rejection("Invalid blind result")
+                results[trial, cid, variant] = (status, count, diff, symptoms(result, diff))
     return results
 
 
@@ -457,20 +496,21 @@ def improves(best, candidate):
 
 def prompt(rows):
     summaries = []
-    for (_, cid, _), (status, _, diff, error) in rows.items():
+    for (_, cid, variant), (status, _, _, details) in rows.items():
         if status == "PASS":
             continue
         entity = cases[cid]["entity_type"]
-        # Never interpolate exception text, arbitrary class names, or identifiers.
         summaries.append(dict(
             entity_type=entity if entity in {"company", "llp", "npo_trust"} else "other",
-            status=status, bs_diff=str(diff) if diff is not None else None,
-            error_class=error if error in {"ValueError", "KeyError", "TypeError", "HTTPException",
-                                          "RuntimeError", "InvalidOperation", "ValidationError"}
-            else ("Exception" if error else None),
+            variant=variant, status=status, **details,
         ))
+    pivot = ""
+    if rejections:
+        pivot = ("Recent rejected attempts: " + json.dumps(list(rejections)) + "\n"
+                 "You MUST try a structurally different fix. Do not repeat or lightly tweak "
+                 "a rejected approach. Explain how your approach differs.\n")
     return ("Implement one general fix in src/ only. Do not commit or hardcode benchmark data. "
-            "Never read tests/fixtures/blind_benchmark/ or reports/. "
+            "Never read tests/fixtures/blind_benchmark/ or reports/.\n" + pivot +
             "Use only these anonymous failures:\n" + json.dumps(summaries))
 
 
@@ -569,19 +609,26 @@ def propose(base, best, work, home, log):
     git("add", "-f", "-A", cwd=work)
     diff = ["diff", "--cached", "--no-renames", snapshot]
     names = git(*diff, "--name-only", "-z", cwd=work).split(b"\0")[:-1]
+    # Capture before the temporary checkout disappears, including rejected patches.
+    for raw in names:
+        name = os.fsdecode(raw)
+        if (re.fullmatch(r"src/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+(?:[.][A-Za-z0-9_-]+)*", name)
+                and not aliases.intersection(re.findall("[a-z0-9]+", name.casefold()))
+                and not any(token in normalize(name) for token in blocked)):
+            changed.append(name)
     if not names or any(not name.startswith(b"src/") for name in names):
-        raise ValueError("Empty or out-of-scope patch")
+        raise Rejection("Empty or out-of-scope patch")
     added = git(*diff, "--unified=0", "--no-ext-diff", "--no-textconv", cwd=work).decode()
     for line in added.splitlines():
         if line.startswith("+"):
             compact = normalize(line)
             words = set(re.findall("[a-z0-9]+", line.casefold()))
             if aliases & words or any(token in compact for token in blocked):
-                raise ValueError("Benchmark identifier in added source")
+                raise Rejection("Benchmark identifier in added source")
     for name in names:
         path = work / os.fsdecode(name)
         if path.is_symlink() or (path.exists() and not path.is_file()):
-            raise ValueError("Unsupported source type")
+            raise Rejection("Unsupported source type")
         if not path.exists():
             continue
         before = git("show", base + ":" + os.fsdecode(name)) if Path(os.fsdecode(name)).exists() else b""
@@ -591,7 +638,7 @@ def propose(base, best, work, home, log):
             token in normalize(os.fsdecode(name)) or new.count(token) > old.count(token)
             for token in blocked
         ):
-            raise ValueError("Binary file or benchmark identifier")
+            raise Rejection("Binary file or benchmark identifier")
     git("apply", "--index", "-", data=git(*diff, "--binary", cwd=work))
     return git("write-tree").strip()
 
@@ -608,7 +655,56 @@ def verify_tree(base, tree):
             or git("diff", "--name-only", "--no-renames", base, "--", ":!src/")
             or git("diff", "--name-only")
             or git("ls-files", "--others", "--exclude-standard", "-z") != untracked):
-        raise ValueError("Working tree changed during verification")
+        raise Rejection("Working tree changed during verification")
+
+
+def reward_rejection(best, candidate):
+    passed, count = score(candidate)
+    _, previous = score(best)
+    label = f"{passed}/{len(candidate)}"
+    if any(row[0] == "PASS" and candidate.get(key, (None,))[0] != "PASS" for key, row in best.items()):
+        return f"{label} regression (previous pass lost)"
+    if count < previous:
+        cause = "ERROR" if any(row[0] == "ERROR" for row in candidate.values()) else "nonzero/missing BS diff"
+        return f"{label} unchanged, fewer unmapped but {cause}"
+    return f"{label} unchanged" + (", unmapped increased" if count > previous else "")
+
+
+def init_diagnostic(output):
+    # UI stress rows contain entire financial statements alongside the failure.
+    for line in reversed(output.splitlines()):
+        if line.startswith('{"dataset":') and '"status": "fail"' in line:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if row.get("status") == "fail" and row.get("layer") in ("ui", "backend", "backtest"):
+                cause = row.get("reason")
+                suffix = f", {cause}" if cause in ("list index out of range", "division by zero") else ""
+                return "check_ui_stress " + row["layer"] + suffix
+        if re.fullmatch(r"FAILED \((?:failures=\d+|errors=\d+)(?:, errors=\d+)?\)", line):
+            return line
+        if code := re.match(r"^(?:src/\S+:\d+:\d+: )?((?:E|F|W|I|B|UP|RUF)\d{3,4}) ", line):
+            return "Ruff " + code[1]
+        for cause in ("AssertionError", "TypeError", "KeyError", "SyntaxError", "ImportError", "ValueError"):
+            if line.startswith(cause + ":") or line == cause:
+                return cause
+    return ""
+
+
+def feedback(stage, exc, log):
+    # The operator log can include benchmark data. Only emit fixed diagnostics.
+    if isinstance(exc, Rejection):
+        return f"{stage}: {exc}"
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return f"{stage} failed: timeout"
+    if isinstance(exc, subprocess.CalledProcessError):
+        detail = f"exit {exc.returncode}"
+        if stage == "init.sh" and log.is_file():
+            if diagnostic := init_diagnostic(log.read_text(errors="replace")):
+                detail += ", " + diagnostic
+        return f"{stage} failed: {detail}"
+    return f"{stage} failed: {type(exc).__name__}"
 
 
 def failure(stage, exc, log=None):
@@ -631,10 +727,12 @@ if dry == "1":
     sys.exit(0)
 
 Path("reports").mkdir(exist_ok=True)
+rejections = deque(maxlen=2)
 flat = iteration = 0
 while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < int(limit))
        and score(best)[0] < Decimal(target) * len(best)):
     iteration += 1
+    changed = []
     stage = "agent"
     log_path = Path(f"reports/ratchet_agent_iter_{iteration}.log")
     accepted = False
@@ -654,18 +752,20 @@ while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < i
         candidate = evaluate()
         verify_tree(base, tree)
         if not improves(best, candidate):
-            raise ValueError("Regression or insufficient reward")
+            raise Rejection(reward_rejection(best, candidate))
         passed, count = score(candidate)
+        stage = "commit"
         git("commit", "-m", f"Blind ratchet {iteration}: {passed}/{len(candidate)} passed, {count} unmapped")
         if (git("rev-parse", "HEAD^{tree}").strip() != tree
                 or git("rev-parse", "HEAD^").decode().strip() != base):
-            raise ValueError("Commit differs from evaluated patch")
+            raise Rejection("Commit differs from evaluated patch")
         accepted = True
         best, flat = candidate, 0
         print(f"[iter {iteration}] KEPT passed={passed}/{len(best)} unmapped_count={count}", flush=True)
     except (ValueError, ArithmeticError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         reason = (failure(stage, exc, log_path) if isinstance(exc, subprocess.SubprocessError)
                   else f"{stage}: {exc}" if isinstance(exc, (OSError, ValueError)) else type(exc).__name__)
+        rejections.append(dict(iteration=iteration, files=changed, reason=feedback(stage, exc, log_path)))
         print(f"[iter {iteration}] rejected: {reason}", flush=True)
     finally:
         if not accepted and base:
