@@ -23,7 +23,6 @@
     activeJobId: null,
     leftTab: "inspect", // 'inspect' | 'adjustments' | 'settings' | 'signoff'
     rightTab: "bs", // 'bs' | 'pl' | 'appropriation' | 'cf' | 'notes' | 'pdf'
-    showAutoMatched: false,
     unitMode: "rupees", // 'rupees' | 'lakhs' | 'crores'
     selectedHead: null, // statement node name clicked on Right Pane
     selectedCfRow: null, // { key, label } clicked on Cash Flow tab
@@ -99,7 +98,7 @@
       .replace(/\bF6\b/gi, "Suggestion")
       .replace(/deterministic compiler/gi, "statement checks")
       .replace(/quarantine/gi, "pending review")
-      .replace(/abnormal_contra_sign/gi, "unexpected contra balance sign")
+      .replace(/abnormal_contra_sign/gi, "unexpected balance sign")
       .replace(/abnormal_sign/gi, "unexpected balance sign");
     const sorted = names.filter(Boolean).sort((a, b) => b.length - a.length);
     let rest = String(text ?? ""), out = "", buf = "";
@@ -1253,17 +1252,13 @@
       warningsByLedger.set(w.ledger_name, [warningsByLedger.get(w.ledger_name), caWording(w.code, names)].filter(Boolean).join("; "));
     });
 
-    const needsReviewLedgers = [];
-    const autoMatchedLedgers = [];
-    for (const n of names) {
-      const m = job.mappings[n];
-      if (m?.head && m.ca_approved && !pendingReasons.has(n) && !warningsByLedger.has(n)) continue;
-      const s = (job.suggestions || []).find(item => item.ledger_name === n);
-      const conf = s ? Number(s.confidence) : 0;
-      const isHighConf = Boolean(m?.head) && conf >= 0.85 && !pendingReasons.has(n) && !warningsByLedger.has(n);
-      if (isHighConf) autoMatchedLedgers.push(n);
-      else needsReviewLedgers.push(n);
-    }
+    const needsReviewLedgers = names.filter(name =>
+      !job.mappings[name]?.ca_approved || pendingReasons.has(name) || warningsByLedger.has(name)
+    );
+    const confirmable = needsReviewLedgers.filter(name =>
+      job.mappings[name]?.head && !job.mappings[name].ca_approved &&
+      !pendingReasons.has(name) && !warningsByLedger.has(name)
+    );
     const attnCount = jobAttentionCount(job);
     const jvCount = (job.adjustments || []).length;
     const heads = job.schemas?.[job.entityType]?.heads || [];
@@ -1271,13 +1266,18 @@
     function renderLedgerCard(name) {
       const m = job.mappings[name] || { head: "", sub_head: "General", ca_approved: false, is_contra: false };
       const line = job.tb.lines.find(l => l.account_name === name);
-      const isDr = line ? Number(line.current_year_debit) > 0 : false;
+      const isDr = line ? /[1-9]/.test(line.current_year_debit) : false;
       const amt = line ? (isDr ? line.current_year_debit : line.current_year_credit) : null;
       const pyAmt = line && line.previous_year_debit != null
-        ? (Number(line.previous_year_debit) > 0 ? line.previous_year_debit : line.previous_year_credit)
+        ? (/[1-9]/.test(line.previous_year_debit) ? line.previous_year_debit : line.previous_year_credit)
         : null;
       const s = (job.suggestions || []).find(item => item.ledger_name === name);
-      const reason = [pendingReasons.get(name), warningsByLedger.get(name), s?.rationale ? caWording(s.rationale, names) : ""].filter(Boolean).join(" · ");
+      const pending = pendingReasons.get(name);
+      const reason = warningsByLedger.get(name) ||
+        (pending && !["Unmapped ledger", "F6 mapping requires CA approval"].includes(pending)
+          ? caWording(pending, names) : "");
+      const showSubhead = ["Expenses", "Revenue"].includes(m.head) || (PARTNER_HEADS[job.entityType] || []).includes(m.head);
+      const showOffset = warningsByLedger.has(name) || m.is_contra;
       const flagged = !m.head || !m.ca_approved || pendingReasons.has(name) || warningsByLedger.has(name);
       const subs = jobSubHeads(job, m.head);
 
@@ -1289,7 +1289,7 @@
                 <span class="dot ${flagged ? "dot-amber" : "dot-emerald"}"></span>
                 <span class="ledger-name">${esc(name)}</span>
               </div>
-              <div class="ledger-sub">${line ? esc(line.source_doc_id) : "Year-end adjustment"}</div>
+              <div class="ledger-sub">${s?.head ? `Suggested head · ${esc(s.head)}` : line ? "Choose a statement head" : "Year-end adjustment"}</div>
             </div>
             <div class="ledger-amt">
               <div class="mono-num" style="font-size:13.5px;font-weight:500;">${amt != null ? `₹${formatIndianNumber(amt, 2)}` : "JV"} ${line ? `<span style="font-size:11.5px;color:#a8a29e;">${isDr ? "Dr" : "Cr"}</span>` : ""}</div>
@@ -1297,7 +1297,7 @@
             </div>
           </div>
           <div class="ledger-controls">
-            <select class="select" data-ledger-head="${esc(name)}">
+            <select class="select" aria-label="Statement head for ${esc(name)}" data-ledger-head="${esc(name)}">
               <option value="">Select statement head...</option>
               ${heads.map(h => `<option value="${esc(h)}" ${h === m.head ? "selected" : ""}>${esc(h)}</option>`).join("")}
             </select>
@@ -1305,14 +1305,16 @@
               ? `<button type="button" class="btn btn-primary btn-xs" data-ledger-approve="${esc(name)}" ${!m.head ? "disabled" : ""}>Confirm</button>`
               : `<button type="button" class="btn btn-ghost btn-xs" data-ledger-unapprove="${esc(name)}">Verified</button>`}
           </div>
+          ${(showSubhead || showOffset) ? `
           <div class="ledger-sub-controls">
-            <select class="select" style="width:auto;max-width:100%;padding:4px 8px;font-size:12.5px;" data-ledger-subhead="${esc(name)}">
+            ${showSubhead ? `
+            <select class="select" aria-label="Subhead for ${esc(name)}" data-ledger-subhead="${esc(name)}">
               ${subs.map(sh => `<option value="${esc(sh)}" ${sh === m.sub_head ? "selected" : ""}>${esc(sh)}</option>`).join("")}
-            </select>
-            <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="checkbox" data-ledger-contra="${esc(name)}" ${m.is_contra ? "checked" : ""} /> Contra
-            </label>
-          </div>
+            </select>` : ""}
+            ${showOffset ? `<label>
+              <input type="checkbox" data-ledger-contra="${esc(name)}" ${m.is_contra ? "checked" : ""} /> Offsets this head
+            </label>` : ""}
+          </div>` : ""}
           ${reason ? `<div class="ledger-reason">${esc(reason)}</div>` : ""}
         </div>
       `;
@@ -1362,7 +1364,7 @@
             <div>
               <div class="section-head">
                 <h3 class="section-title">Needs Review (${needsReviewLedgers.length + (job.assumptions || []).length})</h3>
-                <button id="aiSuggestBtn" type="button" class="btn btn-subtle btn-xs" ${job.suggesting ? "disabled" : ""}>${job.suggesting ? "Suggesting..." : "Re-run AI Suggest"}</button>
+                <button id="aiSuggestBtn" type="button" class="btn btn-subtle btn-xs" ${job.suggesting ? "disabled" : ""}>${job.suggesting ? "Suggesting..." : "Map with AI"}</button>
               </div>
               ${(job.assumptions || []).map(a => `
                 <div style="padding:9px 0;border-bottom:1px solid #e7e5e4;font-size:13px;color:#92400e;display:flex;justify-content:space-between;align-items:center;gap:8px;">
@@ -1370,26 +1372,14 @@
                   <button type="button" class="btn btn-outline btn-xs" data-goto-settings="1">Review</button>
                 </div>
               `).join("")}
-              ${needsReviewLedgers.length
-                ? needsReviewLedgers.map(renderLedgerCard).join("")
-                : `<div style="padding:12px 0;font-size:13px;color:#57534e;display:flex;align-items:center;gap:8px;"><span class="dot dot-emerald"></span>Zero exceptions needing manual review.</div>`}
-            </div>
-
-            ${autoMatchedLedgers.length ? `
-              <div class="auto-group">
-                <div class="auto-group-head">
-                  <div style="display:flex;align-items:center;gap:8px;">
-                    <span class="dot dot-emerald"></span>
-                    <span style="font-size:13px;font-weight:500;color:#1c1917;">${autoMatchedLedgers.length} high-confidence auto-matched</span>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;">
-                    <button id="toggleAutoMatchedBtn" type="button" class="btn btn-ghost btn-xs">${state.showAutoMatched ? "Hide" : "Inspect"}</button>
-                    <button id="approveAutoMatchedBtn" type="button" class="btn btn-primary btn-xs">Approve all (${autoMatchedLedgers.length})</button>
-                  </div>
+              ${needsReviewLedgers.length ? `
+                <div class="section-head">
+                  <span>${confirmable.length} ready to confirm</span>
+                  <button id="approveAutoMatchedBtn" type="button" class="btn btn-primary btn-xs" ${confirmable.length ? "" : "disabled"}>Confirm All</button>
                 </div>
-                ${state.showAutoMatched ? `<div class="auto-group-body">${autoMatchedLedgers.map(renderLedgerCard).join("")}</div>` : ""}
-              </div>
-            ` : ""}
+                ${needsReviewLedgers.map(renderLedgerCard).join("")}`
+                : `<p>All ledgers confirmed.</p>`}
+            </div>
 
             <div style="padding-top:10px;border-top:1px solid #e7e5e4;">
               <div class="search-wrap" style="width:100%;">
@@ -2557,11 +2547,6 @@
     const aiBtn = document.getElementById("aiSuggestBtn");
     if (aiBtn) aiBtn.onclick = () => suggestJobMappings(getJob());
 
-    const toggleAutoBtn = document.getElementById("toggleAutoMatchedBtn");
-    if (toggleAutoBtn) {
-      toggleAutoBtn.onclick = () => { state.showAutoMatched = !state.showAutoMatched; render(); };
-    }
-
     const approveAutoBtn = document.getElementById("approveAutoMatchedBtn");
     if (approveAutoBtn) {
       approveAutoBtn.onclick = async () => {
@@ -2572,15 +2557,14 @@
         let count = 0;
         for (const name of jobLedgerNames(job)) {
           const m = job.mappings[name];
-          const s = (job.suggestions || []).find(item => item.ledger_name === name);
-          if (m?.head && !m.ca_approved && s && Number(s.confidence) >= 0.85 && !pending.has(name) && !warned.has(name)) {
+          if (m?.head && !m.ca_approved && !pending.has(name) && !warned.has(name)) {
             m.ca_approved = true;
             count += 1;
           }
         }
         try {
           await compileJob(job);
-          showToast(`Approved ${count} high-confidence ledgers.`, "emerald");
+          showToast(`Confirmed ${count} ledgers.`, "emerald");
         } catch (err) { showToast(err.message, "amber"); }
       };
     }
@@ -2595,8 +2579,15 @@
         const name = sel.getAttribute("data-ledger-head");
         if (!job || !job.mappings[name]) return;
         job.mappings[name].head = e.target.value;
+        job.mappings[name].is_contra = false;
+        job.mappings[name].sub_head = "General";
         job.mappings[name].ca_approved = false;
-        try { await compileJob(job); } catch (err) { showToast(err.message, "amber"); }
+        try {
+          await compileJob(job);
+          if (document.activeElement === document.body) {
+            document.querySelector(`[data-ledger-head="${CSS.escape(name)}"]`)?.focus();
+          }
+        } catch (err) { showToast(err.message, "amber"); }
       };
     });
 

@@ -9,7 +9,7 @@ import time
 from types import MappingProxyType
 from typing import Literal
 
-from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
+from src.schema import (BALANCE_SHEET_HEADS, MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
                         approved_heads, approved_mapping_heads)
 
 from .gateway import (AIGatewayError, AIResponse, active_call_policy, call_ai,
@@ -283,18 +283,44 @@ def _normalized_ledger_name(name: str) -> str:
     return " ".join(re.sub(r"[^a-z0-9]+", " ", trimmed.casefold()).split())
 
 
-_DEBIT_NORMAL_HEADS = frozenset({
-    "Expenses", "Cash and cash equivalents", "Trade receivables", "Inventories",
-    "Investments", "Loans and advances", "Other current assets", "Other assets",
-    "Property, plant and equipment", "Capital work-in-progress", "Intangible assets",
-    "Partners' drawings", "Proprietor's drawings",
+# Match whole NPO labels only. Punctuation (including & and /) is already stripped.
+_NPO_HEADS = MappingProxyType({
+    "loans advances": "Loans and advances",
+    "cash cash equivalents": "Cash and cash equivalents",
+    "expenditure on objects of the trust": "Expenses",
+    "other expenses": "Expenses",
+    "opening general fund": "Capital fund",
+    "general fund": "Capital fund",
+    "reserves surplus": "Capital fund",
+    "opening reserves surplus": "Capital fund",
+    "reserves surplus opening general fund": "Capital fund",
+    "opening general fund reserves surplus": "Capital fund",
+    "corpus fund": "Capital fund",
+    "earmarked funds": "Earmarked funds",
+    "restricted funds": "Earmarked funds",
+    "earmarked funds restricted": "Earmarked funds",
+    "earmarked restricted funds": "Earmarked funds",
+    "current liabilities": "Other liabilities",
+    "current liabilities provisions": "Other liabilities",
+    "grants received": "Revenue",
+    "grants donations received": "Revenue",
+    "interest other income": "Revenue",
 })
-_CREDIT_NORMAL_HEADS = frozenset({
-    "Revenue", "Trade payables", "Long-term borrowings", "Short-term borrowings",
-    "Other current liabilities", "Other liabilities", "Provisions",
-    "Loans from partners", "Capital fund", "Share capital", "Reserves and surplus",
-    "Partners' capital accounts", "Proprietor's capital", "Contribution",
-})
+
+# Mirror the compiler's asset boundary across every entity taxonomy.
+_DEBIT_NORMAL_HEADS = frozenset(
+    head for heads in BALANCE_SHEET_HEADS.values()
+    for head in heads[heads.index("Property, plant and equipment"):]
+) | {"Expenses", "Partners' drawings", "Proprietor's drawings"}
+
+
+def _sign_mismatch(head: str, context: str) -> bool:
+    side = _context_balance_side(context)
+    if side == "credit":
+        return head in _DEBIT_NORMAL_HEADS
+    return side == "debit" and head not in _DEBIT_NORMAL_HEADS and head not in {
+        "Partners' current accounts", "Current Account",
+    }
 
 
 def _context_balance_side(context: str) -> Literal["debit", "credit"] | None:
@@ -332,13 +358,16 @@ def _fast_path_suggestions(
     matched: dict[str, HeadSuggestion] = {}
     remaining: dict[str, str] = {}
     for name, context in ledgers.items():
-        entry = _F6_KEYWORD_HEADS.get(_normalized_ledger_name(name))
+        label = _normalized_ledger_name(name)
+        if entity_type == "npo":
+            label = re.sub(r" schedule [0-9]+$", "", label)
+        entry = _F6_KEYWORD_HEADS.get(label)
+        if entity_type == "npo":
+            npo_head = _NPO_HEADS.get(label.replace(" and ", " "))
+            if npo_head:
+                entry = ((npo_head,), "General")
         head = next((candidate for candidate in entry[0] if candidate in allowed_heads), None) if entry else None
-        if head is None:
-            remaining[name] = context
-            continue
-        side = _context_balance_side(context)
-        if (side == "credit" and head in _DEBIT_NORMAL_HEADS) or (side == "debit" and head in _CREDIT_NORMAL_HEADS):
+        if head is None or _sign_mismatch(head, context):
             remaining[name] = context
             continue
         sub_head = entry[1] if head in PROFIT_HEADS else "General"
@@ -465,7 +494,8 @@ class _MissingLedgerNamesError(ValueError):
 
 _DASH_CHARS = re.compile(r"[\u2010-\u2015\u2212]+")
 _CY_DR_CR = re.compile(
-    r"^\s*CY\s+debit\s+([0-9,]+(?:\.[0-9]+)?)\s*,\s*credit\s+([0-9,]+(?:\.[0-9]+)?)\s*$",
+    r"^\s*(?:CY\s+)?(?:debit|dr)\s*[:=]?\s*([0-9]+(?:,[0-9]+)*(?:\.[0-9]+)?)"
+    r"\s*[,;]?\s*(?:credit|cr)\s*[:=]?\s*([0-9,]+(?:\.[0-9]+)?)\s*$",
     re.IGNORECASE,
 )
 
@@ -594,6 +624,10 @@ def _suggest_chunk(
                     _written_text(row["rationale"], f"rationale for {name!r}"),
                     sub_head,
                 )
+                if head and _sign_mismatch(head, ledgers[name]):
+                    suggestions[name] = HeadSuggestion(
+                        name, None, Decimal(0), "The balance side conflicts with the suggested head. Please review.",
+                    )
         except ValueError as exc:
             raise ValueError(f"{exc} ({_raw_context(content)})") from exc
         missing = tuple(name for name in ledgers if name not in matched_rows)

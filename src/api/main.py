@@ -6,6 +6,7 @@ and optional partners, adjustments, and mode. POST /export/{format} accepts
 the same compile body and layout, unit, and allow_draft query parameters.
 """
 
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation, localcontext
@@ -23,6 +24,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter
+from starlette.config import Config
 from xlrd import XLRDError
 
 from src.books import (
@@ -45,7 +47,22 @@ from src.export.presentation import Layout, Unit
 from src.ingest import Stage4RepairError, ingest_trial_balance
 from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
-app = FastAPI()
+
+_ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    # Offline gates pin mock before startup. Never import local credentials there.
+    if os.getenv("AI_PROVIDER", "").strip().lower() != "mock" and _ENV_FILE.is_file():
+        for key, value in Config(_ENV_FILE).file_values.items():
+            if key.startswith("AI_") or key == "USD_TO_INR_RATE":
+                os.environ.setdefault(key, value)
+    os.environ.setdefault("AI_USAGE_LEDGER", str(_ENV_FILE.parent / "reports" / "ai_usage.jsonl"))
+    yield
+
+
+app = FastAPI(lifespan=_lifespan)
 # Keep both existing credit routes directly inspectable in app.routes.
 app.router.routes.extend(credit_router.routes)
 trial_balance_json = TypeAdapter(TrialBalance)
@@ -287,6 +304,12 @@ def detect(body: Annotated[DetectRequest, BeforeValidator(_require_decimal_strin
     try:
         result = detect_entity(body.trial_balance.header, body.trial_balance.lines, body.entity_type)
     except ValueError:
+        # Only resolve otherwise ambiguous forms with corroborating trust ledgers.
+        labels = "\n".join(line.account_name for line in body.trial_balance.lines)
+        if (re.search(r"\bobjects of the trust\b", labels, re.I)
+                and re.search(r"\b(?:corpus|earmarked|restricted|general) funds?\b", labels, re.I)):
+            return {"ambiguous": False, "entity_type": "npo", "confidence": "0.95",
+                    "reason": "Trust expenditure and fund ledgers", "schemas": schemas}
         return {"ambiguous": True, "schemas": schemas}
     return {"ambiguous": False, "entity_type": result.entity_type,
             "confidence": str(result.confidence), "reason": result.reason, "schemas": schemas}
@@ -299,7 +322,18 @@ def suggest(body: SuggestRequest):
     try:
         rows = suggest_head_mappings(**body.model_dump())
     except (ValueError, AIGatewayError) as exc:
-        raise HTTPException(422, str(exc)) from exc
+        missing_setup = any(
+            not (os.getenv(f"{key}_F6") or os.getenv(key, "")).strip()
+            for key in ("AI_BASE_URL", "AI_API_KEY")
+        )
+        if os.getenv("AI_PROVIDER", "live").strip().lower() != "mock" and (
+            missing_setup or "USD_TO_INR_RATE" in str(exc)
+        ):
+            detail = ("AI mapping needs setup. Ask your administrator to configure the AI service, "
+                      "access key and exchange rate, or choose statement heads manually.")
+        else:
+            detail = "AI mapping is unavailable right now. Try again or choose statement heads manually."
+        raise HTTPException(422, detail) from None
     return JSONResponse({"suggestions": [
         {"ledger_name": row.ledger_name, "head": row.head, "sub_head": row.sub_head,
          "confidence": str(row.confidence), "rationale": row.rationale,
