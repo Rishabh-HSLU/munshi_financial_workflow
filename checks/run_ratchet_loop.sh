@@ -935,7 +935,7 @@ if [[ "$SUITE" == blind_benchmark ]]; then
         "$WAIT_FOR_CREDITS" "$CREDIT_POLL_SECONDS" "$MAX_CREDIT_WAIT_SECONDS" \
         "$CREDIT_PATTERN" "$CREDIT_ERROR_PATTERN" \
         "$WATCHDOG_AGENT" "$GITHUB_HANDOFF" "$LOOP_BUS_DIR" <<'PY' || BLIND_EXIT=$?
-from collections import deque
+from collections import Counter, deque
 from decimal import Decimal, InvalidOperation
 import json
 import os
@@ -1143,10 +1143,19 @@ def score(rows):
             sum(count for _, count, *_ in rows.values()))
 
 
+def pass_counts(rows):
+    return Counter((cid, variant) for (_, cid, variant), row in rows.items() if row[0] == "PASS")
+
+
+def lost_solid_pass(best, candidate):
+    trials = int(k)
+    current = pass_counts(candidate)
+    return any(best_passes == trials and current[key] < trials
+               for key, best_passes in pass_counts(best).items())
+
+
 def improves(best, candidate):
-    if best.keys() != candidate.keys() or any(
-        old[0] == "PASS" and candidate[key][0] != "PASS" for key, old in best.items()
-    ):
+    if lost_solid_pass(best, candidate):
         return False
     passed, unmapped = score(candidate)
     old_passed, old_unmapped = score(best)
@@ -1171,7 +1180,8 @@ def prompt(rows):
         pivot = ("Recent rejected attempts: " + json.dumps(list(rejections)) + "\n"
                  "You MUST try a structurally different fix. Do not repeat or lightly tweak "
                  "a rejected approach. Explain how your approach differs.\n")
-    return ("Implement one general fix in src/ only. Do not commit or hardcode benchmark data. "
+    return ("Implement one general fix. Edit EXISTING files in src/ only. NEVER create new files. "
+            "Do not commit or hardcode benchmark data. "
             "Never read tests/fixtures/blind_benchmark/ or reports/.\n" + pivot +
             "Use only these anonymous failures:\n" + json.dumps(summaries))
 
@@ -1327,8 +1337,8 @@ def reward_rejection(best, candidate):
     passed, count = score(candidate)
     _, previous = score(best)
     label = f"{passed}/{len(candidate)}"
-    if any(row[0] == "PASS" and candidate.get(key, (None,))[0] != "PASS" for key, row in best.items()):
-        return f"{label} regression (previous pass lost)"
+    if lost_solid_pass(best, candidate):
+        return f"{label} regression (previous k/k pass lost)"
     if count < previous:
         cause = "ERROR" if any(row[0] == "ERROR" for row in candidate.values()) else "nonzero/missing BS diff"
         return f"{label} unchanged, fewer unmapped but {cause}"
