@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Automated ratchet loop: runs fresh `opencode run` iterations on a dedicated
 # branch under a 2.5h wall-clock cap and 2-flat-iteration stop cap.
-# Keeps a commit ONLY if `./init.sh` passes 100% and Decision Deck score improves;
-# otherwise runs `git reset --hard` and logs the attempt to `progress.txt`.
+# Keep only after ./init.sh and the selected suite's reward gate pass.
+# The blind path uses isolated source snapshots and never edits progress.txt.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -13,7 +13,7 @@ export PATH="$PATH:$HOME/.opencode/bin:$HOME/.local/bin:$HOME/.npm-global/bin"
 SUITE="pdf_e2e"
 SUITE_EXPLICIT="0"
 MODE="mock"
-EVAL_K="1"
+EVAL_K=""
 EVAL_WORKERS="${RATCHET_WORKERS:-2}"
 BUDGET="${RATCHET_BUDGET:-40}"
 TARGET_PASS_RATE="${RATCHET_TARGET_PASS_RATE:-0.90}"
@@ -35,9 +35,12 @@ Usage: checks/run_ratchet_loop.sh [options]
 Options:
   --branch NAME          Git branch to run on (default: current non-main branch, or new ratchet/run-* branch)
   --suite NAME           Eval suite name (default: pdf_e2e in mock, any_file_e2e in live or --objective-queue)
+                         blind_benchmark uses the full pack, requires bwrap for agent runs,
+                         and uses offline trials in mock mode and during dry runs.
+                         Live blind trials use the standalone runner without F12 budget enforcement.
   --mode mock|live       Eval mode (default: mock)
   --cases CSV            Comma-separated case IDs (in --mode live when unset, defaults to 10-case slice)
-  --k N                  Trials per case for eval harness (default: 1)
+  --k N                  Trials per case for eval harness (default: 2 for blind_benchmark, otherwise 1)
   --workers N            Parallel eval workers (mock: processes; live: threads; default: 2)
   --budget INR           Explicit F12 spend cap passed to the eval runner (default: 40)
   --target-pass-rate R   Stop early once pass rate >= R in [0, 1] (default: 0.90)
@@ -125,14 +128,23 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-mkdir -p "$ROOT/reports"
+if [[ "$SUITE" == blind_benchmark ]]; then
+    EVAL_K="${EVAL_K:-2}"
+    if [[ -n "$CASES" || "$OBJECTIVE_QUEUE" == 1 ]]; then
+        echo "blind_benchmark requires the full pack and its own reward gate." >&2
+        exit 2
+    fi
+else
+    EVAL_K="${EVAL_K:-1}"
+    mkdir -p "$ROOT/reports"
+fi
 
 if [[ "$MODE" != "mock" && "$MODE" != "live" ]]; then
     echo "Error: --mode must be 'mock' or 'live' (got '$MODE')." >&2
     exit 2
 fi
 
-if [[ "$MODE" == "live" ]]; then
+if [[ "$MODE" == "live" && "$SUITE" != blind_benchmark ]]; then
     if [[ -f "$ROOT/.env" ]]; then
         set -a
         # shellcheck disable=SC1091
@@ -210,13 +222,17 @@ if [[ ! "$MAX_ITERS" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
-if ! git diff --quiet || ! git diff --cached --quiet; then
+if [[ "$SUITE" == blind_benchmark && "$DRY_RUN" == 1 ]]; then
+    echo "Dry run: blind_benchmark mode=$MODE k=$EVAL_K (offline validation, no agent or git changes)"
+elif ! git diff --quiet || ! git diff --cached --quiet; then
     echo "Error: tracked files have uncommitted changes. Commit or stash before running ratchet loop." >&2
     exit 1
 fi
 
 CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-if [[ -n "$BRANCH" ]]; then
+if [[ "$SUITE" == blind_benchmark && "$DRY_RUN" == 1 ]]; then
+    BRANCH="$CURRENT_BRANCH"
+elif [[ -n "$BRANCH" ]]; then
     if git show-ref --verify --quiet "refs/heads/$BRANCH"; then
         git checkout "$BRANCH"
     else
@@ -232,6 +248,240 @@ fi
 if [[ "$DRY_RUN" != "1" ]] && ! command -v "$OPENCODE_BIN" >/dev/null 2>&1; then
     echo "Error: '$OPENCODE_BIN' not found on PATH. Install opencode or set OPENCODE_BIN." >&2
     exit 1
+fi
+
+# Keep the blind path independent of decks, traces, objectives and progress.txt.
+if [[ "$SUITE" == blind_benchmark ]]; then
+    exec uv run python -I - "$MODE" "$EVAL_K" "$DRY_RUN" "$TARGET_PASS_RATE" \
+        "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$OPENCODE_BIN" <<'PY'
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unicodedata
+
+mode, k, dry, target, limit, max_flat, seconds, agent = sys.argv[1:]
+root = Path.cwd()
+deadline = time.monotonic() + int(seconds)
+manifest = json.loads(Path("tests/fixtures/blind_benchmark/sources.json").read_text())
+cases = {c["case_id"]: c for c in manifest["cases"]}
+if not cases or len(cases) != len(manifest["cases"]):
+    raise SystemExit("Invalid blind manifest")
+
+
+def normalize(text):
+    return re.sub(r"[^a-z0-9]", "", unicodedata.normalize("NFKC", text).casefold().replace("&", "and"))
+
+
+def identifiers(case):
+    company = case["company_name"].split("(")[0].strip()
+    firm = re.sub(r"^m/s\s*", "", re.split(r"[,+(]", case["auditor"])[0], flags=re.I).strip()
+    supplementary = re.findall(r"\baudit by ([^,+()]+)", case["auditor"], re.I)
+    for name in (company, firm, *supplementary):
+        stem = re.sub(r"\s+(?:private limited|pvt\.? ltd\.?|llp|trust|& co\.?|& associates)$", "", name, flags=re.I)
+        yield normalize(stem)
+        yield normalize(stem.replace("&", ""))
+    yield normalize(case["case_id"])
+
+
+blocked = {name for case in cases.values() for name in identifiers(case)}
+# Also catch standalone abbreviations without matching inside ordinary words.
+aliases = set()
+for case in cases.values():
+    for field in ("company_name", "auditor"):
+        name = re.sub(r"^m/s\s*", "", case[field], flags=re.I)
+        match = re.match(r"([A-Z]{3,})\b", name)
+        if match:
+            aliases.add(match[1].casefold())
+if "" in blocked:
+    raise SystemExit("Empty blind identifier")
+
+
+def evaluate():
+    cmd = ["uv", "run", "python", "checks/evals/run_blind_benchmark.py", "--json-stdout"]
+    if mode == "mock" or dry == "1":
+        cmd.append("--offline")
+    results = {}
+    for trial in range(int(k)):
+        card = json.loads(subprocess.check_output(cmd, stderr=subprocess.DEVNULL,
+                                                 timeout=remaining()))
+        rows = card["cases"]
+        if len(rows) != len(cases) or {r["case_id"] for r in rows} != cases.keys():
+            raise ValueError("Incomplete or duplicate blind cases")
+        for row in rows:
+            cid = row["case_id"]
+            case = cases[cid]
+            if ("raw_books" in row) != bool(case.get("input_raw_books_file")):
+                raise ValueError("Raw books coverage changed")
+            for variant in ("tb", "raw_books") if "raw_books" in row else ("tb",):
+                result = row if variant == "tb" else row[variant]
+                status, count = result["status"], result["unmapped_count"]
+                diff = Decimal(str(result["bs_diff"])) if "bs_diff" in result else None
+                if (status not in {"PASS", "FAIL", "UNMAPPED", "REVIEW", "ERROR", "TRIAGE_422"}
+                        or type(count) is not int or count < 0 or "grading_error" in result
+                        or (diff is not None and not diff.is_finite())
+                        or (status == "PASS" and (diff != 0 or count))):
+                    raise ValueError("Invalid blind result")
+                results[trial, cid, variant] = (status, count, diff, result.get("error_class"))
+    return results
+
+
+def score(rows):
+    return (sum(status == "PASS" for status, *_ in rows.values()),
+            sum(count for _, count, *_ in rows.values()))
+
+
+def improves(best, candidate):
+    if best.keys() != candidate.keys() or any(
+        old[0] == "PASS" and candidate[key][0] != "PASS" for key, old in best.items()
+    ):
+        return False
+    passed, unmapped = score(candidate)
+    old_passed, old_unmapped = score(best)
+    return passed > old_passed or (
+        passed == old_passed and unmapped < old_unmapped
+        and all(status != "ERROR" and diff == 0 for status, _, diff, _ in candidate.values())
+    )
+
+
+def prompt(rows):
+    summaries = []
+    for (_, cid, _), (status, _, diff, error) in rows.items():
+        if status == "PASS":
+            continue
+        entity = cases[cid]["entity_type"]
+        # Never interpolate exception text, arbitrary class names, or identifiers.
+        summaries.append(dict(
+            entity_type=entity if entity in {"company", "llp", "npo_trust"} else "other",
+            status=status, bs_diff=str(diff) if diff is not None else None,
+            error_class=error if error in {"ValueError", "KeyError", "TypeError", "HTTPException",
+                                          "RuntimeError", "InvalidOperation", "ValidationError"}
+            else ("Exception" if error else None),
+        ))
+    return ("Implement one general fix in src/ only. Do not commit or hardcode benchmark data. "
+            "Never read tests/fixtures/blind_benchmark/ or reports/. "
+            "Use only these anonymous failures:\n" + json.dumps(summaries))
+
+
+def remaining():
+    return max(0, deadline - time.monotonic())
+
+
+def git(*args, cwd=root, data=None):
+    return subprocess.check_output(["git", *args], cwd=cwd, input=data)
+
+
+def propose(base, best, work):
+    # Only a source snapshot enters the agent workspace. Hide the original
+    # checkout (including .git and ignored files) and isolate process handles.
+    subprocess.run(["tar", "-x", "-C", work], input=git("archive", base, "src"), check=True)
+    git("init", "-q", cwd=work)
+    git("add", "-f", "src", cwd=work)
+    snapshot = git("write-tree", cwd=work).strip()
+    cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--proc", "/proc", "--dev", "/dev",
+           "--tmpfs", "/tmp", "--dir", "/home/agent", "--bind", work, "/workspace",
+           "--ro-bind", work / ".git", "/workspace/.git", "--chdir", "/workspace",
+           "--ro-bind", shutil.which(agent), "/bin-agent",
+           "--setenv", "HOME", "/home/agent", "--setenv", "PWD", "/workspace",
+           "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"]
+    for system in ("/usr", "/bin", "/lib", "/lib64", "/etc", "/run/systemd/resolve"):
+        if Path(system).exists():
+            cmd.extend(["--ro-bind", system, system])
+    # Give OpenCode fresh session storage, with its configured model and credentials.
+    for rel in (".config/opencode/opencode.json", ".local/share/opencode/auth.json"):
+        if (Path.home() / rel).is_file():
+            cmd.extend(["--ro-bind", Path.home() / rel, "/home/agent/" + rel])
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("AI_", "XDG_", "GIT_"))}
+    subprocess.run([*cmd, "/bin-agent", "run", prompt(best)], check=True, timeout=remaining(),
+                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    git("add", "-f", "-A", cwd=work)
+    diff = ["diff", "--cached", "--no-renames", snapshot]
+    names = git(*diff, "--name-only", "-z", cwd=work).split(b"\0")[:-1]
+    if not names or any(not name.startswith(b"src/") for name in names):
+        raise ValueError("Empty or out-of-scope patch")
+    added = git(*diff, "--unified=0", "--no-ext-diff", "--no-textconv", cwd=work).decode()
+    for line in added.splitlines():
+        if line.startswith("+"):
+            compact = normalize(line)
+            words = set(re.findall("[a-z0-9]+", line.casefold()))
+            if aliases & words or any(token in compact for token in blocked):
+                raise ValueError("Benchmark identifier in added source")
+    for name in names:
+        path = work / os.fsdecode(name)
+        if path.is_symlink() or (path.exists() and not path.is_file()):
+            raise ValueError("Unsupported source type")
+        if not path.exists():
+            continue
+        before = git("show", base + ":" + os.fsdecode(name)) if Path(os.fsdecode(name)).exists() else b""
+        content = path.read_text()
+        old, new = normalize(before.decode()), normalize(content)
+        if "\0" in content or any(
+            token in normalize(os.fsdecode(name)) or new.count(token) > old.count(token)
+            for token in blocked
+        ):
+            raise ValueError("Binary file or benchmark identifier")
+    git("apply", "--index", "-", data=git(*diff, "--binary", cwd=work))
+    return git("write-tree").strip()
+
+
+def verify_tree(base, tree):
+    if (git("rev-parse", "HEAD").decode().strip() != base
+            or git("write-tree").strip() != tree
+            or git("diff", "--name-only", "--no-renames", base, "--", ":!src/")
+            or git("diff", "--name-only")
+            or git("ls-files", "--others", "--exclude-standard", "-z") != untracked):
+        raise ValueError("Working tree changed during verification")
+
+
+if dry != "1" and not shutil.which("bwrap"):
+    raise SystemExit("Blind agent isolation requires bubblewrap (bwrap)")
+best = evaluate()
+print(f"[baseline] k={k} passed={score(best)[0]}/{len(best)} unmapped_count={score(best)[1]}", flush=True)
+if dry == "1":
+    sys.exit(0)
+
+Path("reports").mkdir(exist_ok=True)
+flat = iteration = 0
+while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < int(limit))
+       and score(best)[0] < Decimal(target) * len(best)):
+    iteration += 1
+    base = git("rev-parse", "HEAD").decode().strip()
+    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+    accepted = False
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            tree = propose(base, best, Path(directory))
+        verify_tree(base, tree)
+        with Path(f"reports/ratchet_init_iter_{iteration}.log").open("w") as log:
+            subprocess.run(["./init.sh"], check=True, stdout=log, stderr=subprocess.STDOUT,
+                           timeout=remaining())
+        candidate = evaluate()
+        verify_tree(base, tree)
+        if not improves(best, candidate):
+            raise ValueError("Regression or insufficient reward")
+        passed, count = score(candidate)
+        git("commit", "-m", f"Blind ratchet {iteration}: {passed}/{len(candidate)} passed, {count} unmapped")
+        if (git("rev-parse", "HEAD^{tree}").strip() != tree
+                or git("rev-parse", "HEAD^").decode().strip() != base):
+            raise ValueError("Commit differs from evaluated patch")
+        accepted = True
+        best, flat = candidate, 0
+        print(f"[iter {iteration}] KEPT passed={passed}/{len(best)} unmapped_count={count}", flush=True)
+    except (ValueError, ArithmeticError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
+        reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+        print(f"[iter {iteration}] rejected ({reason}) -> git reset --hard", flush=True)
+    finally:
+        if not accepted:
+            git("reset", "--hard", base)
+            flat += 1
+PY
 fi
 
 HISTORY_FILE="$ROOT/reports/ratchet_history.jsonl"

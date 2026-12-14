@@ -168,6 +168,7 @@ def _predict(pack, relative, entity, name, year, raw, offline=False):
             status="TRIAGE_422"
             if getattr(exc, "status_code", None) == 422
             else "ERROR",
+            error_class=type(exc).__name__,
             error=str(getattr(exc, "detail", exc)),
         )
     return result
@@ -264,6 +265,8 @@ def run(pack=PACK, output=OUTPUT, offline=False):
                 )
 
     scorecard = {"diff_unit": "case_unit", "cases": rows}
+    if output is None:
+        return scorecard
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(
         json.dumps(scorecard, indent=2, default=_money) + "\n", encoding="utf-8"
@@ -277,12 +280,23 @@ def _parse_args(argv=None):
         "--offline", action="store_true",
         help="deterministic fast-path only (no .env load, no live AI); for pytest/CI",
     )
+    parser.add_argument(
+        "--json-stdout", action="store_true",
+        help="Stream a fresh scorecard without replacing the saved benchmark report.",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = _parse_args(argv)
-    run(offline=args.offline)
+    if args.json_stdout:
+        from contextlib import redirect_stdout
+
+        with redirect_stdout(sys.stderr):
+            card = run(output=None, offline=args.offline)
+        print(json.dumps(card, default=_money))
+    else:
+        run(offline=args.offline)
     return 0
 
 
