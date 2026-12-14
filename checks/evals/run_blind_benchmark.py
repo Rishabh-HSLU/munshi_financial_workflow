@@ -10,6 +10,7 @@ deterministic fast-path only, no ``.env`` load, no AI call.
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import date
 from decimal import Decimal, localcontext
@@ -56,6 +57,54 @@ def _load_dotenv(env_file=None):
 
 def _read(path):
     return json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+
+
+# The manifest mixes two schemas: Pack 1 (cases 01-06) uses
+# company_name/financial_year/input_tb_file/sealed_answer_file, while
+# Pack 2 (cases 07-16) uses entity_name/fy/input_file/answer_file.
+def _case_name(case):
+    return case.get("company_name") or case.get("entity_name")
+
+
+def _case_year(case):
+    return case.get("financial_year") or case.get("fy")
+
+
+def _case_input(case):
+    return case.get("input_tb_file") or case.get("input_file")
+
+
+def _case_answer(case):
+    return case.get("sealed_answer_file") or case.get("answer_file")
+
+
+_MONTHS = {
+    name: number
+    for number, name in enumerate(
+        ("jan", "feb", "mar", "apr", "may", "jun",
+         "jul", "aug", "sep", "oct", "nov", "dec"),
+        start=1,
+    )
+}
+
+
+def _period(year_label):
+    """Return ``(start, end)`` dates for both packs' year labels.
+
+    ``FY 2024-25`` -> 2024-04-01..2025-03-31 (Pack-1 behaviour, unchanged).
+    ``9M ended 31 Dec 2024 (Restated AS)`` -> 2024-04-01..2024-12-31.
+    """
+    explicit = re.search(r"(\d{1,2})\s+([A-Za-z]{3,9})\s+(\d{4})", year_label)
+    if explicit and explicit.group(2)[:3].casefold() in _MONTHS:
+        month = _MONTHS[explicit.group(2)[:3].casefold()]
+        end = date(int(explicit.group(3)), month, int(explicit.group(1)))
+        start_year = end.year if month >= 4 else end.year - 1
+        return date(start_year, 4, 1), end
+    match = re.search(r"(?:19|20)\d\d", year_label)
+    if not match:
+        raise ValueError(f"Cannot parse financial year: {year_label!r}")
+    start_year = int(match.group())
+    return date(start_year, 4, 1), date(start_year + 1, 3, 31)
 
 
 def _file(pack, folder, relative):
@@ -133,8 +182,7 @@ def _predict(pack, relative, entity, name, year, raw, offline=False):
     }
     try:
         path = _file(pack, "inputs", relative)
-        start = int(year.removeprefix("FY ").split("-")[0])
-        end = date(start + 1, 3, 31)
+        period_start, end = _period(year)
         if raw:
             tb = _raw_tb(path, entity, name, end)
         else:
@@ -142,7 +190,7 @@ def _predict(pack, relative, entity, name, year, raw, offline=False):
                 path,
                 source_doc_id=path.name,
                 entity_name=name,
-                financial_year_start=date(start, 4, 1),
+                financial_year_start=period_start,
                 financial_year_end=end,
             )
         contexts = {
@@ -180,14 +228,14 @@ def _predict(pack, relative, entity, name, year, raw, offline=False):
 
 
 def _execute(pack, case, offline=False):
-    args = case["entity_type"], case["company_name"], case["financial_year"]
+    args = case["entity_type"], _case_name(case), _case_year(case)
     row = dict(
         case_id=case["case_id"],
         entity_type=args[0],
         unit=case["unit"],
         scale_factor=case["scale_factor"],
     )
-    row.update(_predict(pack, case["input_tb_file"], *args, raw=False, offline=offline))
+    row.update(_predict(pack, _case_input(case), *args, raw=False, offline=offline))
     if case.get("input_raw_books_file"):
         row["raw_books"] = _predict(
             pack, case["input_raw_books_file"], *args, raw=True, offline=offline
@@ -204,8 +252,11 @@ def _grade(result, expected):
     """
     if "assets" not in result:
         return
-    profit = Decimal(expected["income_and_expenditure"]["net_profit_or_surplus"])
-    total = Decimal(expected["balance_sheet_total"])
+    # Pack 1 nests amounts under expected_outputs; Pack 2 is flat
+    # (assets/net_profit at the top level of the sealed answer).
+    nested = expected.get("income_and_expenditure") or {}
+    profit = Decimal(nested.get("net_profit_or_surplus", expected.get("net_profit")))
+    total = Decimal(expected.get("balance_sheet_total", expected.get("assets")))
     if not (total.is_finite() and profit.is_finite()):
         raise ValueError("Invalid reference amount")
     diffs = {
@@ -238,14 +289,16 @@ def run(pack=PACK, output=OUTPUT, offline=False):
             if "raw_books" in row:
                 runs.append(row["raw_books"])
             try:
-                answer = _read(_file(pack, "answers", case["sealed_answer_file"]))
+                answer = _read(_file(pack, "answers", _case_answer(case)))
                 if any(
                     answer[key] != case[key]
                     for key in ("case_id", "entity_type", "scale_factor")
                 ):
                     raise ValueError("Sealed answer does not match case")
+                # Pack 1 wraps amounts in expected_outputs; Pack 2 is flat.
+                expected = answer.get("expected_outputs") or answer
                 for result in runs:
-                    _grade(result, answer["expected_outputs"])
+                    _grade(result, expected)
             except Exception as exc:
                 for result in runs:
                     result["grading_error"] = str(exc)

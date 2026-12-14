@@ -28,10 +28,21 @@ DRY_RUN="0"
 WAIT_FOR_CREDITS=0
 CREDIT_POLL_SECONDS=600
 MAX_CREDIT_WAIT_SECONDS=21600
-# Shared by grep -E and Python re. Successful agent logs can discuss accounting credits.
-CREDIT_PATTERN='(^|[^0-9])429([^0-9]|$)|quota|credits?([^a-z]|$)|rate[ _-]*limit|usage[ _-]*limit|billing'
-CREDIT_ERROR_PATTERN="error|failed|exceeded|exhausted|insufficient|out of credits?|no credits?|too many requests|rate[ _-]*limit|usage[ _-]*limit|quota reached|limit reached|denied|unavailable|depleted|429"
+# Shared by grep -E and Python re. Match ONLY provider-exhaustion signals:
+# a bare "credit(s)" (e.g. "credit balance", "tax credit", "credit limit
+# exceeded") is ordinary accounting vocabulary in agent logs and must never
+# pause the loop. Quota/billing/credits only count in exhaustion phrases.
+CREDIT_PATTERN='(^|[^0-9])429([^0-9]|$)|insufficient[ _-]+quota|quota[ _-]+(exceeded|exhausted|reached)|exceeded.{0,40}quota|rate[ _-]*limit|usage[ _-]+limit|too many requests|billing[ _-]+(hard[ _-]+limit|limit[ _-]+(exceeded|reached))|out of credits?|credits?[ _-]+(exhausted|depleted)|insufficient[ _-]+credits?|no credits? (remaining|left)'
+CREDIT_ERROR_PATTERN="error|failed|exceeded|exhausted|insufficient|too many requests|rate[ _-]*limit|usage[ _-]*limit|quota[ _-]+(reached|exceeded)|limit reached|denied|unavailable|depleted|429"
 OBJECTIVE_QUEUE="0"
+# 3-agent handoff bus (opt-in; see --watchdog / --github-handoff below).
+WATCHDOG_AGENT=""
+GITHUB_HANDOFF="0"
+LOOP_BUS_SELFTEST="0"
+LOOP_BUS_DIR="$ROOT/reports/loop_bus"
+BLIND_EXIT=0
+LAST_REJECTION_ERROR_CLASS=""
+CONSECUTIVE_SAME_ERROR_STALL=0
 AGENT=opencode
 if command -v codex >/dev/null 2>&1; then
     AGENT=codex
@@ -65,6 +76,24 @@ Options:
   --credit-poll-seconds N     Seconds between credit retries (default: 600 = 10m)
   --max-credit-wait-seconds N Total credit sleep budget per run (default: 21600 = 6h)
   --dry-run              Validate preconditions, run baseline eval score check, and exit
+  --watchdog <agent>     On harness/grader failure ONLY (grading_error>0, runner
+                         crash, or JSON parse failure; never normal accounting
+                         failures): write reports/loop_bus/state.json, spin a
+                         temp git worktree on harness/fix-<ts> from HEAD, run
+                         the watchdog agent restricted to checks/, verify
+                         (bash -n, sensor/agent-docs lints, --dry-run), open a
+                         draft PR via gh (fallback: harness_incidents.md),
+                         remove the worktree, exit cleanly. Never touches the
+                         Astra ratchet/run-* branch commits.
+  --github-handoff       When Astra stalls (2 consecutive rejected iterations
+                         on the same error_class): append a sanitized ticket
+                         to reports/loop_bus/neon_tickets.jsonl and open one
+                         gh issue labelled neon-assist per error_class
+                         (deduped; local ticket is the fallback if gh fails).
+  --loop-bus-selftest    Offline loop-bus smoke test (sanitizer stripping,
+                         error_class dedupe, state-file writing); implies
+                         --dry-run: never calls gh, spawns a worktree, or
+                         invokes any agent.
   -h, --help             Show this help message
 EOF
 }
@@ -150,6 +179,19 @@ while [[ $# -gt 0 ]]; do
             DRY_RUN="1"
             shift
             ;;
+        --watchdog)
+            WATCHDOG_AGENT="${2:?missing value for --watchdog}"
+            shift 2
+            ;;
+        --github-handoff)
+            GITHUB_HANDOFF="1"
+            shift
+            ;;
+        --loop-bus-selftest)
+            LOOP_BUS_SELFTEST="1"
+            DRY_RUN="1"
+            shift
+            ;;
         -h|--help)
             usage
             exit 0
@@ -167,6 +209,566 @@ case "$AGENT" in
     opencode) AGENT_BIN="${OPENCODE_BIN:-opencode}"; AGENT_ARGS=(run) ;;
     *) echo "Error: --agent must be codex or opencode." >&2; exit 2 ;;
 esac
+
+if [[ -n "$WATCHDOG_AGENT" && ! "$WATCHDOG_AGENT" =~ ^[A-Za-z0-9._-]+$ ]]; then
+    echo "Error: --watchdog must be a simple agent command name (got '$WATCHDOG_AGENT')." >&2
+    exit 2
+fi
+case "$WATCHDOG_AGENT" in
+    codex) WATCHDOG_BIN=codex; WATCHDOG_ARGS=(exec --full-auto) ;;
+    opencode) WATCHDOG_BIN="${OPENCODE_BIN:-opencode}"; WATCHDOG_ARGS=(run) ;;
+    "") WATCHDOG_BIN=""; WATCHDOG_ARGS=() ;;
+    *) WATCHDOG_BIN="$WATCHDOG_AGENT"; WATCHDOG_ARGS=() ;;
+esac
+
+# --- 3-agent handoff bus (reports/loop_bus/) ------------------------------
+# Anti-leak wall: every record written to the bus is built from allowlists
+# (sanitized error_class / stall count / subsystem / symptom only). Raw
+# exception text, sources.json paths, expected assets/net_profit numbers and
+# any ground-truth answer never reach state.json, neon tickets, incidents,
+# PR bodies or GitHub issues. --dry-run never calls gh, spawns a worktree,
+# or invokes an agent (guarded in each entry point below).
+loop_bus_python() {
+    uv run python - "$@" <<'PY'
+import json
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+ALLOWED_SUBSYSTEMS = {"blind_benchmark", "pdf_e2e", "any_file_e2e", "ratchet_loop",
+                      "eval_harness", "grading", "unknown"}
+ALLOWED_SYMPTOMS = {"grading_error", "runner_crash", "json_parse_failure",
+                    "stall_same_error_class", "repeated_rejection",
+                    "eval_runner_failure", "init_failure", "sensor_failure",
+                    "protected_harness", "no_improvement", "no_changes",
+                    "agent_failure", "timeout", "unknown"}
+ALLOWED_KINDS = {"watchdog", "harness_failure", "neon_ticket", "neon_fallback",
+                 "dry_run_snapshot", "selftest_state"}
+BAD_SUBSTRINGS = ("sources.json", "sources/", "/fixtures/", "assets", "net_profit",
+                  "net profit", "expected", "ground_truth", "ground truth",
+                  "answer", "secret", "password", "api_key", ".xlsx", ".xls",
+                  ".pdf", ".csv", "/home/", "reports/eval", "blind_benchmark/sources")
+TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_.-]{0,63}")
+
+
+def san_error_class(raw):
+    text = str(raw or "").strip()
+    low = text.casefold()
+    if not text or len(text) > 64 or any(bad in low for bad in BAD_SUBSTRINGS):
+        return "unknown"
+    return text if TOKEN.fullmatch(text) else "unknown"
+
+
+def san_subsystem(raw):
+    text = str(raw or "").strip()
+    if text in ALLOWED_SUBSYSTEMS:
+        return text
+    low = text.casefold()
+    if "blind" in low:
+        return "blind_benchmark"
+    if "pdf" in low:
+        return "pdf_e2e"
+    if "any_file" in low:
+        return "any_file_e2e"
+    if "grading" in low:
+        return "grading"
+    if "eval" in low or "runner" in low or "grade" in low:
+        return "eval_harness"
+    if "ratchet" in low:
+        return "ratchet_loop"
+    return "unknown"
+
+
+def san_symptom(raw, error_class="unknown"):
+    text = str(raw or "").strip()
+    if text in ALLOWED_SYMPTOMS:
+        return text
+    low = text.casefold()
+    if "grading" in low or "grading" in str(error_class).casefold():
+        return "grading_error"
+    if "json" in low:
+        return "json_parse_failure"
+    if "crash" in low or "runner" in low:
+        return "runner_crash"
+    if "timeout" in low:
+        return "timeout"
+    if "init" in low:
+        return "init_failure"
+    if "sensor" in low or "lint" in low:
+        return "sensor_failure"
+    if "protected" in low:
+        return "protected_harness"
+    if "stall" in low or "repeated" in low:
+        return "stall_same_error_class"
+    return "unknown"
+
+
+def san_stall(raw):
+    try:
+        return max(0, min(999, int(raw)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def make_record(kind, error_class, stall, subsystem, symptom, dry_run, status="open"):
+    kind = kind if kind in ALLOWED_KINDS else "harness_failure"
+    status = status if re.fullmatch(r"[A-Za-z_-]{1,32}", str(status)) else "open"
+    return {
+        "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "kind": kind,
+        "error_class": san_error_class(error_class),
+        "stall_count": san_stall(stall),
+        "subsystem": san_subsystem(subsystem),
+        "symptom": san_symptom(symptom, error_class),
+        "status": status,
+        "dry_run": str(dry_run) == "1",
+    }
+
+
+def count_grading(node):
+    count, first_class = 0, None
+    if isinstance(node, dict):
+        sibling = san_error_class(node.get("error_class"))
+        for key, value in node.items():
+            if key == "grading_error" and value not in (None, "", 0, False):
+                count += 1
+                first_class = first_class or (sibling if sibling != "unknown" else "GradingError")
+            elif key == "grading_error_count" and isinstance(value, (int, float)) and value > 0:
+                count = max(count, int(value))
+                first_class = first_class or "GradingError"
+            elif key == "grading_errors" and isinstance(value, list) and value:
+                count = max(count, len(value))
+                first_class = first_class or "GradingError"
+            sub_count, sub_class = count_grading(value)
+            count += sub_count
+            first_class = first_class or sub_class
+    elif isinstance(node, list):
+        for item in node:
+            sub_count, sub_class = count_grading(item)
+            count += sub_count
+            first_class = first_class or sub_class
+    return count, first_class
+
+
+def main(argv):
+    mode = argv[1]
+    if mode == "sanitize_fields":
+        rec = make_record("harness_failure", argv[2], argv[3], argv[4], argv[5], argv[6])
+        print(f"{rec['error_class']} {rec['subsystem']} {rec['symptom']}")
+    elif mode == "write_state":
+        directory = Path(argv[2])
+        directory.mkdir(parents=True, exist_ok=True)
+        rec = make_record(argv[3], argv[4], argv[5], argv[6], argv[7], argv[8])
+        tmp = directory / "state.json.tmp"
+        tmp.write_text(json.dumps(rec, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(directory / "state.json")
+        print(json.dumps(rec, sort_keys=True))
+    elif mode == "append_ticket":
+        directory = Path(argv[2])
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / "neon_tickets.jsonl"
+        rec = make_record("neon_ticket", argv[3], argv[4], argv[5], argv[6], argv[7])
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    old = json.loads(line)
+                except ValueError:
+                    continue
+                if (old.get("error_class") == rec["error_class"]
+                        and old.get("subsystem") == rec["subsystem"]
+                        and old.get("status") not in ("closed", "resolved")):
+                    print(json.dumps({"deduped": True, **rec}, sort_keys=True))
+                    return 3
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(rec, sort_keys=True) + "\n")
+        print(json.dumps(rec, sort_keys=True))
+    elif mode == "detect":
+        path = Path(argv[2])
+        runner_exit = int(argv[3]) if str(argv[3]).lstrip("-").isdigit() else 1
+        if not path.is_file():
+            if runner_exit:
+                print("1 runner_crash RunnerCrash 0")
+            else:
+                print("0 none unknown 0")
+            return 0
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            print("1 json_parse_failure JSONDecodeError 0")
+            return 0
+        count, first_class = count_grading(payload)
+        if count > 0:
+            print(f"1 grading_error {first_class or 'GradingError'} {count}")
+        elif runner_exit:
+            print("1 runner_crash RunnerCrash 0")
+        else:
+            print("0 none unknown 0")
+    elif mode == "top_error":
+        path, fallback_sub = Path(argv[2]), argv[3]
+        error_class, subsystem, symptom = "NoImprovement", san_subsystem(fallback_sub), "no_improvement"
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            payload = None
+        rows = payload.get("results") if isinstance(payload, dict) else None
+        if isinstance(rows, list):
+            for row in rows:
+                if not isinstance(row, dict) or row.get("passed", True):
+                    continue
+                candidate = san_error_class(row.get("error_class") or row.get("failure_type"))
+                if candidate != "unknown":
+                    error_class = candidate
+                subsystem = san_subsystem(row.get("stage") or fallback_sub)
+                break
+        print(f"{error_class} {subsystem} {symptom}")
+    elif mode == "scan_rejections":
+        path = Path(argv[2])
+        best = ("unknown", 0, "unknown", "repeated_rejection")
+        run_class, run_sub, run_len, run_sym = None, None, 0, "repeated_rejection"
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8").splitlines():
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                ec = san_error_class(row.get("error_class"))
+                sub = san_subsystem(row.get("subsystem"))
+                sym = san_symptom(row.get("symptom"), ec)
+                if (ec, sub) == (run_class, run_sub):
+                    run_len += 1
+                else:
+                    run_class, run_sub, run_len, run_sym = ec, sub, 1, sym
+                if run_len > best[1]:
+                    best = (ec, run_len, sub, run_sym)
+        if best[1] >= 2:
+            print(f"{best[0]} {best[1]} {best[2]} {best[3]}")
+    elif mode == "restrict_worktree":
+        # Revert every tracked change outside checks/ and delete untracked
+        # files outside checks/ (renames/deletes included). Staging is reset
+        # first so staged renames cannot slip through.
+        import shutil
+        import subprocess
+        work = Path(argv[2])
+        before = subprocess.run(["git", "-C", str(work), "status", "--porcelain=v1", "-z"],
+                                check=True, capture_output=True).stdout
+        subprocess.run(["git", "-C", str(work), "reset", "-q", "HEAD"], capture_output=True)
+        subprocess.run(["git", "-C", str(work), "checkout", "HEAD", "--", ".", ":!checks/"],
+                       capture_output=True)
+        untracked = subprocess.run(["git", "-C", str(work), "ls-files", "--others",
+                                     "--exclude-standard", "-z"],
+                                    check=True, capture_output=True).stdout
+        reverted = 0
+        for raw in untracked.split(b"\0"):
+            if not raw:
+                continue
+            rel = raw.decode(errors="surrogateescape")
+            if rel.startswith("checks/"):
+                continue
+            target = work / rel
+            if target.is_dir() and not target.is_symlink():
+                shutil.rmtree(target, ignore_errors=True)
+            elif target.exists() or target.is_symlink():
+                target.unlink()
+            reverted += 1
+        print(f"{len([e for e in before.split(bytes([0])) if e]) + reverted}")
+    elif mode == "read_signal":
+        try:
+            row = json.loads(Path(argv[2]).read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            row = {}
+        if not isinstance(row, dict):
+            row = {}
+        print(f"{san_error_class(row.get('error_class'))} "
+              f"{san_subsystem(row.get('subsystem'))} "
+              f"{san_symptom(row.get('symptom'), row.get('error_class'))}")
+    else:
+        print(f"unknown loop_bus_python mode: {mode}", file=sys.stderr)
+        return 2
+    return 0
+
+
+sys.exit(main(sys.argv))
+PY
+}
+
+loop_bus_write_state() {
+    local dir="$1" kind="$2" error_class="$3" stall="$4" subsystem="$5" symptom="$6"
+    mkdir -p "$dir"
+    loop_bus_python write_state "$dir" "$kind" "$error_class" "$stall" "$subsystem" "$symptom" "$DRY_RUN"
+}
+
+loop_bus_append_ticket() {
+    local dir="$1" error_class="$2" stall="$3" subsystem="$4" symptom="$5"
+    mkdir -p "$dir"
+    loop_bus_python append_ticket "$dir" "$error_class" "$stall" "$subsystem" "$symptom" "$DRY_RUN"
+}
+
+loop_bus_detect() {
+    loop_bus_python detect "$1" "$2"
+}
+
+loop_bus_sanitized() {
+    loop_bus_python sanitize_fields "$1" "$2" "$3" "$4" "$DRY_RUN"
+}
+
+loop_bus_incident_log() {
+    local error_class="$1" subsystem="$2" symptom="$3" note="$4"
+    local san_ec san_sub san_sym
+    read -r san_ec san_sub san_sym < <(loop_bus_sanitized "$error_class" 1 "$subsystem" "$symptom")
+    mkdir -p "$LOOP_BUS_DIR"
+    printf -- '- %s error_class=%s subsystem=%s symptom=%s note=%s\n' \
+        "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$san_ec" "$san_sub" "$san_sym" "$note" \
+        >> "$LOOP_BUS_DIR/harness_incidents.md"
+}
+
+loop_bus_neon_handoff() {
+    local error_class="$1" stall="$2" subsystem="$3" symptom="$4"
+    [[ "$stall" =~ ^[0-9]+$ ]] || stall=0
+    local san_ec san_sub san_sym rc=0
+    read -r san_ec san_sub san_sym < <(loop_bus_sanitized "$error_class" "$stall" "$subsystem" "$symptom")
+    echo "[loop_bus] neon handoff: error_class=$san_ec stall=$stall subsystem=$san_sub symptom=$san_sym"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[loop_bus] dry-run: neon ticket/gh issue skipped (no gh call)"
+        return 0
+    fi
+    rc=0
+    loop_bus_append_ticket "$LOOP_BUS_DIR" "$san_ec" "$stall" "$san_sub" "$san_sym" >/dev/null || rc=$?
+    if [[ "$rc" == "3" ]]; then
+        echo "[loop_bus] neon ticket deduped for error_class=$san_ec subsystem=$san_sub (already open)"
+        return 0
+    fi
+    if [[ "$rc" != "0" ]]; then
+        echo "[loop_bus] neon ticket append failed (rc=$rc); continuing"
+        return 0
+    fi
+    if ! command -v gh >/dev/null 2>&1; then
+        echo "[loop_bus] gh unavailable; local neon ticket retained in reports/loop_bus/neon_tickets.jsonl"
+        return 0
+    fi
+    local existing=""
+    existing="$(gh issue list --label neon-assist --state open --search "$san_ec in:title" --json number,title --limit 20 2>/dev/null || true)"
+    if uv run python - "$existing" "$san_ec" <<'PYEOF'
+import json
+import sys
+
+try:
+    rows = json.loads(sys.argv[1] or "[]")
+except ValueError:
+    rows = []
+raise SystemExit(0 if any(isinstance(r, dict) and r.get("number") for r in rows) else 1)
+PYEOF
+    then
+        echo "[loop_bus] open neon-assist issue already exists for error_class=$san_ec; skipping gh issue create"
+        return 0
+    fi
+    local body_file="$LOOP_BUS_DIR/neon-issue-body.md"
+    mkdir -p "$LOOP_BUS_DIR"
+    {
+        printf -- '- error_class: %s\n- stall_count: %s\n- subsystem: %s\n- symptom: %s\n' \
+            "$san_ec" "$stall" "$san_sub" "$san_sym"
+        printf -- '%s\n' "Sanitized stall ticket only; no case data, paths, or expected amounts included."
+    } > "$body_file"
+    if gh issue create --label neon-assist \
+            --title "[neon-assist] $san_ec ($san_sub)" \
+            --body-file "$body_file" >/dev/null 2>&1; then
+        echo "[loop_bus] gh issue created (label neon-assist) for error_class=$san_ec"
+    else
+        echo "[loop_bus] gh issue create failed; local neon ticket retained in reports/loop_bus/neon_tickets.jsonl"
+    fi
+    return 0
+}
+
+loop_bus_note_rejection() {
+    local error_class="$1" subsystem="$2" symptom="$3"
+    if [[ -n "$LAST_REJECTION_ERROR_CLASS" && "$error_class" == "$LAST_REJECTION_ERROR_CLASS" ]]; then
+        CONSECUTIVE_SAME_ERROR_STALL=$((CONSECUTIVE_SAME_ERROR_STALL + 1))
+    else
+        LAST_REJECTION_ERROR_CLASS="$error_class"
+        CONSECUTIVE_SAME_ERROR_STALL=1
+    fi
+    if [[ "$GITHUB_HANDOFF" == "1" && "$CONSECUTIVE_SAME_ERROR_STALL" -ge 2 ]]; then
+        loop_bus_neon_handoff "$error_class" "$CONSECUTIVE_SAME_ERROR_STALL" "$subsystem" "$symptom" || true
+    fi
+}
+
+loop_bus_watchdog() {
+    local error_class="$1" stall="$2" subsystem="$3" symptom="$4"
+    [[ "$stall" =~ ^[0-9]+$ ]] || stall=0
+    local san_ec san_sub san_sym
+    read -r san_ec san_sub san_sym < <(loop_bus_sanitized "$error_class" "$stall" "$subsystem" "$symptom")
+    loop_bus_write_state "$LOOP_BUS_DIR" watchdog "$san_ec" "$stall" "$san_sub" "$san_sym" >/dev/null
+    echo "[loop_bus] watchdog ($WATCHDOG_AGENT): error_class=$san_ec subsystem=$san_sub symptom=$san_sym stall=$stall"
+    echo "[loop_bus] state written to reports/loop_bus/state.json"
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[loop_bus] dry-run: watchdog skipped (no worktree, agent, or gh call)"
+        return 0
+    fi
+    if [[ -z "$WATCHDOG_AGENT" ]]; then
+        echo "[loop_bus] no --watchdog agent configured; recorded state only"
+        return 0
+    fi
+    if ! command -v "$WATCHDOG_BIN" >/dev/null 2>&1; then
+        echo "[loop_bus] watchdog agent '$WATCHDOG_AGENT' not found; logging incident"
+        loop_bus_incident_log "$san_ec" "$san_sub" "$san_sym" "watchdog_agent_unavailable branch=none"
+        return 0
+    fi
+    local ts branch wt verify_log prompt_file body_file
+    ts="$(date -u +%Y%m%d-%H%M%S)"
+    branch="harness/fix-$ts"
+    verify_log="$LOOP_BUS_DIR/watchdog-$ts.log"
+    mkdir -p "$LOOP_BUS_DIR"
+    wt="$(mktemp -d "$LOOP_BUS_DIR/.wt-XXXXXX")"
+    if ! git worktree add -b "$branch" "$wt" HEAD >>"$verify_log" 2>&1; then
+        echo "[loop_bus] git worktree add failed; logging incident"
+        loop_bus_incident_log "$san_ec" "$san_sub" "$san_sym" "worktree_add_failed branch=$branch"
+        rm -rf "$wt"
+        git worktree prune >/dev/null 2>&1 || true
+        return 0
+    fi
+    prompt_file="$LOOP_BUS_DIR/watchdog-prompt-$ts.txt"
+    {
+        printf -- '%s\n' "You are the watchdog agent for a harness/grader failure. Fix it editing ONLY files under checks/ in this worktree."
+        printf -- '%s\n' "Do not edit src/, tests/, or AGENTS.md. Do not commit. Do not read tests/fixtures/blind_benchmark/ sources or answers."
+        printf -- '- error_class: %s\n- stall_count: %s\n- subsystem: %s\n- symptom: %s\n' \
+            "$san_ec" "$stall" "$san_sub" "$san_sym"
+        printf -- '%s\n' "Prefer editing the existing checks/run_ratchet_loop.sh; do not add new .py/.sh files. Keep the fix general and verify bash -n plus the checks/ lints."
+    } > "$prompt_file"
+    echo "[loop_bus] worktree $wt on branch $branch; invoking $WATCHDOG_AGENT restricted to checks/"
+    (cd "$wt" && timeout 1200 "$WATCHDOG_BIN" "${WATCHDOG_ARGS[@]}" "$(cat "$prompt_file")") \
+        >>"$verify_log" 2>&1 || echo "[loop_bus] watchdog agent exited nonzero (see $verify_log)"
+    loop_bus_python restrict_worktree "$wt" >>"$verify_log" 2>&1 || true
+    local verify_ok=1
+    (
+        cd "$wt"
+        bash -n checks/run_ratchet_loop.sh
+        uv run python checks/lint_sensor_immutability.py
+        uv run python checks/lint_agent_docs.py
+        if grep -q -- '--watchdog' checks/run_ratchet_loop.sh; then
+            ./checks/run_ratchet_loop.sh --suite blind_benchmark --mode live --agent codex \
+                --watchdog "$WATCHDOG_AGENT" --github-handoff --dry-run
+        else
+            ./checks/run_ratchet_loop.sh --suite blind_benchmark --mode live --agent codex --dry-run
+        fi
+    ) >>"$verify_log" 2>&1 || verify_ok=0
+    local changed=""
+    changed="$(git -C "$wt" status --porcelain -- checks/)"
+    if [[ "$verify_ok" == "1" && -n "$changed" ]]; then
+        git -C "$wt" add -- checks/
+        git -C "$wt" commit -q -m "harness: watchdog fix $san_sym ($san_sub)"
+        body_file="$LOOP_BUS_DIR/pr-body-$ts.md"
+        {
+            printf -- '%s\n' "Draft watchdog fix for a harness/grader failure (sanitized):"
+            printf -- '- error_class: %s\n- stall_count: %s\n- subsystem: %s\n- symptom: %s\n- branch: %s\n' \
+                "$san_ec" "$stall" "$san_sub" "$san_sym" "$branch"
+            printf -- '%s\n' "No case data, fixture paths, or expected amounts are included."
+        } > "$body_file"
+        if git -C "$wt" push -u origin "$branch" >>"$verify_log" 2>&1 \
+            && command -v gh >/dev/null 2>&1 \
+            && gh pr create --draft --head "$branch" \
+                --title "harness: watchdog fix $san_sym" --body-file "$body_file" >>"$verify_log" 2>&1; then
+            echo "[loop_bus] draft PR opened for branch $branch"
+        else
+            echo "[loop_bus] gh pr create unavailable/failed; logging incident for branch $branch"
+            loop_bus_incident_log "$san_ec" "$san_sub" "$san_sym" "pr_fallback branch=$branch"
+        fi
+    else
+        echo "[loop_bus] watchdog produced no verified checks/ change; logging incident"
+        loop_bus_incident_log "$san_ec" "$san_sub" "$san_sym" "watchdog_no_verified_change branch=$branch"
+    fi
+    if ! git worktree remove --force "$wt" >>"$verify_log" 2>&1; then
+        rm -rf "$wt"
+        git worktree prune >>"$verify_log" 2>&1 || true
+    fi
+    echo "[loop_bus] watchdog complete; worktree removed (branch $branch retained, ratchet branch untouched)"
+    return 0
+}
+
+loop_bus_handle_harness() {
+    # Returns 0 only when a watchdog was dispatched (caller exits cleanly).
+    local results_file="$1" runner_exit="$2" subsystem="$3"
+    local detected is_harness sym ec count
+    detected="$(loop_bus_detect "$results_file" "$runner_exit")"
+    read -r is_harness sym ec count <<<"$detected"
+    if [[ "$is_harness" != "1" ]]; then
+        return 1
+    fi
+    loop_bus_write_state "$LOOP_BUS_DIR" harness_failure "$ec" 1 "$subsystem" "$sym" >/dev/null
+    echo "[loop_bus] harness/grader failure detected: symptom=$sym error_class=$ec count=$count"
+    if [[ -n "$WATCHDOG_AGENT" && "$DRY_RUN" != "1" ]]; then
+        loop_bus_watchdog "$ec" 1 "$subsystem" "$sym" || true
+        return 0
+    fi
+    if [[ "$DRY_RUN" == "1" ]]; then
+        echo "[loop_bus] dry-run: harness state recorded, watchdog/gh/worktree/agent skipped"
+    else
+        echo "[loop_bus] no --watchdog configured; harness state recorded only"
+    fi
+    return 1
+}
+
+loop_bus_selftest() {
+    local tmp rc1 rc2 lines
+    mkdir -p "$LOOP_BUS_DIR"
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/loop-bus-selftest-XXXXXX")"
+    loop_bus_write_state "$tmp" selftest_state "JSONDecodeError" 2 "eval_harness" "json_parse_failure" >/dev/null
+    [[ -f "$tmp/state.json" ]]
+    # Sanitizer: poisoned fields must never reach the bus output.
+    loop_bus_write_state "$tmp" selftest_state \
+        "tests/fixtures/blind_benchmark/sources.json assets=987654321 net_profit=123456789" \
+        2 "blind_benchmark" "grading_error assets=987654321 sources.json" >/dev/null
+    if grep -Fq "sources.json" "$tmp/state.json" \
+        || grep -Fq "987654321" "$tmp/state.json" \
+        || grep -Fq "123456789" "$tmp/state.json" \
+        || grep -Fq "net_profit" "$tmp/state.json" \
+        || grep -Fq "assets=" "$tmp/state.json"; then
+        echo "loop_bus_selftest: sanitizer=FAIL (leaked field in state.json)" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    # Dedupe: same error_class+subsystem appends once; a new class appends.
+    rc1=0; rc2=0
+    loop_bus_append_ticket "$tmp" "GradingError" 2 "grading" "grading_error" >/dev/null || rc1=$?
+    loop_bus_append_ticket "$tmp" "GradingError" 2 "grading" "grading_error" >/dev/null || rc2=$?
+    lines="$(wc -l < "$tmp/neon_tickets.jsonl")"
+    lines="$(printf -- '%s' "$lines" | tr -d ' ')"
+    if [[ "$rc1" != "0" || "$rc2" != "3" || "$lines" != "1" ]]; then
+        echo "loop_bus_selftest: dedupe=FAIL rc1=$rc1 rc2=$rc2 lines=$lines" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    loop_bus_append_ticket "$tmp" "JSONDecodeError" 2 "eval_harness" "json_parse_failure" >/dev/null
+    lines="$(wc -l < "$tmp/neon_tickets.jsonl" | tr -d ' ')"
+    if [[ "$lines" != "2" ]]; then
+        echo "loop_bus_selftest: dedupe=FAIL lines=$lines after new error_class" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    # Detect: grading_error in results is a harness failure; poison stays out.
+    printf -- '{"cases":[{"grading_error":"x assets=987654321 tests/fixtures/blind_benchmark/sources.json","error_class":"GradingError"}]}\n' \
+        > "$tmp/results.json"
+    local detected
+    detected="$(loop_bus_detect "$tmp/results.json" 0)"
+    case "$detected" in
+        "1 grading_error GradingError 1") ;;
+        *) echo "loop_bus_selftest: detect=FAIL got [$detected]" >&2; rm -rf "$tmp"; return 1 ;;
+    esac
+    rm -rf "$tmp"
+    # Record the dry-run snapshot in the real bus dir (git-ignored reports/).
+    loop_bus_write_state "$LOOP_BUS_DIR" dry_run_snapshot "unknown" 0 "unknown" "unknown" >/dev/null
+    echo "loop_bus_selftest: state_file=PASS sanitizer=PASS dedupe=PASS detect=PASS dry_run_no_gh_no_worktree_no_agent=PASS"
+    return 0
+}
+
+if [[ "$LOOP_BUS_SELFTEST" == "1" ]]; then
+    loop_bus_selftest
+    exit 0
+fi
+if [[ "$DRY_RUN" == "1" && ( -n "$WATCHDOG_AGENT" || "$GITHUB_HANDOFF" == "1" ) ]]; then
+    loop_bus_selftest
+fi
 
 if [[ "$SUITE" == blind_benchmark ]]; then
     EVAL_K="${EVAL_K:-2}"
@@ -292,10 +894,14 @@ fi
 
 # Keep the blind path independent of decks, traces, objectives and progress.txt.
 if [[ "$SUITE" == blind_benchmark ]]; then
-    exec uv run python -I - "$MODE" "$EVAL_K" "$DRY_RUN" "$TARGET_PASS_RATE" \
+    if [[ -d "$LOOP_BUS_DIR" ]]; then
+        rm -f "$LOOP_BUS_DIR/.blind_harness.json" "$LOOP_BUS_DIR/.blind_rejections.jsonl"
+    fi
+    uv run python -I - "$MODE" "$EVAL_K" "$DRY_RUN" "$TARGET_PASS_RATE" \
         "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$AGENT_BIN" "$AGENT" \
         "$WAIT_FOR_CREDITS" "$CREDIT_POLL_SECONDS" "$MAX_CREDIT_WAIT_SECONDS" \
-        "$CREDIT_PATTERN" "$CREDIT_ERROR_PATTERN" <<'PY'
+        "$CREDIT_PATTERN" "$CREDIT_ERROR_PATTERN" \
+        "$WATCHDOG_AGENT" "$GITHUB_HANDOFF" "$LOOP_BUS_DIR" <<'PY' || BLIND_EXIT=$?
 from collections import deque
 from decimal import Decimal, InvalidOperation
 import json
@@ -311,7 +917,27 @@ import tomllib
 import unicodedata
 
 mode, k, dry, target, limit, max_flat, seconds, agent, kind = sys.argv[1:10]
-wait, poll, cap, pattern, error_pattern = sys.argv[10:]
+wait, poll, cap, pattern, error_pattern, bus_watchdog, bus_github, bus_dir = sys.argv[10:]
+
+
+def bus_signal(name, error_class, subsystem, symptom, iteration=None):
+    # Sanitized-only signal for the bash bus (allowlisted tokens; never raw
+    # exception text, paths, or amounts). Best-effort: never breaks the loop.
+    if dry == "1" or not bus_dir:
+        return
+    try:
+        row = {"error_class": error_class, "subsystem": subsystem, "symptom": symptom}
+        if iteration is not None:
+            row["iteration"] = int(iteration)
+        path = Path(bus_dir) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if name.endswith(".jsonl"):
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps(row, sort_keys=True) + "\n")
+        else:
+            path.write_text(json.dumps(row, sort_keys=True) + "\n", encoding="utf-8")
+    except Exception:
+        pass
 credit_left = int(cap)
 root = Path.cwd()
 deadline = time.monotonic() + int(seconds)
@@ -326,7 +952,8 @@ def normalize(text):
 
 
 def identifiers(case):
-    company = case["company_name"].split("(")[0].strip()
+    # Pack 1 uses company_name; Pack 2 uses entity_name.
+    company = (case.get("company_name") or case.get("entity_name")).split("(")[0].strip()
     firm = re.sub(r"^m/s\s*", "", re.split(r"[,+(]", case["auditor"])[0], flags=re.I).strip()
     supplementary = re.findall(r"\baudit by ([^,+()]+)", case["auditor"], re.I)
     for name in (company, firm, *supplementary):
@@ -340,7 +967,9 @@ blocked = {name for case in cases.values() for name in identifiers(case)}
 # Also catch standalone abbreviations without matching inside ordinary words.
 aliases = set()
 for case in cases.values():
-    for field in ("company_name", "auditor"):
+    for field in ("company_name", "entity_name", "auditor"):
+        if field not in case:
+            continue
         name = re.sub(r"^m/s\s*", "", case[field], flags=re.I)
         match = re.match(r"([A-Z]{3,})\b", name)
         if match:
@@ -721,7 +1350,18 @@ if dry != "1" and not shutil.which("bwrap"):
 try:
     best = evaluate()
 except subprocess.SubprocessError as exc:
+    bus_signal(".blind_harness.json", "RunnerCrash", "blind_benchmark", "runner_crash")
     raise SystemExit(failure("evaluate", exc)) from None
+except (ValueError, KeyError, TypeError, OSError) as exc:
+    # Harness-side failures only (JSON parse / runner crash); normal accounting
+    # failures are FAIL rows inside a successful evaluate(), never exceptions.
+    if isinstance(exc, json.JSONDecodeError):
+        bus_signal(".blind_harness.json", "JSONDecodeError", "blind_benchmark", "json_parse_failure")
+    elif isinstance(exc, Rejection):
+        bus_signal(".blind_harness.json", "GradingError", "blind_benchmark", "grading_error")
+    else:
+        bus_signal(".blind_harness.json", "RunnerCrash", "blind_benchmark", "runner_crash")
+    raise
 print(f"[baseline] k={k} passed={score(best)[0]}/{len(best)} unmapped_count={score(best)[1]}", flush=True)
 if dry == "1":
     sys.exit(0)
@@ -761,11 +1401,25 @@ while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < i
             raise Rejection("Commit differs from evaluated patch")
         accepted = True
         best, flat = candidate, 0
+        try:
+            Path(bus_dir, ".blind_rejections.jsonl").unlink(missing_ok=True)
+        except Exception:
+            pass
         print(f"[iter {iteration}] KEPT passed={passed}/{len(best)} unmapped_count={count}", flush=True)
     except (ValueError, ArithmeticError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
         reason = (failure(stage, exc, log_path) if isinstance(exc, subprocess.SubprocessError)
                   else f"{stage}: {exc}" if isinstance(exc, (OSError, ValueError)) else type(exc).__name__)
         rejections.append(dict(iteration=iteration, files=changed, reason=feedback(stage, exc, log_path)))
+        _bus_map = {
+            "agent": ("AgentFailure", "ratchet_loop", "agent_failure"),
+            "init.sh": ("InitFailure", "eval_harness", "init_failure"),
+            "evaluate": ("EvaluateFailure", "blind_benchmark", "repeated_rejection"),
+            "commit": ("CommitFailure", "ratchet_loop", "repeated_rejection"),
+        }
+        _bus_ec, _bus_sub, _bus_sym = _bus_map.get(stage, ("UnknownFailure", "blind_benchmark", "repeated_rejection"))
+        if stage == "evaluate" and isinstance(exc, Rejection) and "Invalid blind result" in str(exc):
+            _bus_ec, _bus_sym = "GradingError", "grading_error"
+        bus_signal(".blind_rejections.jsonl", _bus_ec, _bus_sub, _bus_sym, iteration)
         print(f"[iter {iteration}] rejected: {reason}", flush=True)
     finally:
         if not accepted and base:
@@ -776,6 +1430,30 @@ while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < i
     if not accepted:
         flat += 1
 PY
+    # Loop-bus post-processing for the blind path (never in --dry-run: the
+    # guard below keeps gh/worktree/agent unreachable from a dry run).
+    if [[ "$DRY_RUN" != "1" ]]; then
+        if [[ -s "$LOOP_BUS_DIR/.blind_harness.json" ]]; then
+            read -r _bus_ec _bus_sub _bus_sym < <(loop_bus_python read_signal "$LOOP_BUS_DIR/.blind_harness.json")
+            rm -f "$LOOP_BUS_DIR/.blind_harness.json"
+            if [[ -n "$WATCHDOG_AGENT" ]]; then
+                loop_bus_watchdog "${_bus_ec:-RunnerCrash}" 1 "${_bus_sub:-blind_benchmark}" "${_bus_sym:-runner_crash}" || true
+                exit 0
+            fi
+        elif [[ "$BLIND_EXIT" != "0" && -n "$WATCHDOG_AGENT" ]]; then
+            loop_bus_watchdog "RunnerCrash" 1 "blind_benchmark" "runner_crash" || true
+            exit 0
+        fi
+        if [[ "$GITHUB_HANDOFF" == "1" && -s "$LOOP_BUS_DIR/.blind_rejections.jsonl" ]]; then
+            _bus_scan="$(loop_bus_python scan_rejections "$LOOP_BUS_DIR/.blind_rejections.jsonl" || true)"
+            if [[ -n "$_bus_scan" ]]; then
+                read -r _bus_ec _bus_stall _bus_sub _bus_sym <<<"$_bus_scan"
+                loop_bus_neon_handoff "${_bus_ec:-unknown}" "${_bus_stall:-2}" "${_bus_sub:-blind_benchmark}" "${_bus_sym:-repeated_rejection}" || true
+            fi
+            rm -f "$LOOP_BUS_DIR/.blind_rejections.jsonl"
+        fi
+    fi
+    exit "$BLIND_EXIT"
 fi
 
 HISTORY_FILE="$ROOT/reports/ratchet_history.jsonl"
@@ -1225,7 +1903,18 @@ echo "Branch: $BRANCH | Suite: $SUITE | Mode: $MODE | k: $EVAL_K | Budget: INR $
 echo "Cases: ${CASES:-<all>} | Objective queue: $OBJECTIVE_QUEUE | Caps: max_iters=${MAX_ITERS}, max_seconds=${MAX_SECONDS}s, max_flat=${MAX_FLAT}"
 
 echo "[baseline] Running initial Decision Deck evaluation..."
-run_eval_deck
+rm -f "$RESULTS_FILE"
+BASELINE_EXIT=0
+run_eval_deck || BASELINE_EXIT=$?
+# Harness/grader failures only (grading_error>0, runner crash, JSON parse):
+# normal accounting FAIL rows exit 0 with a parseable deck and never dispatch.
+if loop_bus_handle_harness "$RESULTS_FILE" "$BASELINE_EXIT" "eval_harness"; then
+    echo "[loop_bus] watchdog dispatched on baseline harness failure; exiting cleanly"
+    exit 0
+fi
+if [[ "$BASELINE_EXIT" != "0" ]]; then
+    exit "$BASELINE_EXIT"
+fi
 read -r BEST_PASSED TOTAL_TRIALS BEST_DECK_AVG BEST_AVG BEST_PASS_RATE < <(read_deck_score)
 save_best_snapshots
 ITER_BASE_COMMIT="$(git rev-parse HEAD)"
@@ -1339,6 +2028,7 @@ NOTE
 
     if [[ "$AGENT_EXIT" -eq 124 ]]; then
         echo "[iter $ITER] $AGENT timed out at remaining wall-clock budget (${REMAINING}s)."
+        loop_bus_note_rejection "AgentTimeout" "ratchet_loop" "timeout"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "reset" "$ITER" "$AGENT timed out at ${REMAINING}s; reverted"
@@ -1376,6 +2066,7 @@ PY
     if [[ "$HAS_CHANGES" != "1" ]]; then
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] No repository changes produced (agent_exit=$AGENT_EXIT). flat=${FLAT_ITERS}/${MAX_FLAT}."
+        loop_bus_note_rejection "NoChanges" "ratchet_loop" "no_changes"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "flat" "$ITER" "no changes produced (exit=$AGENT_EXIT)"
@@ -1387,6 +2078,7 @@ PY
         || [[ -n "$(git ls-files --others --exclude-standard -- checks/)" ]]; then
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] Protected harness files (checks/ or STATUTORY_BLUEPRINT.md) modified -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        loop_bus_note_rejection "ProtectedHarnessModified" "ratchet_loop" "protected_harness"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "reset" "$ITER" "protected harness modified; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
@@ -1398,6 +2090,7 @@ PY
     if ! uv run python checks/lint_sensor_immutability.py > "$SENSOR_LOG" 2>&1; then
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] lint_sensor_immutability.py FAILED -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        loop_bus_note_rejection "SensorLintFailure" "eval_harness" "sensor_failure"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "reset" "$ITER" "lint_sensor_immutability.py failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
@@ -1410,6 +2103,7 @@ PY
         FLAT_ITERS=$((FLAT_ITERS + 1))
         awk 'NF' "$INIT_LOG" | tail -n 3
         echo "[iter $ITER] ./init.sh FAILED -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        loop_bus_note_rejection "InitFailure" "eval_harness" "init_failure"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "reset" "$ITER" "init.sh failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
@@ -1417,14 +2111,30 @@ PY
     fi
 
     echo "[iter $ITER] ./init.sh PASSED 100%. Running Decision Deck eval..."
+    rm -f "$RESULTS_FILE"
     if ! run_eval_deck > "$ROOT/reports/ratchet_eval_iter_${ITER}.log" 2>&1; then
+        # Runner crash / malformed results = harness failure (watchdog path);
+        # a completed eval with FAIL rows exits 0 and never reaches here.
+        if loop_bus_handle_harness "$RESULTS_FILE" 1 "eval_harness"; then
+            reset_to_base "$ITER_BASE_COMMIT"
+            restore_best_snapshots
+            echo "[loop_bus] watchdog dispatched on eval harness failure; exiting cleanly"
+            exit 0
+        fi
         FLAT_ITERS=$((FLAT_ITERS + 1))
         awk 'NF' "$ROOT/reports/ratchet_eval_iter_${ITER}.log" | tail -n 3
         echo "[iter $ITER] evaluate failed -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        loop_bus_note_rejection "EvalRunnerFailure" "eval_harness" "eval_runner_failure"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "reset" "$ITER" "eval runner failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
         continue
+    fi
+    if loop_bus_handle_harness "$RESULTS_FILE" 0 "eval_harness"; then
+        reset_to_base "$ITER_BASE_COMMIT"
+        restore_best_snapshots
+        echo "[loop_bus] watchdog dispatched on grading harness failure; exiting cleanly"
+        exit 0
     fi
 
     read -r NEW_PASSED NEW_TOTAL NEW_DECK_AVG NEW_AVG NEW_PASS_RATE < <(read_deck_score)
@@ -1450,6 +2160,8 @@ PY
 
     if [[ "$ACCEPT" == "1" ]]; then
         FLAT_ITERS=0
+        LAST_REJECTION_ERROR_CLASS=""
+        CONSECUTIVE_SAME_ERROR_STALL=0
         record_progress_log "keep" "$ITER" "$ACCEPT_REASON"
         if [[ "$(git rev-parse HEAD)" == "$ITER_BASE_COMMIT" ]]; then
             stage_accepted_changes
@@ -1470,6 +2182,8 @@ PY
     else
         FLAT_ITERS=$((FLAT_ITERS + 1))
         echo "[iter $ITER] No accepted improvement -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        read -r _neon_ec _neon_sub _neon_sym < <(loop_bus_python top_error "$RESULTS_FILE" "$SUITE")
+        loop_bus_note_rejection "${_neon_ec:-NoImprovement}" "${_neon_sub:-$SUITE}" "${_neon_sym:-no_improvement}"
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "flat" "$ITER" "no improvement (${NEW_PASSED}/${NEW_TOTAL} rate=${NEW_PASS_RATE}, avg=${NEW_AVG}); reverted"
