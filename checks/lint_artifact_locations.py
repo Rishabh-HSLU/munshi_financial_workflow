@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ALLOWED = (Path("tests/fixtures"), Path("reports"), Path("docs/references"), Path("datasets"))
 FORBIDDEN_SUFFIXES = {".xlsx", ".xls", ".pdf", ".csv"}
-IGNORED_DIRS = {".git", ".venv", ".agents", ".aws", ".codex", ".idea", "__pycache__", "holdout_test"}
+IGNORED_DIRS = {".git", ".venv", ".agents", ".aws", ".codex", ".idea", "__pycache__", "holdout_test", "node_modules", "dist"}
 
 
 def main() -> int:
