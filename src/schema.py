@@ -105,19 +105,20 @@ NPO_CAPITAL_LABELS = frozenset({
 })
 _STOCK_CLASS = r"(?:finished goods|wip|work (?:in )?progress|stock in trade)"
 _INVENTORY_CHANGE = re.compile(
-    rf"changes? in inventor(?:y|ies)(?: (?:of )?{_STOCK_CLASS}(?: (?:and |or )?{_STOCK_CLASS})*)?"
+    r"\b(?:changes?|(?:increase|decrease)(?: (?:increase|decrease))?) in "
+    rf"(?:inventor(?:y|ies)|{_STOCK_CLASS}|stock$)\b"
 )
 _TAX_CHARGE = re.compile(
-    r"(?:(?:income |current )?tax expenses?|(?:as 22 )?deferred tax(?: expenses?)?)"
-    r"(?: credit| benefit| write ?back| reversal)?"
+    r"\b(?:(?:income |current )?tax expenses?|deferred tax (?:credits?|benefits?|charges?|write ?back|reversal))\b"
+    r"|^(?:as 22 )?deferred tax$"
 )
 
 
 def statutory_expense_subhead(label: str) -> str | None:
-    """Recognise reversible P&L charges by whole normalized ledger label."""
-    if _INVENTORY_CHANGE.fullmatch(label):
+    """Recognise reversible P&L phrases within normalized captions."""
+    if _INVENTORY_CHANGE.search(label):
         return "Trading"
-    if _TAX_CHARGE.fullmatch(label):
+    if _TAX_CHARGE.search(label):
         return "General"
     return None
 
@@ -133,8 +134,8 @@ def trading_return_head(name: str) -> str | None:
 
 
 def permits_reverse_balance(head: str, name: str) -> bool:
-    """Only accumulated results and specific P&L charges may reverse normal signs."""
-    if head == "Reserves and surplus":
+    """Identify heads and ledger captions that permit either balance sign."""
+    if head in {"Reserves and surplus", "Current Account"}:
         return True
     if head == "Capital fund":
         return normalized_ledger_name(name, strip_schedule=True).replace(" and ", " ") in NPO_CAPITAL_LABELS

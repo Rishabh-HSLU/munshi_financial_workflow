@@ -58,11 +58,17 @@ def decode_json_response(
     """Ignore surrounding prose and Markdown fences without changing JSON strings."""
     if not isinstance(content, str):
         raise json.JSONDecodeError(f"Expected a JSON object or array ({_raw_context(content)})", "", 0)
-    start = _JSON_START.search(content)
-    if start is None:
-        raise json.JSONDecodeError(f"Expected a JSON object or array ({_raw_context(content)})", content, 0)
     decoder = json.JSONDecoder(object_pairs_hook=object_pairs_hook)
     try:
+        # Decode a quoted envelope before scanning for nested containers.
+        if content.lstrip().startswith('"'):
+            inner = decoder.decode(content).strip()
+            if not inner.startswith(("{", "[")):
+                raise json.JSONDecodeError("Expected a JSON object or array", content, 0)
+            return decoder.decode(inner)
+        start = _JSON_START.search(content)
+        if start is None:
+            raise json.JSONDecodeError("Expected a JSON object or array", content, 0)
         value, _ = decoder.raw_decode(content, start.start())
     except json.JSONDecodeError as exc:
         raise json.JSONDecodeError(f"{exc.msg} ({_raw_context(content)})", exc.doc, exc.pos) from exc

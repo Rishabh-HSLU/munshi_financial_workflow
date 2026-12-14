@@ -314,9 +314,7 @@ def _sign_mismatch(head: str, context: str, name: str = "") -> bool:
         return side == ("credit" if head == "Revenue" else "debit")
     if side == "credit":
         return head in _DEBIT_NORMAL_HEADS
-    return side == "debit" and head not in _DEBIT_NORMAL_HEADS and head not in {
-        "Partners' current accounts", "Current Account",
-    }
+    return side == "debit" and head not in _DEBIT_NORMAL_HEADS and head != "Partners' current accounts"
 
 
 def _context_balance_side(context: str) -> Literal["debit", "credit"] | None:
