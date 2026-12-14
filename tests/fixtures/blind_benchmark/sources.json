@@ -1,11 +1,4 @@
 {
-  "benchmark_name": "Munshi Real-World Indian GAAP Blind Benchmark Pack v1",
-  "total_cases": 6,
-  "entity_coverage": {
-    "npo_trust": 3,
-    "llp": 1,
-    "company": 2
-  },
   "cases": [
     {
       "case_id": "01_coro_india_npo",
@@ -152,6 +145,126 @@
       "input_tb_file": "inputs/06_natural_phyto_pharma_pvt_ltd_preclosing_tb.xlsx",
       "input_raw_books_file": null,
       "sealed_answer_file": "answers/06_natural_phyto_pharma_pvt_ltd.answer.json"
+    },
+    {
+      "case_id": "07_prayaas_automation_pvt_ltd",
+      "entity_name": "Prayaas Automation Private Limited",
+      "entity_type": "company",
+      "fy": "FY 2024-25",
+      "auditor": "Ajay Kumar Agrawal & Associates (FRN: 331811E)",
+      "unit": "INR",
+      "scale_factor": 1,
+      "url": "https://seshaasai.com/media-news/documents/2026/05/PRAYAAS-AUTOMATION-BALANCE-SHEET-FY-24-25_0001.pdf",
+      "input_file": "inputs/07_prayaas_automation_pvt_ltd_preclosing_tb.xlsx",
+      "answer_file": "answers/07_prayaas_automation_pvt_ltd.answer.json"
+    },
+    {
+      "case_id": "08_ajc_jewel_manufacturers_ltd",
+      "entity_name": "AJC Jewel Manufacturers Limited",
+      "entity_type": "company",
+      "fy": "9M ended 31 Dec 2024 (Restated AS)",
+      "auditor": "Vinay Bhushan & Associates (FRN: 130529W)",
+      "unit": "INR Lakhs",
+      "scale_factor": 100000,
+      "url": "https://ajcjewel.com/media/investors/6._Restated_Financials.pdf",
+      "input_file": "inputs/08_ajc_jewel_manufacturers_ltd_preclosing_tb.xlsx",
+      "answer_file": "answers/08_ajc_jewel_manufacturers_ltd.answer.json"
+    },
+    {
+      "case_id": "09_airtel_international_llp",
+      "entity_name": "Airtel International LLP",
+      "entity_type": "llp",
+      "fy": "FY 2024-25",
+      "auditor": "Deloitte Haskins & Sells LLP (FRN: 117366W/W-100018)",
+      "unit": "INR Thousand",
+      "scale_factor": 1000,
+      "url": "https://assets.airtel.in/static-assets/cms/investor/docs/annual_results_2024_25/Airtel_International_LLP__FY_2425__sd.pdf",
+      "input_file": "inputs/09_airtel_international_llp_preclosing_tb.xlsx",
+      "answer_file": "answers/09_airtel_international_llp.answer.json"
+    },
+    {
+      "case_id": "10_race_polymer_arts_llp",
+      "entity_name": "Race Polymer Arts LLP",
+      "entity_type": "llp",
+      "fy": "FY 2024-25",
+      "auditor": "N. M. Nagri & Co. (FRN: 106792W)",
+      "unit": "INR Hundred",
+      "scale_factor": 100,
+      "url": "https://www.cera-india.com/sites/default/files/2025-06/Race%20Polymer%20Arts%20LLP%20Annual%20Report%20FY%202024-25.pdf",
+      "input_file": "inputs/10_race_polymer_arts_llp_preclosing_tb.xlsx",
+      "answer_file": "answers/10_race_polymer_arts_llp.answer.json"
+    },
+    {
+      "case_id": "11_packcart_packaging_llp",
+      "entity_name": "Packcart Packaging LLP",
+      "entity_type": "llp",
+      "fy": "FY 2024-25",
+      "auditor": "N. M. Nagri & Co. (FRN: 106792W)",
+      "unit": "INR Hundred",
+      "scale_factor": 100,
+      "url": "https://www.cera-india.com/sites/default/files/2025-06/Packcart%20Packaging%20LLP%20Annual%20Report%20FY%202024-25.pdf",
+      "input_file": "inputs/11_packcart_packaging_llp_preclosing_tb.xlsx",
+      "answer_file": "answers/11_packcart_packaging_llp.answer.json"
+    },
+    {
+      "case_id": "12_dhanvallabh_ventures_llp",
+      "entity_name": "Dhanvallabh Ventures LLP",
+      "entity_type": "llp",
+      "fy": "FY 2024-25",
+      "auditor": "Kartik J. Savla & Co. (FRN: 135108W)",
+      "unit": "INR",
+      "scale_factor": 1,
+      "url": "https://www.valiantorganics.com/assets/investors/dhanvallabh-ventures-llp-march-2025-07-07-2025.pdf",
+      "input_file": "inputs/12_dhanvallabh_ventures_llp_preclosing_tb.xlsx",
+      "answer_file": "answers/12_dhanvallabh_ventures_llp.answer.json"
+    },
+    {
+      "case_id": "13_dehat_society_npo",
+      "entity_name": "Developmental Association for Human Advancement (DEHAT)",
+      "entity_type": "npo_trust",
+      "fy": "FY 2024-25",
+      "auditor": "Madhuresh Agrahari & Associates (FRN: 026205N)",
+      "unit": "INR",
+      "scale_factor": 1,
+      "url": "https://dehatindia.org/assets/docs/37_FS_FY_2024-25.pdf",
+      "input_file": "inputs/13_dehat_society_npo_preclosing_tb.xlsx",
+      "answer_file": "answers/13_dehat_society_npo.answer.json"
+    },
+    {
+      "case_id": "14_future_hope_india_trust_npo",
+      "entity_name": "Future Hope India",
+      "entity_type": "npo_trust",
+      "fy": "FY 2024-25",
+      "auditor": "Deloitte Haskins & Sells (FRN: 302009E)",
+      "unit": "INR",
+      "scale_factor": 1,
+      "url": "https://nsearchives.nseindia.com/corporate/500003680_14102026233129_BalancesheetCashflowNotes2425.pdf",
+      "input_file": "inputs/14_future_hope_india_trust_npo_preclosing_tb.xlsx",
+      "answer_file": "answers/14_future_hope_india_trust_npo.answer.json"
+    },
+    {
+      "case_id": "15_brlf_society_npo",
+      "entity_name": "Bharat Rural Livelihoods Foundation (BRLF)",
+      "entity_type": "npo_trust",
+      "fy": "FY 2024-25",
+      "auditor": "Thakur, Vaidyanath Aiyar & Co. (FRN: 000038N)",
+      "unit": "INR",
+      "scale_factor": 1,
+      "url": "https://www.brlf.in/wp-content/uploads/2026/09/Audited-Accounts-for-FY-2024-25-1.pdf",
+      "input_file": "inputs/15_brlf_society_npo_preclosing_tb.xlsx",
+      "answer_file": "answers/15_brlf_society_npo.answer.json"
+    },
+    {
+      "case_id": "16_mahalaxmi_shikshan_sansthan_npo",
+      "entity_name": "Shri Mahalaxmi Mahila Shikshak Prashikshan Mahavidyalaya (Mahalaxmi Shikshan Sansthan)",
+      "entity_type": "npo_trust",
+      "fy": "FY 2024-25",
+      "auditor": "Kalani and Company LLP (M.No. 446763)",
+      "unit": "INR",
+      "scale_factor": 1,
+      "url": "https://www.mahalaxmiedu.com/images/ncte/ncte_6a4f40af616ed351847520.pdf",
+      "input_file": "inputs/16_mahalaxmi_shikshan_sansthan_npo_preclosing_tb.xlsx",
+      "answer_file": "answers/16_mahalaxmi_shikshan_sansthan_npo.answer.json"
     }
   ]
 }

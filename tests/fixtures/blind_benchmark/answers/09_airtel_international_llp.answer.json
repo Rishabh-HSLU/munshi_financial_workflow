@@ -1,0 +1,18 @@
+{
+  "case_id": "09_airtel_international_llp",
+  "entity_name": "Airtel International LLP",
+  "entity_type": "llp",
+  "fy": "FY 2024-25",
+  "auditor": "Deloitte Haskins & Sells LLP (FRN: 117366W/W-100018)",
+  "unit": "INR Thousand",
+  "scale_factor": 1000,
+  "assets": "4243622",
+  "equity_and_liabilities": "4243622",
+  "net_profit": "347031",
+  "bs_diff": "0.00",
+  "dr_total": "7992937.00",
+  "cr_total": "7992937.00",
+  "tb_diff": "0.00",
+  "ledger_count": 24,
+  "source_url": "https://assets.airtel.in/static-assets/cms/investor/docs/annual_results_2024_25/Airtel_International_LLP__FY_2425__sd.pdf"
+}

@@ -1,0 +1,18 @@
+{
+  "case_id": "14_future_hope_india_trust_npo",
+  "entity_name": "Future Hope India",
+  "entity_type": "npo_trust",
+  "fy": "FY 2024-25",
+  "auditor": "Deloitte Haskins & Sells (FRN: 302009E)",
+  "unit": "INR",
+  "scale_factor": 1,
+  "assets": "283009000",
+  "equity_and_liabilities": "283009000",
+  "net_profit": "42932947",
+  "bs_diff": "0.00",
+  "dr_total": "390719630.00",
+  "cr_total": "390719630.00",
+  "tb_diff": "0.00",
+  "ledger_count": 21,
+  "source_url": "https://nsearchives.nseindia.com/corporate/500003680_14102026233129_BalancesheetCashflowNotes2425.pdf"
+}

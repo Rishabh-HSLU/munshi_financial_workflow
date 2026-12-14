@@ -1,0 +1,18 @@
+{
+  "case_id": "07_prayaas_automation_pvt_ltd",
+  "entity_name": "Prayaas Automation Private Limited",
+  "entity_type": "company",
+  "fy": "FY 2024-25",
+  "auditor": "Ajay Kumar Agrawal & Associates (FRN: 331811E)",
+  "unit": "INR",
+  "scale_factor": 1,
+  "assets": "1403270.21",
+  "equity_and_liabilities": "1403270.21",
+  "net_profit": "23499.20",
+  "bs_diff": "0.00",
+  "dr_total": "1445397.37",
+  "cr_total": "1445397.37",
+  "tb_diff": "0.00",
+  "ledger_count": 18,
+  "source_url": "https://seshaasai.com/media-news/documents/2026/05/PRAYAAS-AUTOMATION-BALANCE-SHEET-FY-24-25_0001.pdf"
+}

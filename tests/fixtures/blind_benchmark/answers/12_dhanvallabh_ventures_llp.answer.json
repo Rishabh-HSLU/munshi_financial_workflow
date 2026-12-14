@@ -1,0 +1,18 @@
+{
+  "case_id": "12_dhanvallabh_ventures_llp",
+  "entity_name": "Dhanvallabh Ventures LLP",
+  "entity_type": "llp",
+  "fy": "FY 2024-25",
+  "auditor": "Kartik J. Savla & Co. (FRN: 135108W)",
+  "unit": "INR",
+  "scale_factor": 1,
+  "assets": "744801709",
+  "equity_and_liabilities": "744801709",
+  "net_profit": "11493242",
+  "bs_diff": "0.00",
+  "dr_total": "746882263.00",
+  "cr_total": "746882263.00",
+  "tb_diff": "0.00",
+  "ledger_count": 10,
+  "source_url": "https://www.valiantorganics.com/assets/investors/dhanvallabh-ventures-llp-march-2025-07-07-2025.pdf"
+}

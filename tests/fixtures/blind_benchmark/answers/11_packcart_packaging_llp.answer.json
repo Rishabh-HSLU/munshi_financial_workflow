@@ -1,0 +1,18 @@
+{
+  "case_id": "11_packcart_packaging_llp",
+  "entity_name": "Packcart Packaging LLP",
+  "entity_type": "llp",
+  "fy": "FY 2024-25",
+  "auditor": "N. M. Nagri & Co. (FRN: 106792W)",
+  "unit": "INR Hundred",
+  "scale_factor": 100,
+  "assets": "453542.08",
+  "equity_and_liabilities": "453542.08",
+  "net_profit": "54913.03",
+  "bs_diff": "0.00",
+  "dr_total": "1709012.67",
+  "cr_total": "1709012.67",
+  "tb_diff": "0.00",
+  "ledger_count": 29,
+  "source_url": "https://www.cera-india.com/sites/default/files/2025-06/Packcart%20Packaging%20LLP%20Annual%20Report%20FY%202024-25.pdf"
+}

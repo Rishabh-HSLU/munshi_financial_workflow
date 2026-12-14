@@ -1,0 +1,18 @@
+{
+  "case_id": "13_dehat_society_npo",
+  "entity_name": "Developmental Association for Human Advancement (DEHAT)",
+  "entity_type": "npo_trust",
+  "fy": "FY 2024-25",
+  "auditor": "Madhuresh Agrahari & Associates (FRN: 026205N)",
+  "unit": "INR",
+  "scale_factor": 1,
+  "assets": "2531500.55",
+  "equity_and_liabilities": "2531500.55",
+  "net_profit": "-1548009.32",
+  "bs_diff": "0.00",
+  "dr_total": "21898188.87",
+  "cr_total": "21898188.87",
+  "tb_diff": "0.00",
+  "ledger_count": 31,
+  "source_url": "https://dehatindia.org/assets/docs/37_FS_FY_2024-25.pdf"
+}

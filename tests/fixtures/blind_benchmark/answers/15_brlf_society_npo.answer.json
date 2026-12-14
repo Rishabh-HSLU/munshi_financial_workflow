@@ -1,0 +1,18 @@
+{
+  "case_id": "15_brlf_society_npo",
+  "entity_name": "Bharat Rural Livelihoods Foundation (BRLF)",
+  "entity_type": "npo_trust",
+  "fy": "FY 2024-25",
+  "auditor": "Thakur, Vaidyanath Aiyar & Co. (FRN: 000038N)",
+  "unit": "INR",
+  "scale_factor": 1,
+  "assets": "2447235986",
+  "equity_and_liabilities": "2447235986",
+  "net_profit": "-16510364",
+  "bs_diff": "0.00",
+  "dr_total": "2825018623.00",
+  "cr_total": "2825018623.00",
+  "tb_diff": "0.00",
+  "ledger_count": 24,
+  "source_url": "https://www.brlf.in/wp-content/uploads/2026/09/Audited-Accounts-for-FY-2024-25-1.pdf"
+}

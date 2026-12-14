@@ -1,0 +1,18 @@
+{
+  "case_id": "10_race_polymer_arts_llp",
+  "entity_name": "Race Polymer Arts LLP",
+  "entity_type": "llp",
+  "fy": "FY 2024-25",
+  "auditor": "N. M. Nagri & Co. (FRN: 106792W)",
+  "unit": "INR Hundred",
+  "scale_factor": 100,
+  "assets": "3363095.22",
+  "equity_and_liabilities": "3363095.22",
+  "net_profit": "392432.31",
+  "bs_diff": "0.00",
+  "dr_total": "7366929.94",
+  "cr_total": "7366929.94",
+  "tb_diff": "0.00",
+  "ledger_count": 30,
+  "source_url": "https://www.cera-india.com/sites/default/files/2025-06/Race%20Polymer%20Arts%20LLP%20Annual%20Report%20FY%202024-25.pdf"
+}

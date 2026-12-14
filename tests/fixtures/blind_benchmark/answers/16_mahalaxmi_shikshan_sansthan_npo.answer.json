@@ -1,0 +1,18 @@
+{
+  "case_id": "16_mahalaxmi_shikshan_sansthan_npo",
+  "entity_name": "Shri Mahalaxmi Mahila Shikshak Prashikshan Mahavidyalaya (Mahalaxmi Shikshan Sansthan)",
+  "entity_type": "npo_trust",
+  "fy": "FY 2024-25",
+  "auditor": "Kalani and Company LLP (M.No. 446763)",
+  "unit": "INR",
+  "scale_factor": 1,
+  "assets": "63379807",
+  "equity_and_liabilities": "63379807",
+  "net_profit": "8402830",
+  "bs_diff": "0.00",
+  "dr_total": "71918905.00",
+  "cr_total": "71918905.00",
+  "tb_diff": "0.00",
+  "ledger_count": 12,
+  "source_url": "https://www.mahalaxmiedu.com/images/ncte/ncte_6a4f40af616ed351847520.pdf"
+}

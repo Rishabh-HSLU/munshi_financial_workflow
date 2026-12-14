@@ -1,0 +1,18 @@
+{
+  "case_id": "08_ajc_jewel_manufacturers_ltd",
+  "entity_name": "AJC Jewel Manufacturers Limited",
+  "entity_type": "company",
+  "fy": "9M ended 31 Dec 2024 (Restated AS)",
+  "auditor": "Vinay Bhushan & Associates (FRN: 130529W)",
+  "unit": "INR Lakhs",
+  "scale_factor": 100000,
+  "assets": "3428.35",
+  "equity_and_liabilities": "3428.35",
+  "net_profit": "185.32",
+  "bs_diff": "0.00",
+  "dr_total": "20795.76",
+  "cr_total": "20795.76",
+  "tb_diff": "0.00",
+  "ledger_count": 29,
+  "source_url": "https://ajcjewel.com/media/investors/6._Restated_Financials.pdf"
+}
