@@ -139,7 +139,7 @@ export function SignOffTab({ job }: { job: ClientJob }) {
         <Text type="label" weight="semibold">
           Deliverables (Unwatermarked)
         </Text>
-        <HStack gap={2}>
+        <HStack gap={2} wrap="wrap">
           <Button label="Download PDF" variant="primary" onClick={() => void handleExport('pdf')} width="100%" />
           <Button
             label="Live Excel (.xlsx)"
