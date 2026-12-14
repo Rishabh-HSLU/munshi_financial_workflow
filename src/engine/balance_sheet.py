@@ -6,7 +6,8 @@ from datetime import date
 from decimal import Decimal, Inexact, localcontext
 from typing import Literal, Protocol
 
-from src.schema import MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, approved_heads, approved_mapping_heads
+from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, approved_heads,
+                        approved_mapping_heads, permits_reverse_balance)
 
 from .entity import EntityDetection, detect_entity
 from .cash_flow import CashFlow, build_cash_flow
@@ -320,8 +321,10 @@ def _compile(
             raise ValueError(f"Drawings ledger {name!r} requires a valid partner sub-head")
         debit_normal = head in assets or head == "Expenses"
         amounts = net if debit_normal else _binary(zero, net, subtract=True)
+        # Signed amounts already reduce their bucket. Only the audit expectation changes.
+        reversible = permits_reverse_balance(head, name)
         for period, amount in (("CY", amounts.cy), ("PY", amounts.py)):
-            if amount is not None and ((is_contra and amount > 0) or (not is_contra and amount < 0)):
+            if amount is not None and ((is_contra and amount > 0) or (not is_contra and not reversible and amount < 0)):
                 code = "abnormal_contra_sign" if is_contra else "abnormal_sign"
                 warnings.append(AuditWarning(code, name, head, period, amount, line.source_doc_id))
         buckets[head].setdefault(mapping.sub_head, []).append(LedgerDetail(name, amounts, line, is_contra))

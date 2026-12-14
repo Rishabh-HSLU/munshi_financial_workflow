@@ -1,5 +1,6 @@
 """Canonical Balance Sheet heads shared by mapping and compilation."""
 
+import re
 from decimal import Decimal
 from types import MappingProxyType
 
@@ -84,3 +85,49 @@ def approved_heads(entity_type: str) -> tuple[str, ...]:
 def approved_mapping_heads(entity_type: str) -> tuple[str, ...]:
     """Return all accepted Balance Sheet and profit and loss heads."""
     return approved_heads(entity_type) + PROFIT_HEADS
+
+
+_ACCOUNT_SUFFIX = re.compile(r"\s*(?:\ba\s*/\s*c\.?|\baccounts?|\bacct\.?)\s*$", re.IGNORECASE)
+
+
+def normalized_ledger_name(name: str, *, strip_schedule: bool = False) -> str:
+    """Casefold a ledger label and drop a trailing account/a-c suffix."""
+    trimmed = _ACCOUNT_SUFFIX.sub("", name)
+    label = " ".join(re.sub(r"[^a-z0-9]+", " ", trimmed.casefold()).split())
+    return re.sub(r" schedule [0-9]+$", "", label) if strip_schedule else label
+
+
+ACCUMULATED_LOSSES = ("accumulated loss", "accumulated losses", "accumulated deficit")
+NPO_CAPITAL_LABELS = frozenset({
+    "capital fund", "general fund", "opening general fund", "corpus", "corpus fund",
+    "reserves surplus", "opening reserves surplus", "reserves surplus opening general fund",
+    "opening general fund reserves surplus", *ACCUMULATED_LOSSES,
+})
+_STOCK_CLASS = r"(?:finished goods|wip|work (?:in )?progress|stock in trade)"
+_INVENTORY_CHANGE = re.compile(
+    rf"changes? in inventor(?:y|ies)(?: (?:of )?{_STOCK_CLASS}(?: (?:and |or )?{_STOCK_CLASS})*)?"
+)
+_TAX_CHARGE = re.compile(
+    r"(?:(?:income |current )?tax expenses?|(?:as 22 )?deferred tax(?: expenses?)?)"
+    r"(?: credit| benefit| write ?back| reversal)?"
+)
+
+
+def statutory_expense_subhead(label: str) -> str | None:
+    """Recognise reversible P&L charges by whole normalized ledger label."""
+    if _INVENTORY_CHANGE.fullmatch(label):
+        return "Trading"
+    if _TAX_CHARGE.fullmatch(label):
+        return "General"
+    return None
+
+
+def permits_reverse_balance(head: str, name: str) -> bool:
+    """Only accumulated results and specific P&L charges may reverse normal signs."""
+    if head == "Reserves and surplus":
+        return True
+    if head == "Capital fund":
+        return normalized_ledger_name(name, strip_schedule=True).replace(" and ", " ") in NPO_CAPITAL_LABELS
+    if head == "Expenses":
+        return statutory_expense_subhead(normalized_ledger_name(name, strip_schedule=True)) is not None
+    return False

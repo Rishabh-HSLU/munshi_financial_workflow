@@ -9,8 +9,10 @@ import time
 from types import MappingProxyType
 from typing import Literal
 
-from src.schema import (BALANCE_SHEET_HEADS, MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
-                        approved_heads, approved_mapping_heads)
+from src.schema import (ACCUMULATED_LOSSES, BALANCE_SHEET_HEADS, NPO_CAPITAL_LABELS,
+                        MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
+                        approved_heads, approved_mapping_heads, normalized_ledger_name,
+                        permits_reverse_balance, statutory_expense_subhead)
 
 from .gateway import (AIGatewayError, AIResponse, active_call_policy, call_ai,
                       rejected_completion)
@@ -260,12 +262,12 @@ _F6_KEYWORD_HEADS: Mapping[str, tuple[tuple[str, ...], str]] = MappingProxyType(
     "loan from partner": (("Loans from partners",), "General"),
     "partner loan": (("Loans from partners",), "General"),
     "partner loans": (("Loans from partners",), "General"),
-    "capital fund": (("Capital fund",), "General"),
     "contribution": (("Contribution",), "General"),
     # Entity equity.
     "share capital": (("Share capital",), "General"),
     "reserves and surplus": (("Reserves and surplus",), "General"),
     "reserves surplus": (("Reserves and surplus",), "General"),
+    **dict.fromkeys(ACCUMULATED_LOSSES, (("Reserves and surplus",), "General")),
     "general reserve": (("Reserves and surplus",), "General"),
     "capital reserve": (("Reserves and surplus",), "General"),
     "partners capital": (("Partners' capital accounts", "Contribution"), "General"),
@@ -274,28 +276,15 @@ _F6_KEYWORD_HEADS: Mapping[str, tuple[tuple[str, ...], str]] = MappingProxyType(
     "drawings": (("Partners' drawings", "Proprietor's drawings"), "General"),
 })
 
-_ACCOUNT_SUFFIX = re.compile(r"\s*(?:\ba\s*/\s*c\.?|\baccounts?|\bacct\.?)\s*$", re.IGNORECASE)
-
-
-def _normalized_ledger_name(name: str) -> str:
-    """Casefold a ledger label and drop a trailing account/a-c suffix."""
-    trimmed = _ACCOUNT_SUFFIX.sub("", name)
-    return " ".join(re.sub(r"[^a-z0-9]+", " ", trimmed.casefold()).split())
-
-
 # Match whole NPO labels only. Punctuation (including & and /) is already stripped.
 _NPO_HEADS = MappingProxyType({
     "loans advances": "Loans and advances",
     "cash cash equivalents": "Cash and cash equivalents",
     "expenditure on objects of the trust": "Expenses",
     "other expenses": "Expenses",
-    "opening general fund": "Capital fund",
-    "general fund": "Capital fund",
-    "reserves surplus": "Capital fund",
-    "opening reserves surplus": "Capital fund",
-    "reserves surplus opening general fund": "Capital fund",
-    "opening general fund reserves surplus": "Capital fund",
-    "corpus fund": "Capital fund",
+    **dict.fromkeys(NPO_CAPITAL_LABELS, "Capital fund"),
+    "earmarked fund": "Earmarked funds",
+    "restricted fund": "Earmarked funds",
     "earmarked funds": "Earmarked funds",
     "restricted funds": "Earmarked funds",
     "earmarked funds restricted": "Earmarked funds",
@@ -314,7 +303,12 @@ _DEBIT_NORMAL_HEADS = frozenset(
 ) | {"Expenses", "Partners' drawings", "Proprietor's drawings"}
 
 
-def _sign_mismatch(head: str, context: str) -> bool:
+_DESIGNATED_FUND = re.compile(r"(?:fixed assets?|assets?|building|designated) funds?")
+
+
+def _sign_mismatch(head: str, context: str, name: str = "") -> bool:
+    if permits_reverse_balance(head, name):
+        return False
     side = _context_balance_side(context)
     if side == "credit":
         return head in _DEBIT_NORMAL_HEADS
@@ -358,16 +352,19 @@ def _fast_path_suggestions(
     matched: dict[str, HeadSuggestion] = {}
     remaining: dict[str, str] = {}
     for name, context in ledgers.items():
-        label = _normalized_ledger_name(name)
-        if entity_type == "npo":
-            label = re.sub(r" schedule [0-9]+$", "", label)
+        label = normalized_ledger_name(name, strip_schedule=entity_type == "npo")
         entry = _F6_KEYWORD_HEADS.get(label)
+        expense = statutory_expense_subhead(label)
+        if expense:
+            entry = (("Expenses",), expense)
         if entity_type == "npo":
             npo_head = _NPO_HEADS.get(label.replace(" and ", " "))
+            if _DESIGNATED_FUND.fullmatch(label) and _context_balance_side(context) == "credit":
+                npo_head = "Earmarked funds"
             if npo_head:
                 entry = ((npo_head,), "General")
         head = next((candidate for candidate in entry[0] if candidate in allowed_heads), None) if entry else None
-        if head is None or _sign_mismatch(head, context):
+        if head is None or _sign_mismatch(head, context, name):
             remaining[name] = context
             continue
         sub_head = entry[1] if head in PROFIT_HEADS else "General"
@@ -624,7 +621,7 @@ def _suggest_chunk(
                     _written_text(row["rationale"], f"rationale for {name!r}"),
                     sub_head,
                 )
-                if head and _sign_mismatch(head, ledgers[name]):
+                if head and _sign_mismatch(head, ledgers[name], name):
                     suggestions[name] = HeadSuggestion(
                         name, None, Decimal(0), "The balance side conflicts with the suggested head. Please review.",
                     )
@@ -646,8 +643,12 @@ def _suggest_chunk(
                 "confidence (decimal string 0 to 1), rationale (3-8 words), and sub_head (Trading or General; "
                 "omit sub_head for Balance Sheet heads). "
                 "Use the Debit/Credit side in ledger_context as a hard accounting signal: Credit balances map to "
-                "Revenue, Liabilities, or Equity/Capital (never Expenses); Debit balances map to Expenses or Assets "
-                "(never Revenue, except clear contra accounts like Drawings, Sales Returns, or Accumulated Depreciation). "
+                "Revenue, Liabilities or Equity. Debits normally map to Expenses or Assets. "
+                "Accumulated losses or deficits can debit Reserves and surplus or NPO Capital fund. "
+                "Inventory increases credit Expenses (Trading) for changes in finished goods, WIP or stock-in-trade. "
+                "Tax expense write-backs and AS 22 deferred tax credits reduce Expenses (General). "
+                "For npo, credit Capital, General and Corpus funds to Capital fund. Credit designated funds "
+                "including Asset Fund, Fixed Asset Fund and Building Fund to Earmarked funds, never Assets. "
                 "For npo entities, taxes, fees, grants, donations, and subscriptions with Credit balances are Revenue "
                 "or Earmarked funds, not Expenses. "
                 "Use sub_head Trading for direct trading accounts (Sales, Purchases, Wages, Freight Inward) and General "
