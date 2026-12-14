@@ -1,0 +1,157 @@
+{
+  "benchmark_name": "Munshi Real-World Indian GAAP Blind Benchmark Pack v1",
+  "total_cases": 6,
+  "entity_coverage": {
+    "npo_trust": 3,
+    "llp": 1,
+    "company": 2
+  },
+  "cases": [
+    {
+      "case_id": "01_coro_india_npo",
+      "company_name": "CORO India (FCRA Reg No. 083780567)",
+      "entity_type": "npo_trust",
+      "accounting_standard": "ICAI NPO Technical Guide / Form 10B (Indian GAAP)",
+      "financial_year": "FY 2024-25",
+      "unit": "INR",
+      "scale_factor": 1,
+      "source_pdf_url": "https://coroindia.org/wp-content/uploads/2026/04/FCRA-FIN-FY-24-25.pdf",
+      "auditor": "M. P. Chitale & Co., Chartered Accountants, Mumbai",
+      "audit_date": "2025-11-11",
+      "stress_tags": [
+        "npo",
+        "multi_fund",
+        "earmarked_funds",
+        "surplus",
+        "exact_paisa",
+        "raw_books_available"
+      ],
+      "rounding_note": "Exact down to paisa; zero rounding adjustment.",
+      "input_tb_file": "inputs/01_coro_india_npo_preclosing_tb.xlsx",
+      "input_raw_books_file": "inputs/01_coro_india_npo_raw_books.json",
+      "sealed_answer_file": "answers/01_coro_india_npo.answer.json"
+    },
+    {
+      "case_id": "02_cbm_india_trust_npo",
+      "company_name": "CBM India Trust (Consolidated FC + LC)",
+      "entity_type": "npo_trust",
+      "accounting_standard": "ICAI NPO Technical Guide / Form 10B (Indian GAAP)",
+      "financial_year": "FY 2024-25",
+      "unit": "INR",
+      "scale_factor": 1,
+      "source_pdf_url": "https://www.cbmindia.org/wp-content/uploads/2026/12/CBM-India-Trust-Audited-Financials-24-25.pdf",
+      "auditor": "Venkat & Vasan, Chartered Accountants, Bengaluru",
+      "audit_date": "2025-09-24",
+      "stress_tags": [
+        "npo",
+        "deficit",
+        "corpus_fund",
+        "capital_fund",
+        "multi_earmarked_funds",
+        "depreciation"
+      ],
+      "rounding_note": "Printed PDF totals differ by \u20b91 due to sub-schedule integer rounding; exact summed schedule figures used.",
+      "input_tb_file": "inputs/02_cbm_india_trust_npo_preclosing_tb.xlsx",
+      "input_raw_books_file": null,
+      "sealed_answer_file": "answers/02_cbm_india_trust_npo.answer.json"
+    },
+    {
+      "case_id": "03_goonj_fcra_npo",
+      "company_name": "Goonj (FCRA Reg No. 231660618)",
+      "entity_type": "npo_trust",
+      "accounting_standard": "ICAI NPO Technical Guide / Form 10B (Indian GAAP)",
+      "financial_year": "FY 2024-25",
+      "unit": "INR",
+      "scale_factor": 1,
+      "source_pdf_url": "https://goonj.org/wp-content/uploads/2025/11/FCRA-Auditor-Report-with-Balance-Sheet-FY-2024-25.pdf",
+      "auditor": "S. Sahoo & Co., Chartered Accountants, New Delhi",
+      "audit_date": "2025-10-18",
+      "stress_tags": [
+        "npo",
+        "society",
+        "large_deficit",
+        "fixed_deposits",
+        "assets_fund",
+        "depreciation"
+      ],
+      "rounding_note": "Printed PDF has \u20b91 sub-schedule rounding on Other Current Assets & Opening Reserve; reconciled by \u20b91 so TB & BS close to \u20b90.00.",
+      "input_tb_file": "inputs/03_goonj_fcra_npo_preclosing_tb.xlsx",
+      "input_raw_books_file": null,
+      "sealed_answer_file": "answers/03_goonj_fcra_npo.answer.json"
+    },
+    {
+      "case_id": "04_anaven_llp",
+      "company_name": "Anaven LLP",
+      "entity_type": "llp",
+      "accounting_standard": "ICAI LLP Guidance Note / Form 8 (Indian GAAP)",
+      "financial_year": "FY 2024-25",
+      "unit": "INR Lakhs",
+      "scale_factor": 100000,
+      "source_pdf_url": "https://www.atul.co.in/pdf/investors/information-for-stakeholders/financial-statements/2024/Anaven%20LLP.pdf",
+      "auditor": "Deloitte Haskins & Sells LLP, Chartered Accountants, Mumbai",
+      "audit_date": "2025-04-21",
+      "stress_tags": [
+        "llp",
+        "big4_audited",
+        "net_loss",
+        "accumulated_loss_debit_reserve",
+        "negative_expense_change_in_inventory",
+        "msme_payables",
+        "manufacturing"
+      ],
+      "rounding_note": "Exact audited figures in INR Lakhs (2 decimal places); zero rounding adjustment.",
+      "input_tb_file": "inputs/04_anaven_llp_preclosing_tb.xlsx",
+      "input_raw_books_file": null,
+      "sealed_answer_file": "answers/04_anaven_llp.answer.json"
+    },
+    {
+      "case_id": "05_psb_alliance_pvt_ltd",
+      "company_name": "PSB Alliance Private Limited",
+      "entity_type": "company",
+      "accounting_standard": "Schedule III Division I (Non-Ind AS, Companies (AS) Rules)",
+      "financial_year": "FY 2024-25",
+      "unit": "INR",
+      "scale_factor": 1,
+      "source_pdf_url": "https://psballiance.com/pdf/PSBA-Annual-Report-FY-2024-25-revised.pdf",
+      "auditor": "M/s R.B. Jain & Associates (FRN 103951W) + Supplementary Audit by CAG of India",
+      "audit_date": "2025-06-23",
+      "stress_tags": [
+        "company_schedule_iii_div_i",
+        "cag_audited",
+        "profitable",
+        "intangible_software_assets",
+        "deferred_tax_asset_and_credit",
+        "current_tax_provision",
+        "msme_payables",
+        "escrow_emd_balances"
+      ],
+      "rounding_note": "Exact whole-Rupee figures from audited Notes 3-17 (\u20b90 BS diff). Revenue (\u20b960,26,84,259) reconciles un-noted P&L face lines (Rs. '000) to exact audited PBT (\u20b918,82,00,668) and PAT (\u20b913,67,76,785).",
+      "input_tb_file": "inputs/05_psb_alliance_pvt_ltd_preclosing_tb.xlsx",
+      "input_raw_books_file": null,
+      "sealed_answer_file": "answers/05_psb_alliance_pvt_ltd.answer.json"
+    },
+    {
+      "case_id": "06_natural_phyto_pharma_pvt_ltd",
+      "company_name": "Natural Phyto Pharma Private Limited",
+      "entity_type": "company",
+      "accounting_standard": "Schedule III Division I (Non-Ind AS, Companies (AS) Rules)",
+      "financial_year": "FY 2024-25",
+      "unit": "INR Hundreds",
+      "scale_factor": 100,
+      "source_pdf_url": "https://www.naturalcapsules.com/pdf/NPPL%20Financials%20_31.03.25.pdf",
+      "auditor": "Pitaliya & Associates, Chartered Accountants, Bengaluru",
+      "audit_date": "2025-05-29",
+      "stress_tags": [
+        "company_schedule_iii_div_i",
+        "pre_operational",
+        "zero_pnl_edge_case",
+        "related_party_borrowing",
+        "deferred_revenue_expenditure"
+      ],
+      "rounding_note": "Exact audited figures in INR Hundreds; zero P&L activity (pre-operational).",
+      "input_tb_file": "inputs/06_natural_phyto_pharma_pvt_ltd_preclosing_tb.xlsx",
+      "input_raw_books_file": null,
+      "sealed_answer_file": "answers/06_natural_phyto_pharma_pvt_ltd.answer.json"
+    }
+  ]
+}

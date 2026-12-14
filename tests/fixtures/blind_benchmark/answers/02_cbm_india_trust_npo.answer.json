@@ -1,0 +1,37 @@
+{
+  "case_id": "02_cbm_india_trust_npo",
+  "company_name": "CBM India Trust (Consolidated FC + LC)",
+  "entity_type": "npo_trust",
+  "financial_year": "FY 2024-25",
+  "unit": "INR",
+  "scale_factor": 1,
+  "auditor": "Venkat & Vasan, Chartered Accountants, Bengaluru",
+  "audit_date": "2025-09-24",
+  "source_pdf_url": "https://www.cbmindia.org/wp-content/uploads/2026/12/CBM-India-Trust-Audited-Financials-24-25.pdf",
+  "expected_outputs": {
+    "balance_sheet_total": "246640095.00",
+    "sources_of_funds": {
+      "capital_fund": "58406543.00",
+      "corpus_fund": "1182604.00",
+      "general_fund_closing": "140046630.00",
+      "humanitarian_response_fund": "4013261.00",
+      "programme_fund": "40142730.00",
+      "current_liabilities": "2848327.00"
+    },
+    "application_of_funds": {
+      "fixed_assets_net": "58406543.00",
+      "cash_and_bank": "182580383.00",
+      "deposits_and_advances": "4319471.00",
+      "other_current_assets": "1333698.00"
+    },
+    "income_and_expenditure": {
+      "total_income": "222311640.00",
+      "total_expenses": "225651764.00",
+      "net_profit_or_surplus": "-3340124.00"
+    },
+    "extra_checks": {
+      "printed_pdf_rounding_delta_inr": "1.00"
+    }
+  },
+  "tolerance_exact": "0.00"
+}

@@ -1,0 +1,30 @@
+{
+  "case_id": "06_natural_phyto_pharma_pvt_ltd",
+  "company_name": "Natural Phyto Pharma Private Limited",
+  "entity_type": "company",
+  "financial_year": "FY 2024-25",
+  "unit": "INR Hundreds",
+  "scale_factor": 100,
+  "auditor": "Pitaliya & Associates, Chartered Accountants, Bengaluru",
+  "audit_date": "2025-05-29",
+  "source_pdf_url": "https://www.naturalcapsules.com/pdf/NPPL%20Financials%20_31.03.25.pdf",
+  "expected_outputs": {
+    "balance_sheet_total": "2877.00",
+    "sources_of_funds": {
+      "share_capital": "1000.00",
+      "reserves_and_surplus_closing": "0.00",
+      "current_liabilities": "1877.00"
+    },
+    "application_of_funds": {
+      "non_current_assets": "2670.00",
+      "current_assets": "207.00"
+    },
+    "income_and_expenditure": {
+      "total_income": "0.00",
+      "total_expenses": "0.00",
+      "net_profit_or_surplus": "0.00"
+    },
+    "extra_checks": {}
+  },
+  "tolerance_exact": "0.00"
+}

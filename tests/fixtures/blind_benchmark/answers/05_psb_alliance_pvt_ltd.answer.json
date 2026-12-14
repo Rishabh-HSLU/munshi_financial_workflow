@@ -1,0 +1,36 @@
+{
+  "case_id": "05_psb_alliance_pvt_ltd",
+  "company_name": "PSB Alliance Private Limited",
+  "entity_type": "company",
+  "financial_year": "FY 2024-25",
+  "unit": "INR",
+  "scale_factor": 1,
+  "auditor": "M/s R.B. Jain & Associates (FRN 103951W) + Supplementary Audit by CAG of India",
+  "audit_date": "2025-06-23",
+  "source_pdf_url": "https://psballiance.com/pdf/PSBA-Annual-Report-FY-2024-25-revised.pdf",
+  "expected_outputs": {
+    "balance_sheet_total": "1024586130.00",
+    "sources_of_funds": {
+      "share_capital": "240000000.00",
+      "reserves_and_surplus_closing": "189555683.00",
+      "non_current_liabilities": "2460331.00",
+      "current_liabilities": "592570116.00"
+    },
+    "application_of_funds": {
+      "non_current_assets": "218283443.00",
+      "current_assets": "806302687.00"
+    },
+    "income_and_expenditure": {
+      "total_income": "622548691.00",
+      "total_expenses_before_tax": "434348023.00",
+      "profit_before_tax": "188200668.00",
+      "net_tax_expense": "51423883.00",
+      "net_profit_or_surplus": "136776785.00"
+    },
+    "extra_checks": {
+      "basic_eps_inr": "56990.00",
+      "audited_current_ratio": "1.40"
+    }
+  },
+  "tolerance_exact": "0.00"
+}

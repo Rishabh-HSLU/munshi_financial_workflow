@@ -1,0 +1,202 @@
+{
+  "entity_name": "CORO India (FCRA Reg No. 083780567)",
+  "entity_type": "npo_trust",
+  "financial_year": "2024-25",
+  "opening_balances": [
+    {
+      "account": "Cash & Bank (FCRA)",
+      "debit": "315230022.42",
+      "credit": "0.00"
+    },
+    {
+      "account": "Short-Term Deposits & Accrued Interest",
+      "debit": "5010167.00",
+      "credit": "0.00"
+    },
+    {
+      "account": "Loans & Advances",
+      "debit": "2961722.50",
+      "credit": "0.00"
+    },
+    {
+      "account": "Reserves and Surplus (General Fund)",
+      "debit": "0.00",
+      "credit": "28338358.90"
+    },
+    {
+      "account": "Earmarked Funds (Restricted)",
+      "debit": "0.00",
+      "credit": "294422178.02"
+    },
+    {
+      "account": "Current Liabilities",
+      "debit": "0.00",
+      "credit": "441375.00"
+    }
+  ],
+  "vouchers": [
+    {
+      "voucher_id": "VCH-001",
+      "date": "2024-06-15",
+      "narration": "FCRA Donations and Grants received in bank",
+      "entries": [
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "30460752.00",
+          "credit": "0.00"
+        },
+        {
+          "account": "Grants / Donations Received",
+          "debit": "0.00",
+          "credit": "30460752.00"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-002",
+      "date": "2025-03-31",
+      "narration": "Utilization release from Earmarked Funds to Grants Income",
+      "entries": [
+        {
+          "account": "Earmarked Funds (Restricted)",
+          "debit": "54953001.22",
+          "credit": "0.00"
+        },
+        {
+          "account": "Grants / Donations Received",
+          "debit": "0.00",
+          "credit": "54953001.22"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-003",
+      "date": "2025-02-10",
+      "narration": "Refund of Unspent Grant to donor",
+      "entries": [
+        {
+          "account": "Earmarked Funds (Restricted)",
+          "debit": "254957.00",
+          "credit": "0.00"
+        },
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "0.00",
+          "credit": "254957.00"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-004",
+      "date": "2025-03-20",
+      "narration": "Interest Income and Other Income received in bank",
+      "entries": [
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "19917419.80",
+          "credit": "0.00"
+        },
+        {
+          "account": "Interest and Other Income",
+          "debit": "0.00",
+          "credit": "19917419.80"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-005",
+      "date": "2025-03-31",
+      "narration": "Year-end accrued interest on FCRA deposits",
+      "entries": [
+        {
+          "account": "Short-Term Deposits & Accrued Interest",
+          "debit": "466697.00",
+          "credit": "0.00"
+        },
+        {
+          "account": "Interest and Other Income",
+          "debit": "0.00",
+          "credit": "466697.00"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-006",
+      "date": "2025-03-25",
+      "narration": "Expenditure on Objects of the Trust",
+      "entries": [
+        {
+          "account": "Expenditure on Objects of the Trust",
+          "debit": "79464299.45",
+          "credit": "0.00"
+        },
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "0.00",
+          "credit": "79464299.45"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-007",
+      "date": "2025-03-28",
+      "narration": "Other Expenses",
+      "entries": [
+        {
+          "account": "Other Expenses",
+          "debit": "5808389.89",
+          "credit": "0.00"
+        },
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "0.00",
+          "credit": "5808389.89"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-008",
+      "date": "2025-03-30",
+      "narration": "Net increase in Loans and Advances",
+      "entries": [
+        {
+          "account": "Loans & Advances",
+          "debit": "1396673.33",
+          "credit": "0.00"
+        },
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "0.00",
+          "credit": "1396673.33"
+        }
+      ]
+    },
+    {
+      "voucher_id": "VCH-009",
+      "date": "2025-03-30",
+      "narration": "Net settlement of Current Liabilities",
+      "entries": [
+        {
+          "account": "Current Liabilities",
+          "debit": "97389.00",
+          "credit": "0.00"
+        },
+        {
+          "account": "Cash & Bank (FCRA)",
+          "debit": "0.00",
+          "credit": "97389.00"
+        }
+      ]
+    }
+  ],
+  "audited_target": {
+    "total_income": "105797870.02",
+    "total_expenditure": "85272689.34",
+    "net_surplus": "20525180.68",
+    "reserves_and_surplus": "48863539.58",
+    "earmarked_funds": "239214219.80",
+    "current_liabilities": "343986.00",
+    "balance_sheet_total": "288421745.38",
+    "closing_bank_rp": "278586485.55"
+  }
+}

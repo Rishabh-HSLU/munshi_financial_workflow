@@ -1,0 +1,35 @@
+{
+  "case_id": "03_goonj_fcra_npo",
+  "company_name": "Goonj (FCRA Reg No. 231660618)",
+  "entity_type": "npo_trust",
+  "financial_year": "FY 2024-25",
+  "unit": "INR",
+  "scale_factor": 1,
+  "auditor": "S. Sahoo & Co., Chartered Accountants, New Delhi",
+  "audit_date": "2025-10-18",
+  "source_pdf_url": "https://goonj.org/wp-content/uploads/2025/11/FCRA-Auditor-Report-with-Balance-Sheet-FY-2024-25.pdf",
+  "expected_outputs": {
+    "balance_sheet_total": "650776168.00",
+    "sources_of_funds": {
+      "reserve_funds_closing": "636373284.00",
+      "assets_funds": "1736957.00",
+      "other_current_liabilities": "12665927.00"
+    },
+    "application_of_funds": {
+      "ppe_net": "9507636.00",
+      "current_investments_fd": "262000000.00",
+      "cash_and_bank": "336018045.00",
+      "st_loans_and_advances": "11120561.00",
+      "other_current_assets": "32129926.00"
+    },
+    "income_and_expenditure": {
+      "total_income": "177969539.00",
+      "total_expenses": "263628884.00",
+      "net_profit_or_surplus": "-85659345.00"
+    },
+    "extra_checks": {
+      "printed_pdf_rounding_delta_inr": "1.00"
+    }
+  },
+  "tolerance_exact": "0.00"
+}

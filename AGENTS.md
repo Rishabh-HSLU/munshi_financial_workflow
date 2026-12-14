@@ -14,6 +14,7 @@ checks/
 │   ├── __main__.py
 │   ├── graduate.py
 │   ├── ocr_cache.py
+│   ├── run_blind_benchmark.py
 │   ├── runner.py
 │   ├── graders/
 │   │   ├── __init__.py
