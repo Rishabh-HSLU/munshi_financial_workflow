@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Automated ratchet loop: runs fresh `opencode run` iterations on a dedicated
+# Automated ratchet loop: runs fresh agent iterations on a dedicated
 # branch under a 2.5h wall-clock cap and 2-flat-iteration stop cap.
 # Keep only after ./init.sh and the selected suite's reward gate pass.
 # The blind path uses isolated source snapshots and never edits progress.txt.
@@ -32,7 +32,10 @@ MAX_CREDIT_WAIT_SECONDS=21600
 CREDIT_PATTERN='(^|[^0-9])429([^0-9]|$)|quota|credits?([^a-z]|$)|rate[ _-]*limit|usage[ _-]*limit|billing'
 CREDIT_ERROR_PATTERN="error|failed|exceeded|exhausted|insufficient|out of credits?|no credits?|too many requests|rate[ _-]*limit|usage[ _-]*limit|quota reached|limit reached|denied|unavailable|depleted|429"
 OBJECTIVE_QUEUE="0"
-OPENCODE_BIN="${OPENCODE_BIN:-opencode}"
+AGENT=opencode
+if command -v codex >/dev/null 2>&1; then
+    AGENT=codex
+fi
 
 usage() {
     cat <<'EOF'
@@ -44,6 +47,7 @@ Options:
                          blind_benchmark uses the full pack, requires bwrap for agent runs,
                          and uses offline trials in mock mode and during dry runs.
                          Live blind trials use the standalone runner without F12 budget enforcement.
+  --agent codex|opencode Run Codex if available, otherwise OpenCode (default)
   --mode mock|live       Eval mode (default: mock)
   --cases CSV            Comma-separated case IDs (in --mode live when unset, defaults to 10-case slice)
   --k N                  Trials per case for eval harness (default: 2 for blind_benchmark, otherwise 1)
@@ -56,7 +60,7 @@ Options:
   --max-seconds N        Wall-clock cap in seconds (default: 9000 = 2.5h)
   --max-flat N           Stop after N consecutive non-improving iterations (default: 2)
   --max-iters N          Maximum iterations; 0 = unlimited (default: 5)
-  --wait-for-credits     Pause and retry opencode or live blind_benchmark credit failures
+  --wait-for-credits     Pause and retry agent or live blind_benchmark credit failures
                          without using iterations, flat counts or active time while asleep
   --credit-poll-seconds N     Seconds between credit retries (default: 600 = 10m)
   --max-credit-wait-seconds N Total credit sleep budget per run (default: 21600 = 6h)
@@ -74,6 +78,10 @@ while [[ $# -gt 0 ]]; do
         --suite)
             SUITE="${2:?missing value for --suite}"
             SUITE_EXPLICIT="1"
+            shift 2
+            ;;
+        --agent)
+            AGENT="${2:?missing value for --agent}"
             shift 2
             ;;
         --mode)
@@ -153,6 +161,12 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+case "$AGENT" in
+    codex) AGENT_BIN=codex; AGENT_ARGS=(exec --full-auto) ;;
+    opencode) AGENT_BIN="${OPENCODE_BIN:-opencode}"; AGENT_ARGS=(run) ;;
+    *) echo "Error: --agent must be codex or opencode." >&2; exit 2 ;;
+esac
 
 if [[ "$SUITE" == blind_benchmark ]]; then
     EVAL_K="${EVAL_K:-2}"
@@ -271,15 +285,15 @@ else
     BRANCH="$CURRENT_BRANCH"
 fi
 
-if [[ "$DRY_RUN" != "1" ]] && ! command -v "$OPENCODE_BIN" >/dev/null 2>&1; then
-    echo "Error: '$OPENCODE_BIN' not found on PATH. Install opencode or set OPENCODE_BIN." >&2
+if [[ "$DRY_RUN" != "1" ]] && ! command -v "$AGENT_BIN" >/dev/null 2>&1; then
+    echo "Error: '$AGENT_BIN' not found on PATH. Install $AGENT or select another --agent." >&2
     exit 1
 fi
 
 # Keep the blind path independent of decks, traces, objectives and progress.txt.
 if [[ "$SUITE" == blind_benchmark ]]; then
     exec uv run python -I - "$MODE" "$EVAL_K" "$DRY_RUN" "$TARGET_PASS_RATE" \
-        "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$OPENCODE_BIN" \
+        "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$AGENT_BIN" "$AGENT" \
         "$WAIT_FOR_CREDITS" "$CREDIT_POLL_SECONDS" "$MAX_CREDIT_WAIT_SECONDS" \
         "$CREDIT_PATTERN" "$CREDIT_ERROR_PATTERN" <<'PY'
 from decimal import Decimal
@@ -292,10 +306,11 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import unicodedata
 
-mode, k, dry, target, limit, max_flat, seconds, agent = sys.argv[1:9]
-wait, poll, cap, pattern, error_pattern = sys.argv[9:]
+mode, k, dry, target, limit, max_flat, seconds, agent, kind = sys.argv[1:10]
+wait, poll, cap, pattern, error_pattern = sys.argv[10:]
 credit_left = int(cap)
 root = Path.cwd()
 deadline = time.monotonic() + int(seconds)
@@ -376,7 +391,7 @@ def check_provider(proc, *, benchmark=False):
 
 def run_trial(cmd):
     if wait != "1" or "--offline" in cmd:
-        return json.loads(subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=remaining()))
+        return json.loads(subprocess.check_output(cmd, stderr=subprocess.PIPE, timeout=remaining()))
     proc = subprocess.run(cmd, capture_output=True, timeout=remaining())
     try:
         card = json.loads(proc.stdout)
@@ -464,38 +479,93 @@ def remaining():
 
 
 def git(*args, cwd=root, data=None):
-    return subprocess.check_output(["git", *args], cwd=cwd, input=data)
+    return subprocess.check_output(["git", *args], cwd=cwd, input=data, stderr=subprocess.PIPE)
 
 
-def propose(base, best, work):
-    # Only a source snapshot enters the agent workspace. Hide the original
-    # checkout (including .git and ignored files) and isolate process handles.
-    subprocess.run(["tar", "-x", "-C", work], input=git("archive", base, "src"), check=True)
-    git("init", "-q", cwd=work)
-    git("add", "-f", "src", cwd=work)
-    snapshot = git("write-tree", cwd=work).strip()
+def sandbox(home, work):
+    # Keep writable state outside the source snapshot, including on credit retries.
     cmd = ["bwrap", "--die-with-parent", "--unshare-pid", "--proc", "/proc", "--dev", "/dev",
-           "--tmpfs", "/tmp", "--dir", "/home/agent", "--bind", work, "/workspace",
+           "--tmpfs", "/tmp", "--bind", home, "/home/agent", "--bind", work, "/workspace",
            "--ro-bind", work / ".git", "/workspace/.git", "--chdir", "/workspace",
-           "--ro-bind", shutil.which(agent), "/bin-agent",
-           "--setenv", "HOME", "/home/agent", "--setenv", "PWD", "/workspace",
-           "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin"]
+           "--setenv", "HOME", "/home/agent", "--setenv", "PWD", "/workspace"]
     for system in ("/usr", "/bin", "/lib", "/lib64", "/etc", "/run/systemd/resolve"):
         if Path(system).exists():
             cmd.extend(["--ro-bind", system, system])
-    # Give OpenCode fresh session storage, with its configured model and credentials.
-    for rel in (".config/opencode/opencode.json", ".local/share/opencode/auth.json"):
-        if (Path.home() / rel).is_file():
+    for rel in (".local/bin", ".local/share/uv"):
+        if (Path.home() / rel).is_dir():
             cmd.extend(["--ro-bind", Path.home() / rel, "/home/agent/" + rel])
-    env = {key: value for key, value in os.environ.items()
-           if not key.startswith(("AI_", "XDG_", "GIT_"))}
-    cmd.extend(["/bin-agent", "run", prompt(best)])
-    if wait == "1":
-        check_provider(subprocess.run(cmd, timeout=remaining(), env=env,
-                                      stdin=subprocess.DEVNULL, capture_output=True))
+
+    # The snapshot has no project metadata. Keep uv's environment and pytest
+    # cache in the temporary home so they cannot become part of the patch.
+    project = tomllib.loads(Path("pyproject.toml").read_text())["project"]
+    (home / "pyproject.toml").write_text(
+        '[project]\nname = "agent-checks"\nversion = "0"\n'
+        f'requires-python = {json.dumps(project["requires-python"])}\n'
+        f'dependencies = {json.dumps(project["dependencies"] + ["pytest"])}\n'
+    )
+    cmd.extend(["--setenv", "UV_PROJECT", "/home/agent",
+                "--setenv", "PYTEST_ADDOPTS", "-o cache_dir=/tmp/pytest-cache",
+                "--setenv", "PYTHONDONTWRITEBYTECODE", "1"])
+    if kind == "codex":
+        source = Path.home() / ".codex"
+        if source.is_dir():
+            # Do not import prior conversations, local databases or daemon sockets.
+            shutil.copytree(source, home / ".codex", symlinks=True, ignore=shutil.ignore_patterns(
+                "packages", "sessions", "archived_sessions", "history*", "session_index*",
+                "*.sqlite*", "logs", "log", "cache", "tmp", ".tmp", "shell_snapshots",
+                "app-server-*", "*.lock", "*.sock", "memories"))
+        cmd.extend(["--setenv", "CODEX_HOME", "/home/agent/.codex"])
     else:
-        subprocess.run(cmd, check=True, timeout=remaining(), env=env,
-                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+        for rel in (".config/opencode/opencode.json", ".local/share/opencode/auth.json"):
+            if (Path.home() / rel).is_file():
+                dest = home / rel
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(Path.home() / rel, dest)
+                dest.chmod(0o600)
+
+    # Preserve sibling executables and npm's relative node_modules layout.
+    binary = Path(shutil.which(agent)).resolve()
+    runtime = binary.parent if binary.parent.name == "bin" else binary
+    if "node_modules" in binary.parts:
+        runtime = next(p for p in binary.parents if p.name == "node_modules")
+    mount = Path("/opt/agent") if runtime.is_dir() else Path("/opt/agent") / binary.name
+    cmd.extend(["--ro-bind", runtime, mount])
+    path = "/opt/agent:/home/agent/.local/bin:/usr/local/bin:/usr/bin:/bin"
+    if node := shutil.which("node"):
+        cmd.extend(["--ro-bind", Path(node).resolve(), "/opt/node/bin/node"])
+        path = "/opt/node/bin:" + path
+    cmd.extend(["--setenv", "PATH", path, mount / binary.relative_to(runtime)])
+    return cmd
+
+
+def propose(base, best, work, home, log):
+    # Only a source snapshot enters the agent workspace. Hide the original
+    # checkout (including .git and ignored files) and isolate process handles.
+    subprocess.run(["tar", "-x", "-C", work], input=git("archive", base, "src"), check=True, stderr=subprocess.PIPE)
+    git("init", "-q", cwd=work)
+    git("add", "-f", "src", cwd=work)
+    snapshot = git("write-tree", cwd=work).strip()
+    cmd = sandbox(home, work)
+    env = {key: value for key, value in os.environ.items()
+           if not key.startswith(("AI_", "XDG_", "GIT_", "CODEX_", "UV_", "VIRTUAL_ENV"))}
+    args = ["exec", "--full-auto"] if kind == "codex" else ["run"]
+    while True:
+        start = log.tell()
+        proc = subprocess.run([*cmd, *args, prompt(best)], timeout=remaining(), env=env,
+                              stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+        if not proc.returncode and wait != "1":
+            break
+        log.seek(start)
+        output = log.read()
+        if (proc.returncode == 2 and "--full-auto" in args
+                and b"unexpected argument '--full-auto'" in output):
+            args = ["exec", "--sandbox", "workspace-write"]
+            continue
+        if wait == "1":
+            proc.stdout, proc.stderr = output, b""
+            check_provider(proc)
+        proc.check_returncode()
+        break
     git("add", "-f", "-A", cwd=work)
     diff = ["diff", "--cached", "--no-renames", snapshot]
     names = git(*diff, "--name-only", "-z", cwd=work).split(b"\0")[:-1]
@@ -526,10 +596,10 @@ def propose(base, best, work):
     return git("write-tree").strip()
 
 
-def fresh_proposal():
+def fresh_proposal(log):
     # Discard any partial agent edits before sleeping.
-    with tempfile.TemporaryDirectory() as directory:
-        return propose(base, best, Path(directory))
+    with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as home:
+        return propose(base, best, Path(directory), Path(home), log)
 
 
 def verify_tree(base, tree):
@@ -541,9 +611,21 @@ def verify_tree(base, tree):
         raise ValueError("Working tree changed during verification")
 
 
+def failure(stage, exc, log=None):
+    data = getattr(exc, "stderr", None)
+    if not data and log and log.is_file():
+        data = log.read_bytes()
+    lines = [line for line in (data or b"").decode(errors="replace").splitlines() if line.strip()]
+    detail = "timeout" if isinstance(exc, subprocess.TimeoutExpired) else f"exit {getattr(exc, 'returncode', '?')}"
+    return f"{stage} failed ({detail})\n" + "\n".join(lines[-3:] or ["(no diagnostic output)"])
+
+
 if dry != "1" and not shutil.which("bwrap"):
     raise SystemExit("Blind agent isolation requires bubblewrap (bwrap)")
-best = evaluate()
+try:
+    best = evaluate()
+except subprocess.SubprocessError as exc:
+    raise SystemExit(failure("evaluate", exc)) from None
 print(f"[baseline] k={k} passed={score(best)[0]}/{len(best)} unmapped_count={score(best)[1]}", flush=True)
 if dry == "1":
     sys.exit(0)
@@ -553,15 +635,22 @@ flat = iteration = 0
 while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < int(limit))
        and score(best)[0] < Decimal(target) * len(best)):
     iteration += 1
-    base = git("rev-parse", "HEAD").decode().strip()
-    untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+    stage = "agent"
+    log_path = Path(f"reports/ratchet_agent_iter_{iteration}.log")
     accepted = False
+    base = None
     try:
-        tree = retry_credits("opencode", fresh_proposal)
+        with log_path.open("w+b") as log:
+            untracked = git("ls-files", "--others", "--exclude-standard", "-z")
+            base = git("rev-parse", "HEAD").decode().strip()
+            tree = retry_credits(kind, lambda: fresh_proposal(log))
         verify_tree(base, tree)
-        with Path(f"reports/ratchet_init_iter_{iteration}.log").open("w") as log:
+        stage = "init.sh"
+        log_path = Path(f"reports/ratchet_init_iter_{iteration}.log")
+        with log_path.open("w") as log:
             subprocess.run(["./init.sh"], check=True, stdout=log, stderr=subprocess.STDOUT,
                            timeout=remaining())
+        stage, log_path = "evaluate", None
         candidate = evaluate()
         verify_tree(base, tree)
         if not improves(best, candidate):
@@ -575,11 +664,15 @@ while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < i
         best, flat = candidate, 0
         print(f"[iter {iteration}] KEPT passed={passed}/{len(best)} unmapped_count={count}", flush=True)
     except (ValueError, ArithmeticError, KeyError, TypeError, OSError, subprocess.SubprocessError) as exc:
-        reason = str(exc) if type(exc) is ValueError else type(exc).__name__
-        print(f"[iter {iteration}] rejected ({reason}) -> git reset --hard", flush=True)
+        reason = (failure(stage, exc, log_path) if isinstance(exc, subprocess.SubprocessError)
+                  else f"{stage}: {exc}" if isinstance(exc, (OSError, ValueError)) else type(exc).__name__)
+        print(f"[iter {iteration}] rejected: {reason}", flush=True)
     finally:
-        if not accepted:
-            git("reset", "--hard", base)
+        if not accepted and base:
+            try:
+                git("reset", "--hard", base)
+            except subprocess.SubprocessError as exc:
+                raise SystemExit(failure("git reset", exc)) from None
     if not accepted:
         flat += 1
 PY
@@ -1040,7 +1133,7 @@ ITER_BASE_COMMIT="$(git rev-parse HEAD)"
 echo "[baseline] commit=$(git rev-parse --short "$ITER_BASE_COMMIT") passed=${BEST_PASSED}/${TOTAL_TRIALS} (rate=${BEST_PASS_RATE}) avg=${BEST_AVG}"
 
 if [[ "$DRY_RUN" == "1" ]]; then
-    echo "Dry run complete; exiting without invoking opencode."
+    echo "Dry run complete; exiting without invoking $AGENT."
     exit 0
 fi
 
@@ -1097,26 +1190,37 @@ NOTE
     PROMPT="$(<"$PROMPT_FILE")"
 
     AGENT_LOG="$ROOT/reports/ratchet_agent_iter_${ITER}.log"
+    : > "$AGENT_LOG"
     PAUSED=0
     while true; do
         AGENT_EXIT=0
-        timeout "$REMAINING" "$OPENCODE_BIN" run "$PROMPT" > "$AGENT_LOG" 2>&1 || AGENT_EXIT=$?
+        OFFSET=$(wc -c < "$AGENT_LOG")
+        timeout "$REMAINING" "$AGENT_BIN" "${AGENT_ARGS[@]}" "$PROMPT" >> "$AGENT_LOG" 2>&1 || AGENT_EXIT=$?
+        if [[ "$AGENT_EXIT" == 2 && "${AGENT_ARGS[1]:-}" == --full-auto ]] &&
+                grep -Fq "unexpected argument '--full-auto'" "$AGENT_LOG"; then
+            AGENT_ARGS=(exec --sandbox workspace-write)
+            continue
+        fi
+        if (( AGENT_EXIT )); then
+            echo "[iter $ITER] agent failed (exit $AGENT_EXIT)"
+            awk 'NF' "$AGENT_LOG" | tail -n 3
+        fi
         if (( ! WAIT_FOR_CREDITS )); then
             break
         fi
         if (( AGENT_EXIT )); then
-            grep -aiEq "$CREDIT_PATTERN" "$AGENT_LOG" || break
+            tail -c "+$((OFFSET + 1))" "$AGENT_LOG" | grep -aiE "$CREDIT_PATTERN" >/dev/null || break
         else
-            grep -aiE "$CREDIT_PATTERN" "$AGENT_LOG" | grep -aiE "$CREDIT_ERROR_PATTERN" >/dev/null || break
+            tail -c "+$((OFFSET + 1))" "$AGENT_LOG" | grep -aiE "$CREDIT_PATTERN" | grep -aiE "$CREDIT_ERROR_PATTERN" >/dev/null || break
         fi
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         if (( CREDIT_LEFT <= 0 )); then
-            echo "Stopping: --max-credit-wait-seconds=$MAX_CREDIT_WAIT_SECONDS exhausted (opencode)."
+            echo "Stopping: --max-credit-wait-seconds=$MAX_CREDIT_WAIT_SECONDS exhausted ($AGENT)."
             exit 0
         fi
         DELAY=$((CREDIT_POLL_SECONDS < CREDIT_LEFT ? CREDIT_POLL_SECONDS : CREDIT_LEFT))
-        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Paused: opencode credit/quota limit. Retrying in ${DELAY}s."
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Paused: $AGENT credit/quota limit. Retrying in ${DELAY}s."
         PAUSE_START=$(date +%s)
         sleep "$DELAY"
         NOW_EPOCH=$(date +%s)
@@ -1130,14 +1234,14 @@ NOTE
         PAUSED=1
     done
     if (( PAUSED )); then
-        echo "[iter $ITER] Resumed after opencode credit wait."
+        echo "[iter $ITER] Resumed after $AGENT credit wait."
     fi
 
     if [[ "$AGENT_EXIT" -eq 124 ]]; then
-        echo "[iter $ITER] opencode timed out at remaining wall-clock budget (${REMAINING}s)."
+        echo "[iter $ITER] $AGENT timed out at remaining wall-clock budget (${REMAINING}s)."
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
-        record_progress_log "reset" "$ITER" "opencode timed out at ${REMAINING}s; reverted"
+        record_progress_log "reset" "$ITER" "$AGENT timed out at ${REMAINING}s; reverted"
         break
     fi
 
@@ -1204,6 +1308,7 @@ PY
     echo "[iter $ITER] Running ./init.sh..."
     if ! ./init.sh > "$INIT_LOG" 2>&1; then
         FLAT_ITERS=$((FLAT_ITERS + 1))
+        awk 'NF' "$INIT_LOG" | tail -n 3
         echo "[iter $ITER] ./init.sh FAILED -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
@@ -1214,7 +1319,8 @@ PY
     echo "[iter $ITER] ./init.sh PASSED 100%. Running Decision Deck eval..."
     if ! run_eval_deck > "$ROOT/reports/ratchet_eval_iter_${ITER}.log" 2>&1; then
         FLAT_ITERS=$((FLAT_ITERS + 1))
-        echo "[iter $ITER] Eval runner failed -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
+        awk 'NF' "$ROOT/reports/ratchet_eval_iter_${ITER}.log" | tail -n 3
+        echo "[iter $ITER] evaluate failed -> git reset --hard. flat=${FLAT_ITERS}/${MAX_FLAT}."
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         record_progress_log "reset" "$ITER" "eval runner failed; reverted to $(git rev-parse --short "$ITER_BASE_COMMIT")"
