@@ -25,6 +25,12 @@ MAX_FLAT="${RATCHET_MAX_FLAT:-2}"
 MAX_ITERS="${RATCHET_MAX_ITERS:-5}"
 BRANCH=""
 DRY_RUN="0"
+WAIT_FOR_CREDITS=0
+CREDIT_POLL_SECONDS=600
+MAX_CREDIT_WAIT_SECONDS=21600
+# Shared by grep -E and Python re. Successful agent logs can discuss accounting credits.
+CREDIT_PATTERN='(^|[^0-9])429([^0-9]|$)|quota|credits?([^a-z]|$)|rate[ _-]*limit|usage[ _-]*limit|billing'
+CREDIT_ERROR_PATTERN="error|failed|exceeded|exhausted|insufficient|out of credits?|no credits?|too many requests|rate[ _-]*limit|usage[ _-]*limit|quota reached|limit reached|denied|unavailable|depleted|429"
 OBJECTIVE_QUEUE="0"
 OPENCODE_BIN="${OPENCODE_BIN:-opencode}"
 
@@ -50,6 +56,10 @@ Options:
   --max-seconds N        Wall-clock cap in seconds (default: 9000 = 2.5h)
   --max-flat N           Stop after N consecutive non-improving iterations (default: 2)
   --max-iters N          Maximum iterations; 0 = unlimited (default: 5)
+  --wait-for-credits     Pause and retry opencode or live blind_benchmark credit failures
+                         without using iterations, flat counts or active time while asleep
+  --credit-poll-seconds N     Seconds between credit retries (default: 600 = 10m)
+  --max-credit-wait-seconds N Total credit sleep budget per run (default: 21600 = 6h)
   --dry-run              Validate preconditions, run baseline eval score check, and exit
   -h, --help             Show this help message
 EOF
@@ -110,6 +120,22 @@ while [[ $# -gt 0 ]]; do
             ;;
         --max-iters)
             MAX_ITERS="${2:?missing value for --max-iters}"
+            shift 2
+            ;;
+        --wait-for-credits)
+            WAIT_FOR_CREDITS=1
+            shift
+            ;;
+        --credit-poll-seconds|--max-credit-wait-seconds)
+            if [[ ! "${2:-}" =~ ^[1-9][0-9]*$ ]]; then
+                echo "Error: $1 requires a positive integer." >&2
+                exit 2
+            fi
+            if [[ "$1" == --credit-poll-seconds ]]; then
+                CREDIT_POLL_SECONDS="$2"
+            else
+                MAX_CREDIT_WAIT_SECONDS="$2"
+            fi
             shift 2
             ;;
         --dry-run)
@@ -253,7 +279,9 @@ fi
 # Keep the blind path independent of decks, traces, objectives and progress.txt.
 if [[ "$SUITE" == blind_benchmark ]]; then
     exec uv run python -I - "$MODE" "$EVAL_K" "$DRY_RUN" "$TARGET_PASS_RATE" \
-        "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$OPENCODE_BIN" <<'PY'
+        "$MAX_ITERS" "$MAX_FLAT" "$MAX_SECONDS" "$OPENCODE_BIN" \
+        "$WAIT_FOR_CREDITS" "$CREDIT_POLL_SECONDS" "$MAX_CREDIT_WAIT_SECONDS" \
+        "$CREDIT_PATTERN" "$CREDIT_ERROR_PATTERN" <<'PY'
 from decimal import Decimal
 import json
 import os
@@ -266,7 +294,9 @@ import tempfile
 import time
 import unicodedata
 
-mode, k, dry, target, limit, max_flat, seconds, agent = sys.argv[1:]
+mode, k, dry, target, limit, max_flat, seconds, agent = sys.argv[1:9]
+wait, poll, cap, pattern, error_pattern = sys.argv[9:]
+credit_left = int(cap)
 root = Path.cwd()
 deadline = time.monotonic() + int(seconds)
 manifest = json.loads(Path("tests/fixtures/blind_benchmark/sources.json").read_text())
@@ -303,14 +333,74 @@ if "" in blocked:
     raise SystemExit("Empty blind identifier")
 
 
+class CreditFailure(Exception):
+    pass
+
+
+def retry_credits(label, operation):
+    global deadline, credit_left
+    paused = False
+    while True:
+        try:
+            result = operation()
+        except CreditFailure:
+            if not credit_left:
+                print(f"Stopping: --max-credit-wait-seconds={cap} exhausted ({label}).", flush=True)
+                sys.exit(0)
+            delay = min(int(poll), credit_left)
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            print(f"[{stamp}] Paused: {label} credit/quota limit. Retrying in {delay}s.", flush=True)
+            started = time.monotonic()
+            time.sleep(delay)
+            deadline += time.monotonic() - started
+            credit_left -= delay
+            paused = True
+        else:
+            if paused:
+                print(f"Resumed: {label} completed.", flush=True)
+            return result
+
+
+def check_provider(proc, *, benchmark=False):
+    if benchmark:
+        # The runner also prints a financial summary table to stderr.
+        output = proc.stderr.partition(b"Case ID | Entity | Status")[0]
+    else:
+        output = proc.stderr + b"\n" + proc.stdout
+    output = output.decode(errors="replace")
+    if any(re.search(pattern, line, re.I) and (proc.returncode or re.search(error_pattern, line, re.I))
+           for line in output.splitlines()):
+        raise CreditFailure
+    proc.check_returncode()
+
+
+def run_trial(cmd):
+    if wait != "1" or "--offline" in cmd:
+        return json.loads(subprocess.check_output(cmd, stderr=subprocess.DEVNULL, timeout=remaining()))
+    proc = subprocess.run(cmd, capture_output=True, timeout=remaining())
+    try:
+        card = json.loads(proc.stdout)
+    except ValueError:
+        check_provider(proc)
+        raise
+    # A successful JSON response can still contain individual provider failures.
+    # Never scan financial amounts or ledger names for credit keywords.
+    for row in [card, *card.get("cases", [])]:
+        for result in (row, row.get("raw_books", {})):
+            for key in ("error", "error_class", "grading_error"):
+                if re.search(pattern, str(result.get(key, "")), re.I):
+                    raise CreditFailure
+    check_provider(proc, benchmark=True)
+    return card
+
+
 def evaluate():
     cmd = ["uv", "run", "python", "checks/evals/run_blind_benchmark.py", "--json-stdout"]
     if mode == "mock" or dry == "1":
         cmd.append("--offline")
     results = {}
     for trial in range(int(k)):
-        card = json.loads(subprocess.check_output(cmd, stderr=subprocess.DEVNULL,
-                                                 timeout=remaining()))
+        card = retry_credits("blind_benchmark", lambda: run_trial(cmd))
         rows = card["cases"]
         if len(rows) != len(cases) or {r["case_id"] for r in rows} != cases.keys():
             raise ValueError("Incomplete or duplicate blind cases")
@@ -399,8 +489,13 @@ def propose(base, best, work):
             cmd.extend(["--ro-bind", Path.home() / rel, "/home/agent/" + rel])
     env = {key: value for key, value in os.environ.items()
            if not key.startswith(("AI_", "XDG_", "GIT_"))}
-    subprocess.run([*cmd, "/bin-agent", "run", prompt(best)], check=True, timeout=remaining(),
-                   env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+    cmd.extend(["/bin-agent", "run", prompt(best)])
+    if wait == "1":
+        check_provider(subprocess.run(cmd, timeout=remaining(), env=env,
+                                      stdin=subprocess.DEVNULL, capture_output=True))
+    else:
+        subprocess.run(cmd, check=True, timeout=remaining(), env=env,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     git("add", "-f", "-A", cwd=work)
     diff = ["diff", "--cached", "--no-renames", snapshot]
     names = git(*diff, "--name-only", "-z", cwd=work).split(b"\0")[:-1]
@@ -431,6 +526,12 @@ def propose(base, best, work):
     return git("write-tree").strip()
 
 
+def fresh_proposal():
+    # Discard any partial agent edits before sleeping.
+    with tempfile.TemporaryDirectory() as directory:
+        return propose(base, best, Path(directory))
+
+
 def verify_tree(base, tree):
     if (git("rev-parse", "HEAD").decode().strip() != base
             or git("write-tree").strip() != tree
@@ -456,8 +557,7 @@ while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < i
     untracked = git("ls-files", "--others", "--exclude-standard", "-z")
     accepted = False
     try:
-        with tempfile.TemporaryDirectory() as directory:
-            tree = propose(base, best, Path(directory))
+        tree = retry_credits("opencode", fresh_proposal)
         verify_tree(base, tree)
         with Path(f"reports/ratchet_init_iter_{iteration}.log").open("w") as log:
             subprocess.run(["./init.sh"], check=True, stdout=log, stderr=subprocess.STDOUT,
@@ -480,7 +580,8 @@ while (remaining() and flat < int(max_flat) and (not int(limit) or iteration < i
     finally:
         if not accepted:
             git("reset", "--hard", base)
-            flat += 1
+    if not accepted:
+        flat += 1
 PY
 fi
 
@@ -943,6 +1044,7 @@ if [[ "$DRY_RUN" == "1" ]]; then
     exit 0
 fi
 
+CREDIT_LEFT=$MAX_CREDIT_WAIT_SECONDS
 START_EPOCH="$(date +%s)"
 FLAT_ITERS=0
 ITER=0
@@ -995,10 +1097,41 @@ NOTE
     PROMPT="$(<"$PROMPT_FILE")"
 
     AGENT_LOG="$ROOT/reports/ratchet_agent_iter_${ITER}.log"
-    set +e
-    timeout "${REMAINING}" "$OPENCODE_BIN" run "$PROMPT" > "$AGENT_LOG" 2>&1
-    AGENT_EXIT=$?
-    set -e
+    PAUSED=0
+    while true; do
+        AGENT_EXIT=0
+        timeout "$REMAINING" "$OPENCODE_BIN" run "$PROMPT" > "$AGENT_LOG" 2>&1 || AGENT_EXIT=$?
+        if (( ! WAIT_FOR_CREDITS )); then
+            break
+        fi
+        if (( AGENT_EXIT )); then
+            grep -aiEq "$CREDIT_PATTERN" "$AGENT_LOG" || break
+        else
+            grep -aiE "$CREDIT_PATTERN" "$AGENT_LOG" | grep -aiE "$CREDIT_ERROR_PATTERN" >/dev/null || break
+        fi
+        reset_to_base "$ITER_BASE_COMMIT"
+        restore_best_snapshots
+        if (( CREDIT_LEFT <= 0 )); then
+            echo "Stopping: --max-credit-wait-seconds=$MAX_CREDIT_WAIT_SECONDS exhausted (opencode)."
+            exit 0
+        fi
+        DELAY=$((CREDIT_POLL_SECONDS < CREDIT_LEFT ? CREDIT_POLL_SECONDS : CREDIT_LEFT))
+        echo "[$(date -u +%Y-%m-%dT%H:%M:%SZ)] Paused: opencode credit/quota limit. Retrying in ${DELAY}s."
+        PAUSE_START=$(date +%s)
+        sleep "$DELAY"
+        NOW_EPOCH=$(date +%s)
+        START_EPOCH=$((START_EPOCH + NOW_EPOCH - PAUSE_START))
+        CREDIT_LEFT=$((CREDIT_LEFT - DELAY))
+        REMAINING=$((MAX_SECONDS - (NOW_EPOCH - START_EPOCH)))
+        if (( REMAINING <= 0 )); then
+            echo "Stopping: wall-clock cap reached."
+            break 2
+        fi
+        PAUSED=1
+    done
+    if (( PAUSED )); then
+        echo "[iter $ITER] Resumed after opencode credit wait."
+    fi
 
     if [[ "$AGENT_EXIT" -eq 124 ]]; then
         echo "[iter $ITER] opencode timed out at remaining wall-clock budget (${REMAINING}s)."
