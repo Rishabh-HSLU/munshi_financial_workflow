@@ -709,6 +709,14 @@ loop_bus_handle_harness() {
     return 1
 }
 
+agent_credit_failure() {
+    local status="$1" log="$2" offset="${3:-0}"
+    (( status != 0 )) || return 1
+    # Restrict the window to this attempt before excluding diff and source lines.
+    tail -c "+$((offset + 1))" "$log" | tail -n 30 |
+        grep -avE '^([+-]|[0-9]+:)' | grep -aiE "$CREDIT_PATTERN" >/dev/null
+}
+
 loop_bus_selftest() {
     local tmp rc1 rc2 lines
     mkdir -p "$LOOP_BUS_DIR"
@@ -755,10 +763,35 @@ loop_bus_selftest() {
         "1 grading_error GradingError 1") ;;
         *) echo "loop_bus_selftest: detect=FAIL got [$detected]" >&2; rm -rf "$tmp"; return 1 ;;
     esac
+    local log="$tmp/agent.log"
+    awk 'BEGIN { for (i = 1; i <= 100; i++) print (i == 5 ? "429" : "working") }' > "$log"
+    if agent_credit_failure 1 "$log"; then
+        echo "loop_bus_selftest: stale 429 triggered pause" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    printf '%s\n' '+429' '-rate_limit_exceeded' '1234:429' >> "$log"
+    if agent_credit_failure 1 "$log"; then
+        echo "loop_bus_selftest: code triggered pause" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    printf '%s\n' 'rate_limit_exceeded' 'agent stopped' >> "$log"
+    if ! agent_credit_failure 1 "$log"; then
+        echo "loop_bus_selftest: missed recent rate limit" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
+    printf '%s\n' '429' >> "$log"
+    if agent_credit_failure 0 "$log"; then
+        echo "loop_bus_selftest: successful agent triggered pause" >&2
+        rm -rf "$tmp"
+        return 1
+    fi
     rm -rf "$tmp"
     # Record the dry-run snapshot in the real bus dir (git-ignored reports/).
     loop_bus_write_state "$LOOP_BUS_DIR" dry_run_snapshot "unknown" 0 "unknown" "unknown" >/dev/null
-    echo "loop_bus_selftest: state_file=PASS sanitizer=PASS dedupe=PASS detect=PASS dry_run_no_gh_no_worktree_no_agent=PASS"
+    echo "loop_bus_selftest: state_file=PASS sanitizer=PASS dedupe=PASS detect=PASS dry_run_no_gh_no_worktree_no_agent=PASS agent_credit_checks=PASS"
     return 0
 }
 
@@ -1222,7 +1255,7 @@ def propose(base, best, work, home, log):
         start = log.tell()
         proc = subprocess.run([*cmd, *args, prompt(best)], timeout=remaining(), env=env,
                               stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-        if not proc.returncode and wait != "1":
+        if not proc.returncode:
             break
         log.seek(start)
         output = log.read()
@@ -1230,9 +1263,12 @@ def propose(base, best, work, home, log):
                 and b"unexpected argument '--full-auto'" in output):
             args = ["exec", "--sandbox", "workspace-write"]
             continue
-        if wait == "1":
-            proc.stdout, proc.stderr = output, b""
-            check_provider(proc)
+        if wait == "1" and any(
+            re.search(pattern, line, re.I)
+            for line in output.decode(errors="replace").splitlines()[-30:]
+            if not re.match(r"[+-]|[0-9]+:", line)
+        ):
+            raise CreditFailure
         proc.check_returncode()
         break
     git("add", "-f", "-A", cwd=work)
@@ -1997,11 +2033,7 @@ NOTE
         if (( ! WAIT_FOR_CREDITS )); then
             break
         fi
-        if (( AGENT_EXIT )); then
-            tail -c "+$((OFFSET + 1))" "$AGENT_LOG" | grep -aiE "$CREDIT_PATTERN" >/dev/null || break
-        else
-            tail -c "+$((OFFSET + 1))" "$AGENT_LOG" | grep -aiE "$CREDIT_PATTERN" | grep -aiE "$CREDIT_ERROR_PATTERN" >/dev/null || break
-        fi
+        agent_credit_failure "$AGENT_EXIT" "$AGENT_LOG" "$OFFSET" || break
         reset_to_base "$ITER_BASE_COMMIT"
         restore_best_snapshots
         if (( CREDIT_LEFT <= 0 )); then
