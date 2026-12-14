@@ -8,7 +8,8 @@ SINGLE_YEAR_NOTE = 'Single-year statement: opening balances assumed to be 0.00.'
 INVESTING = frozenset({'Property, plant and equipment', 'Capital work-in-progress', 'Intangible assets',
     'Intangible assets under development', 'Investments', 'Non-current investments', 'Current investments',
     'Long-term loans and advances', 'Other non-current assets'})
-BORROWINGS = frozenset({'Long-term borrowings', 'Short-term borrowings', 'Loans from partners', 'Other long-term liabilities'})
+BORROWINGS = frozenset({'Long-term borrowings', 'Short-term borrowings', 'Secured loans', 'Unsecured loans',
+                        'Loans from partners', 'Other long-term liabilities'})
 DEFERRED = frozenset({'Deferred tax assets (net)', 'Deferred tax liabilities (net)'})
 
 
@@ -40,7 +41,7 @@ def leaves(node):
 
 
 def tax(label):
-    return bool(re.search(r'current tax|income[ -]?tax|taxation|tax expense|provision for tax|advance tax|\bTDS\b', label, re.I))
+    return bool(re.search(r'^tax credit$|current tax|income[ -]?tax|taxation|tax expense|provision for tax|advance tax|\bTDS\b', label, re.I))
 
 
 def depreciation(label):

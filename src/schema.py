@@ -58,7 +58,11 @@ BALANCE_SHEET_HEADS = MappingProxyType({
         "Other current assets",
     ),
     "npo": ("Capital fund", "Earmarked funds", *_BUSINESS_HEADS),
-    "llp": ("Contribution", "Current Account", "Loans from partners", *_BUSINESS_HEADS),
+    "llp": (
+        "Contribution", "Current Account", "Reserves and surplus", "Loans from partners",
+        "Secured loans", "Unsecured loans", "Current liabilities", "Current liabilities and provisions",
+        "Deferred tax liabilities (net)", *_BUSINESS_HEADS, "Deferred tax assets (net)",
+    ),
     "partnership": (
         "Partners' capital accounts",
         "Partners' current accounts",
@@ -92,6 +96,8 @@ _ACCOUNT_SUFFIX = re.compile(r"\s*(?:\ba\s*/\s*c\.?|\baccounts?|\bacct\.?)\s*$",
 
 def normalized_ledger_name(name: str, *, strip_schedule: bool = False) -> str:
     """Casefold a ledger label and drop a trailing account/a-c suffix."""
+    if strip_schedule:
+        name = re.sub(r"(?i)[-(]?\s*\bschedule\s+\d+\)?\s*$", "", name)
     trimmed = _ACCOUNT_SUFFIX.sub("", name)
     label = " ".join(re.sub(r"[^a-z0-9]+", " ", trimmed.casefold()).split())
     return re.sub(r" schedule [0-9]+$", "", label) if strip_schedule else label
@@ -116,9 +122,13 @@ _TAX_CHARGE = re.compile(
 
 def statutory_expense_subhead(label: str) -> str | None:
     """Recognise reversible P&L phrases within normalized captions."""
-    if _INVENTORY_CHANGE.search(label):
+    if _INVENTORY_CHANGE.search(label) or re.fullmatch(
+        r"(?:stock|inventory) changes?|changes? in stocks?", label
+    ):
         return "Trading"
-    if _TAX_CHARGE.search(label):
+    if _TAX_CHARGE.search(label) or re.fullmatch(
+        r"(?:current|income) tax(?: (?:credits?|benefits?|write ?back|reversal))?|tax credit", label
+    ):
         return "General"
     return None
 
@@ -131,6 +141,12 @@ def trading_return_head(name: str) -> str | None:
     if re.fullmatch(r"purchases? returns?|returns? outwards?", label):
         return "Expenses"
     return None
+
+
+def accumulated_depreciation(name: str) -> bool:
+    return normalized_ledger_name(name, strip_schedule=True) in {
+        "accumulated depreciation", "accumulated depreciation on fixed assets",
+    }
 
 
 def permits_reverse_balance(head: str, name: str) -> bool:

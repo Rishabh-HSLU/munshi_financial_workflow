@@ -11,7 +11,7 @@ from typing import Literal
 
 from src.schema import (ACCUMULATED_LOSSES, BALANCE_SHEET_HEADS, NPO_CAPITAL_LABELS,
                         MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
-                        approved_heads, approved_mapping_heads, normalized_ledger_name,
+                        accumulated_depreciation, approved_heads, approved_mapping_heads, normalized_ledger_name,
                         permits_reverse_balance, statutory_expense_subhead, trading_return_head)
 
 from .gateway import (AIGatewayError, AIResponse, active_call_policy, call_ai,
@@ -276,6 +276,64 @@ _F6_KEYWORD_HEADS: Mapping[str, tuple[tuple[str, ...], str]] = MappingProxyType(
     "drawings": (("Partners' drawings", "Proprietor's drawings"), "General"),
 })
 
+# Security and maturity describe different loan attributes. Do not infer one
+# from the other, or treat an unqualified current account as partner equity.
+_LLP_HEADS = MappingProxyType({
+    "partner capital": "Contribution",
+    "partner contribution": "Contribution",
+    "partner contributions": "Contribution",
+    "partner capital contribution": "Contribution",
+    "capital contribution": "Contribution",
+    "contribution from partner": "Contribution",
+    "contribution by partner": "Contribution",
+    "partner current": "Current Account",
+    "retained earnings": "Reserves and surplus",
+    "accumulated profits": "Reserves and surplus",
+    "profit loss": "Reserves and surplus",
+    "profit loss balance": "Reserves and surplus",
+    "secured loan": "Secured loans",
+    "unsecured loan": "Unsecured loans",
+    "other current liabilities": "Current liabilities",
+    "provision for tax": "Provisions",
+    "provision for taxation": "Provisions",
+    "provision for income tax": "Provisions",
+    "fixed assets": "Property, plant and equipment",
+    "tangible fixed assets": "Property, plant and equipment",
+    "cash bank": "Cash and cash equivalents",
+    "cash bank balances": "Cash and cash equivalents",
+    "cash bank balance": "Cash and cash equivalents",
+    "deferred tax asset": "Deferred tax assets (net)",
+    "deferred tax assets": "Deferred tax assets (net)",
+    "deferred tax liability": "Deferred tax liabilities (net)",
+    "deferred tax liabilities": "Deferred tax liabilities (net)",
+    "revenue": "Revenue",
+    "revenue from operations": "Revenue",
+    "partner remuneration": "Expenses",
+    "remuneration paid to partner": "Expenses",
+    "remuneration to partner": "Expenses",
+    "partner interest": "Expenses",
+    "interest paid to partner": "Expenses",
+    "interest on partner loan": "Expenses",
+    "interest on partner loans": "Expenses",
+    "interest to partner": "Expenses",
+    "interest on capital": "Expenses",
+    "interest on partner capital": "Expenses",
+    "interest on partner contribution": "Expenses",
+    "interest on partner current": "Expenses",
+    "finance cost": "Expenses",
+    "finance costs": "Expenses",
+    "depreciation amortisation": "Expenses",
+    "depreciation amortization": "Expenses",
+})
+
+
+def _llp_head(label: str) -> str | None:
+    label = re.sub(r"\b(?:designated )?partners?(?: s)?\b", "partner", label)
+    # A numbered or lettered partner identifier is not a bank designation.
+    label = re.sub(r"^partner (?:[a-z]|[0-9]+) (current|capital|contribution)$", r"partner \1", label)
+    return _LLP_HEADS.get(label.replace(" and ", " "))
+
+
 # Match whole NPO labels only. Punctuation (including & and /) is already stripped.
 _NPO_HEADS = MappingProxyType({
     "loans advances": "Loans and advances",
@@ -310,6 +368,8 @@ def _sign_mismatch(head: str, context: str, name: str = "") -> bool:
     if permits_reverse_balance(head, name):
         return False
     side = _context_balance_side(context)
+    if head == "Property, plant and equipment" and accumulated_depreciation(name):
+        return side == "debit"
     if head in PROFIT_HEADS and head == trading_return_head(name):
         return side == ("credit" if head == "Revenue" else "debit")
     if side == "credit":
@@ -359,7 +419,7 @@ def _fast_path_suggestions(
     matched: dict[str, HeadSuggestion] = {}
     remaining: dict[str, str] = {}
     for name, context in ledgers.items():
-        label = normalized_ledger_name(name, strip_schedule=entity_type == "npo")
+        label = normalized_ledger_name(name, strip_schedule=entity_type in {"llp", "npo"})
         entry = _F6_KEYWORD_HEADS.get(label)
         return_head = trading_return_head(name)
         if return_head:
@@ -367,6 +427,12 @@ def _fast_path_suggestions(
         expense = statutory_expense_subhead(label)
         if expense:
             entry = (("Expenses",), expense)
+        if entity_type == "llp":
+            llp_head = _llp_head(label)
+            if accumulated_depreciation(name):
+                llp_head = "Property, plant and equipment"
+            if llp_head:
+                entry = ((llp_head,), "Trading" if llp_head == "Revenue" else "General")
         if entity_type == "npo":
             npo_head = _NPO_HEADS.get(label.replace(" and ", " "))
             if _DESIGNATED_FUND.fullmatch(label) and _context_balance_side(context) == "credit":
@@ -648,6 +714,14 @@ def _suggest_chunk(
                 partial=dict(suggestions), missing=missing,
             )
 
+    llp_rules = (
+        "For LLPs use Contribution for partner capital, Current Account for partner current balances "
+        "(either side), and Reserves and surplus for retained results including losses. "
+        "Use Secured loans or Unsecured loans when security is given without maturity. "
+        "Accumulated depreciation credits Property, plant and equipment. Partner remuneration, "
+        "interest on capital and finance costs are Expenses (General). Distinguish deferred tax "
+        "assets and liabilities from P&L tax charges or credits. "
+    ) if entity_type == "llp" else ""
     _call_with_retry(
         [
             {"role": "system", "content": (
@@ -661,6 +735,7 @@ def _suggest_chunk(
                 "Accumulated losses or deficits can debit Reserves and surplus or NPO Capital fund. "
                 "Inventory increases credit Expenses (Trading) for changes in finished goods, WIP or stock-in-trade. "
                 "Tax expense write-backs and AS 22 deferred tax credits reduce Expenses (General). "
+                f"{llp_rules}"
                 "For npo, credit Capital, General and Corpus funds to Capital fund. Credit designated funds "
                 "including Asset Fund, Fixed Asset Fund and Building Fund to Earmarked funds, never Assets. "
                 "For npo entities, taxes, fees, grants, donations, and subscriptions with Credit balances are Revenue "

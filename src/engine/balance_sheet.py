@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal, Inexact, localcontext
 from typing import Literal, Protocol
 
-from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, approved_heads,
+from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, accumulated_depreciation, approved_heads,
                         approved_mapping_heads, permits_reverse_balance, trading_return_head)
 
 from .entity import EntityDetection, detect_entity
@@ -24,7 +24,7 @@ EQUITY_HEADS = {
         "Share application money pending allotment",
     ),
     "npo": ("Capital fund", "Earmarked funds"),
-    "llp": ("Contribution", "Current Account"),
+    "llp": ("Contribution", "Current Account", "Reserves and surplus"),
     "partnership": ("Partners' capital accounts", "Partners' current accounts"),
     "proprietorship": ("Proprietor's capital",),
 }
@@ -284,8 +284,6 @@ def _compile(
     pending = []
     warnings = []
     reasons = list(report.final_ready_reasons)
-    if missing_partners:
-        reasons.append("Partner terms require CA review: supply ratios totaling exactly 100%")
     if not report.is_final_ready and not reasons:
         reasons.append("F4 suspense quarantine")
     for line in report.normalized_lines:
@@ -319,7 +317,9 @@ def _compile(
         if mapping.head not in buckets or not mapping.sub_head.strip():
             raise ValueError(f"Invalid taxonomy mapping for {name!r}: {mapping}")
         head = DRAWINGS_TARGETS.get(mapping.head, mapping.head)
-        is_contra = mapping.is_contra or mapping.head in DRAWINGS_TARGETS
+        is_contra = mapping.is_contra or mapping.head in DRAWINGS_TARGETS or (
+            head == ASSET_START and accumulated_depreciation(name)
+        )
         if mapping.head == "Partners' drawings" and not missing_partners and mapping.sub_head not in partners:
             raise ValueError(f"Drawings ledger {name!r} requires a valid partner sub-head")
         debit_normal = head in assets or head == "Expenses"
@@ -338,6 +338,10 @@ def _compile(
                                 net if plug.period == "PY" else zero.py)
         pending.append(LedgerDetail(plug.label, amounts, plug, quarantine_reason="F4 suspense plug"))
         reasons.append(f"{plug.period}: F4 suspense plug")
+    # A classified LLP draft can retain the result without allocating it.
+    # Final compilation still validates explicit partner ratios above.
+    if missing_partners and (entity_type == "partnership" or pending):
+        reasons.append("Partner terms require CA review: supply ratios totaling exactly 100%")
     if reasons and mode == "final":
         raise ValueError("Balance Sheet blocked: " + "; ".join(reasons))
 
@@ -359,7 +363,7 @@ def _compile(
         appropriation = allocation if entity_type == "partnership" else None
     else:
         target = {"company_schedule_iii": "Reserves and surplus", "npo": "Capital fund",
-                  "llp": "Current Account", "partnership": "Partners' current accounts"}.get(entity_type, "Proprietor's capital")
+                  "llp": "Reserves and surplus", "partnership": "Partners' current accounts"}.get(entity_type, "Proprietor's capital")
         buckets[target].setdefault("Current statement result", []).append(LedgerDetail("Net profit or loss", profit))
 
     sections = tuple(_node(label, (build_head(head) for head in section_heads), zero)
