@@ -351,6 +351,13 @@ def _fast_path_suggestions(
 ) -> tuple[dict[str, HeadSuggestion], dict[str, str]]:
     """Resolve obvious ledger heads at INR 0; route sign-mismatched ledgers to AI/CA review."""
     allowed_heads = approved_mapping_heads(entity_type)
+    # Match the entity's own statement captions, including "&" in place of "and".
+    # A current account may be a bank account, and drawings need partner details.
+    captions = {
+        normalized_ledger_name(head).replace(" and ", " "): head
+        for head in approved_heads(entity_type)
+        if head not in {"Current Account", "Partners' drawings"}
+    }
     matched: dict[str, HeadSuggestion] = {}
     remaining: dict[str, str] = {}
     for name, context in ledgers.items():
@@ -368,6 +375,10 @@ def _fast_path_suggestions(
                 npo_head = "Earmarked funds"
             if npo_head:
                 entry = ((npo_head,), "General")
+        if entry is None:
+            caption = captions.get(label.replace(" and ", " "))
+            if caption:
+                entry = ((caption,), "General")
         head = next((candidate for candidate in entry[0] if candidate in allowed_heads), None) if entry else None
         if head is None or _sign_mismatch(head, context, name):
             remaining[name] = context
