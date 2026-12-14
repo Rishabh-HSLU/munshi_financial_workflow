@@ -12,7 +12,7 @@ from typing import Literal
 from src.schema import (ACCUMULATED_LOSSES, BALANCE_SHEET_HEADS, NPO_CAPITAL_LABELS,
                         MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, PROFIT_SUB_HEADS,
                         approved_heads, approved_mapping_heads, normalized_ledger_name,
-                        permits_reverse_balance, statutory_expense_subhead)
+                        permits_reverse_balance, statutory_expense_subhead, trading_return_head)
 
 from .gateway import (AIGatewayError, AIResponse, active_call_policy, call_ai,
                       rejected_completion)
@@ -310,6 +310,8 @@ def _sign_mismatch(head: str, context: str, name: str = "") -> bool:
     if permits_reverse_balance(head, name):
         return False
     side = _context_balance_side(context)
+    if head in PROFIT_HEADS and head == trading_return_head(name):
+        return side == ("credit" if head == "Revenue" else "debit")
     if side == "credit":
         return head in _DEBIT_NORMAL_HEADS
     return side == "debit" and head not in _DEBIT_NORMAL_HEADS and head not in {
@@ -354,6 +356,9 @@ def _fast_path_suggestions(
     for name, context in ledgers.items():
         label = normalized_ledger_name(name, strip_schedule=entity_type == "npo")
         entry = _F6_KEYWORD_HEADS.get(label)
+        return_head = trading_return_head(name)
+        if return_head:
+            entry = ((return_head,), "Trading")
         expense = statutory_expense_subhead(label)
         if expense:
             entry = (("Expenses",), expense)

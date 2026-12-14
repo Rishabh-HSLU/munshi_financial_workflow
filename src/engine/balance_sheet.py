@@ -7,7 +7,7 @@ from decimal import Decimal, Inexact, localcontext
 from typing import Literal, Protocol
 
 from src.schema import (MAPPING_REVIEW_THRESHOLD, PROFIT_HEADS, approved_heads,
-                        approved_mapping_heads, permits_reverse_balance)
+                        approved_mapping_heads, permits_reverse_balance, trading_return_head)
 
 from .entity import EntityDetection, detect_entity
 from .cash_flow import CashFlow, build_cash_flow
@@ -297,7 +297,10 @@ def _compile(
         suggestion = by_name.get(name)
         mapping = mappings.get(name)
         if mapping is None and suggestion is not None and suggestion.head is not None:
-            mapping = LedgerMapping(suggestion.head, suggestion.sub_head)
+            mapping = LedgerMapping(
+                suggestion.head, suggestion.sub_head,
+                is_contra=suggestion.head == trading_return_head(name),
+            )
         reason = None
         if name.strip().casefold() == "suspense a/c":
             reason = "F4 suspense quarantine"

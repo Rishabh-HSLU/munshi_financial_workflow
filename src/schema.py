@@ -122,6 +122,16 @@ def statutory_expense_subhead(label: str) -> str | None:
     return None
 
 
+def trading_return_head(name: str) -> str | None:
+    """Identify explicit trading returns that reduce sales or purchases."""
+    label = normalized_ledger_name(name)
+    if re.fullmatch(r"sales? returns?|returns? inwards?", label):
+        return "Revenue"
+    if re.fullmatch(r"purchases? returns?|returns? outwards?", label):
+        return "Expenses"
+    return None
+
+
 def permits_reverse_balance(head: str, name: str) -> bool:
     """Only accumulated results and specific P&L charges may reverse normal signs."""
     if head == "Reserves and surplus":
