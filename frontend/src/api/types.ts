@@ -55,19 +55,19 @@ export interface PartnerTerms {
   interest_on_drawings?: { cy: string; py?: string | null };
 }
 
-export interface AdjustmentLine {
+export interface JournalLine {
   account_name: string;
   debit: string;
   credit: string;
-  source_doc_id: string;
-  timestamp: string;
+  period?: 'CY';
 }
 
 export interface Adjustment {
   adjustment_id: string;
   adjustment_type: AdjustmentType;
+  source: 'human' | 'ai_suggested';
   purpose: string;
-  lines: AdjustmentLine[];
+  lines: JournalLine[];
 }
 
 export interface EntitySchemaInfo {
@@ -108,23 +108,22 @@ export interface AuditWarning {
   source_doc_id: string;
 }
 
-export interface CashFlowLine {
-  label: string;
-  amounts: PeriodAmounts;
-}
-
-export interface CashFlowSection {
-  name: string;
-  lines: CashFlowLine[];
-  total: PeriodAmounts;
-}
-
 export interface CashFlowStatement {
-  sections: CashFlowSection[];
-  net_change: PeriodAmounts;
-  opening_cash: PeriodAmounts;
-  closing_cash: PeriodAmounts;
-  single_year_note?: string | null;
+  profit_before_tax: string;
+  non_cash_adjustments: string;
+  working_capital_changes: string;
+  tax_paid: string;
+  operating: string;
+  investing: string;
+  financing: string;
+  net_change: string;
+  opening_cash: string;
+  closing_cash: string;
+  note: string;
+  is_reconciled: boolean;
+  review_reason?: string;
+  interest_paid?: string;
+  investment_income_received?: string;
 }
 
 export interface CompiledBalanceSheet {
@@ -142,8 +141,9 @@ export interface CompiledBalanceSheet {
   final_ready_reasons: string[];
   total_assets: PeriodAmounts;
   total_equity_and_liabilities: PeriodAmounts;
+  balance_difference: PeriodAmounts;
+  partner_ratios?: Array<[string, string]>;
   cash_flow?: CashFlowStatement | null;
-  notes?: Record<string, StatementNode[]> | StatementNode[] | null;
 }
 
 export interface ReviewDraftRow {
@@ -176,13 +176,8 @@ export interface ReconciliationException {
   code: string;
   amount_diff: string;
   narration: string;
-  party?: string | null;
-  gstin?: string | null;
-  tan?: string | null;
-  section?: string | null;
-  invoice_no?: string | null;
-  due_date?: string | null;
-  statement_seq?: number | null;
+  requires_ca_triage?: boolean;
+  metadata?: Record<string, string>;
 }
 
 export interface AuditQueryItem extends ReconciliationException {
@@ -190,10 +185,8 @@ export interface AuditQueryItem extends ReconciliationException {
   pattern_group_key: string;
   suggested_head: string;
   confidence: 'low' | 'medium' | 'high';
-  explanation: string;
+  rationale: string;
   client_query_text: string;
-  counter_account?: string;
-  head_side?: 'dr' | 'cr';
   auto_post_allowed: boolean;
   gateway_unavailable?: boolean;
 }
