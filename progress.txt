@@ -1,4 +1,6 @@
-# Current State (2026-12-13)
+# Current State (2026-12-14)
+
+- **Warm-Stone UI (deterministic)** — Start, flagged review and statements now show one step at a time. Chrome verified sample review, sign-off totals, shortcuts, conditional WhatsApp drawer and direct clean upload. All seven stress traces had zero banned terms in visible text. The original rejection remains available for support. Standalone legibility passed with structured mock mappings. Probe 22/22 and full gate exit 0 with 523 tests, GUI contract, Ruff, statutory 14a/14b and output hygiene green. Mock F11 unchanged at 6/8 with two fixture contract errors. ₹0 offline. No commit.
 
 - **Stage 00 UI integration (hybrid)** — Compared browser-side orchestration with a stateless server close. Selected the server path so every submission rechecks the evidence. All five samples reject partial review and balance after confirmation. New Chrome CDP coverage went from zero to one complete Door 2 flow, including raw JSON upload, keyboard review, eight schedules, validated FY opening, six CMA sheets and PDF/Excel exports at ₹0. Moving the JSON picker after Door 1 restored UI stress from 5/7 to 7/7. Probe passed 22/22. Full gate stopped at the pre-existing 11-commit checkpoint gap (limit 10). Remaining checks run separately. All 523 tests passed, statutory 14a and 14b passed, GUI and doc sensors passed. Mock F11 remained 6/8 with two known fixture contract errors. Left uncommitted as requested.
 

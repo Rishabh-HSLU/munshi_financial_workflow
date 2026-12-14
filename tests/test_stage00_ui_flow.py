@@ -115,14 +115,25 @@ class BooksFlow(TestCase):
                 cdp.call("Input.dispatchKeyEvent", dict(type=event, key=name, windowsVirtualKeyCode=code,
                                                         modifiers=modifiers, code="Enter" if code == 13 else "KeyQ"))
 
+        def check_labels(*labels):
+            text = cdp.js("document.body.innerText")
+            self.assertNotRegex(text, r"(?i)\b(?:422|triage|cockpit|stage 00|json)\b")
+            for label in labels:
+                self.assertIn(label, text)
+
         click("#booksDoor")
+        check_labels("Upload Trial Balance", "Close Raw Books", "Try Sample Client")
         click("#booksSample")
         cdp.wait('document.activeElement.matches(".triage-ledger-input")', timeout=8)
+        check_labels("Needs Your Review", "2 items · ₹5,500.00 waiting for your sign-off")
+        self.assertNotIn("WhatsApp Client Questions", cdp.js("document.body.innerText"))
         key("Enter", 13)
         self.assertIn("26AS", cdp.js('document.activeElement.closest("tr").innerText'))
         key("q", 81, 1)
+        check_labels("WhatsApp Client Questions", "1 item · ₹500.00 waiting for your sign-off")
         click("#triageConfirmPostBtn")
         cdp.wait('document.querySelector(".tally-bar")?.innerText.includes("Diff ₹0.00")', timeout=8)
+        check_labels("Balance Sheet", "Profit & Loss", "Cash Flow", "AS Schedules", "Bank Loan (CMA)")
         self.assertIn("Balance Sheet", cdp.js('document.querySelector(".doc-title").innerText'))
         click('[data-right-tab="pl"]')
         self.assertIn("Profit and Loss", cdp.js('document.querySelector(".doc-title").innerText'))

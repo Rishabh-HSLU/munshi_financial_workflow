@@ -15,6 +15,7 @@
   };
 
   const state = {
+    booksMode: false,
     view: "dashboard", // 'dashboard' | 'workspace' | 'triage'
     splitPct: 41,
     filterStatus: "all",
@@ -89,6 +90,12 @@
 
   function caWording(text, names = []) {
     const clean = t => t
+      .replace(/AI PDF extraction returned invalid JSON.*/gi, "Could not read the trial balance. Try a clearer PDF or an Excel file.")
+      .replace(/\bJSON\b/gi, "file format")
+      .replace(/\bHTTP\s*422\b|\b422 Unprocessable (?:Entity|Content)\b/gi, "Check the entries")
+      .replace(/\bStage 00\b/gi, "Books")
+      .replace(/\btriage(?: cockpit)?\b/gi, "review")
+      .replace(/\bcockpit\b/gi, "workspace")
       .replace(/\bF6\b/gi, "Suggestion")
       .replace(/deterministic compiler/gi, "statement checks")
       .replace(/quarantine/gi, "pending review")
@@ -180,7 +187,7 @@
     const box = document.getElementById("toastContainer");
     const el = document.createElement("div");
     el.className = `toast ${tone}`;
-    el.textContent = msg;
+    el.textContent = caWording(msg);
     box.append(el);
     setTimeout(() => el.remove(), 3400);
   }
@@ -469,7 +476,8 @@
         entityType: "proprietorship",
         status: isCaReview ? "ca_review" : "blocked",
         hardIntegrityBlock: Boolean(isHardBlock),
-        blockReason: draft?.plain_english_summary || caWording(ingested.error),
+        blockReason: caWording(draft?.plain_english_summary || ingested.error),
+        uploadError: ingested.error,
         blockDiff: draft?.diff != null ? String(draft.diff) : (pair ? exactDiff(pair[0], pair[1]) : null),
         reviewDraft: draft,
         reviewRows: isCaReview ? draft.rows.map(r => ({
@@ -606,7 +614,7 @@
             <span style="font-size:11px;color:#78716c;">${g.items.length} file</span>
           </div>
         `).join(""),
-        "Split into separate pipelines",
+        "Separate companies",
         () => resolveConflictSplit(box.id)
       );
       return;
@@ -631,7 +639,7 @@
     for (const g of groups) {
       for (const item of g.items) await launchJobFromIngest(item);
     }
-    showToast(`Split into ${groups.length} separate company pipelines.`, "emerald");
+    showToast(`Split into ${groups.length} companies.`, "emerald");
   }
 
   async function resolveConflictKeep(boxId, keepIdx) {
@@ -643,7 +651,7 @@
     render();
     if (chosen) {
       for (const item of chosen.items) await launchJobFromIngest(item);
-      showToast(`Kept ${chosen.name} and started pipeline.`, "emerald");
+      showToast(`Kept ${chosen.name} for review.`, "emerald");
     }
   }
 
@@ -694,6 +702,7 @@
       state.triage.postedResult = data.triage;
       state.triage.books = null;
       state.triage.closed = true;
+      state.triage.jobId = job.id;
     }
     render();
   }
@@ -724,7 +733,7 @@
       return `<tr><td>${esc(label)}</td><td class="num-col mono-num">${value == null || typeof value === "object" ? "—" : esc(value)}</td></tr>`;
     }
     return `<div class="paper-sheet books-paper"><h2>AS Schedules · ₹</h2>
-      <button id="downloadSnapshot" class="btn btn-primary">Download FY t+1 Snapshot</button>
+      <button id="downloadSnapshot" class="btn btn-primary">Download next year’s opening balances</button>
       ${notice}${data.triage.client_queries ? `<p>Pending client queries<br>${esc(data.triage.client_queries)}</p>` : ""}
       ${Object.entries(data.schedules).map(([key, schedule]) => `
         <h3 data-schedule="${esc(key)}">${esc(key)} · ${names[key]}</h3>
@@ -734,6 +743,8 @@
   function bindBooks() {
     const sample = document.getElementById("booksSample");
     if (sample) {
+      document.getElementById("trialDoor").onclick = () => { state.booksMode = false; render(); };
+      document.getElementById("booksDoor").onclick = () => { state.booksMode = true; render(); };
       const file = document.getElementById("booksUpload");
       const entity = document.getElementById("booksEntity");
       async function load(upload) {
@@ -745,7 +756,7 @@
           if (payload.books?.entity !== expected) throw new Error("Choose the entity type shown in the books file.");
           await closeBooks(payload);
         } catch (err) {
-          showToast(err.message, "amber");
+          showToast(err instanceof SyntaxError ? "Please upload a completed books template." : err.message, "amber");
         } finally {
           file.value = "";
           file.disabled = sample.disabled = entity.disabled = false;
@@ -805,7 +816,7 @@
             ${box.conflict.companies.map(c => `${esc(c.name)} (${c.items.length})`).join(" · ")}
           </div>
           <div class="conflict-actions">
-            <button type="button" class="btn btn-primary btn-xs" data-conflict-split="${box.id}">Split into pipelines</button>
+            <button type="button" class="btn btn-primary btn-xs" data-conflict-split="${box.id}">Separate companies</button>
             ${box.conflict.companies.map((c, cIdx) => `
               <button type="button" class="btn btn-outline btn-xs" data-conflict-keep="${box.id}" data-keep-idx="${cIdx}">Keep ${esc(c.shortName)}</button>
             `).join("")}
@@ -820,7 +831,7 @@
             <div class="drop-box-row">
               <div class="drop-box-left">
                 <span class="box-idx mono-num">${String(idx + 1).padStart(2, "0")}</span>
-                <span class="box-label">${esc(box.label)} — ${box.loading ? "Ingesting Trial Balance..." : "drop Trial Balance files"}</span>
+                <span class="box-label">${esc(box.label)} — ${box.loading ? "Reading Trial Balance…" : "drop Trial Balance files"}</span>
                 <span class="box-hint">XLSX · XLS · PDF</span>
               </div>
               <div class="drop-box-right">
@@ -856,7 +867,7 @@
       const actionBtn = job.status === "blocked"
         ? `<button type="button" class="btn btn-danger-outline btn-xs" data-action="inspect-blocked" data-job-id="${job.id}">Details</button>`
         : job.status === "ca_review"
-          ? `<button type="button" class="btn btn-primary btn-xs" data-action="open-job" data-job-id="${job.id}">Fix &amp; Compile</button>`
+          ? `<button type="button" class="btn btn-primary btn-xs" data-action="open-job" data-job-id="${job.id}">Review entries</button>`
           : `<button type="button" class="btn btn-outline btn-xs" data-action="open-job" data-job-id="${job.id}">Open</button>`;
 
       return `
@@ -878,28 +889,34 @@
 
     return `
       <div class="page1-wrap">
-        <div class="page-header">
-          <h1 class="page-title">Clients</h1>
-          <div class="header-actions">
-            <button id="addUploadBoxBtn" type="button" class="btn btn-outline">+ Add company</button>
-            <button id="exportReadyBtn" type="button" class="btn btn-primary" ${readyCount === 0 ? "disabled" : ""}>Export ready (${readyCount})</button>
+        <h1 class="page-title">Start</h1>
+        <div class="start-modes">
+          <div class="seg-switch">
+            <button id="trialDoor" type="button" class="${state.booksMode ? "" : "active"}" aria-pressed="${!state.booksMode}">Upload Trial Balance</button>
+            <button id="booksDoor" type="button" class="${state.booksMode ? "active" : ""}" aria-pressed="${state.booksMode}">Close Raw Books</button>
           </div>
+          <button class="btn btn-ghost" id="booksSample">Try Sample Client</button>
         </div>
-
-        <div class="boxes-stack">${boxesHtml}</div>
-        <details class="card books-door">
-          <summary id="booksDoor">Close Books (Skip Tally)</summary>
+        <section ${state.booksMode ? "hidden" : ""}>
+          <div class="boxes-stack">${boxesHtml}</div>
+          <button id="addUploadBoxBtn" type="button" class="btn btn-ghost">+ Add company</button>
+        </section>
+        <section class="card books-door" ${state.booksMode ? "" : "hidden"}>
+          <p>Choose the entity type and upload your completed books template.</p>
           <div class="books-controls">
             <select id="booksEntity" class="input" aria-label="Books entity type">
               ${ENTITIES.map(e => `<option value="${e.id}">${esc(e.label)}</option>`).join("")}
             </select>
-            <button class="btn btn-outline" id="browseBooks">Upload raw books (JSON)</button>
+            <button class="btn btn-primary" id="browseBooks">Upload books</button>
             <button class="btn btn-subtle" id="booksTemplate">Download template</button>
-            <button class="btn btn-primary" id="booksSample">Load Sample Indian CA Case</button>
           </div>
-        </details>
+        </section>
 
-        <div class="card">
+        <div class="page-header" ${total ? "" : "hidden"}>
+          <h2>Clients</h2>
+          <button id="exportReadyBtn" type="button" class="btn btn-outline" ${readyCount === 0 ? "disabled" : ""}>Export ready (${readyCount})</button>
+        </div>
+        <div class="card" ${total ? "" : "hidden"}>
           <div class="table-toolbar">
             <div class="tab-strip">
               ${[
@@ -932,7 +949,7 @@
                 </tr>
               </thead>
               <tbody>
-                ${rowsHtml || `<tr><td colspan="6" class="empty-state">${total === 0 ? "Drop a Trial Balance (.xlsx, .xls, or .pdf) into Company 1 above to start a pipeline." : "No clients match this filter."}</td></tr>`}
+                ${rowsHtml || `<tr><td colspan="6" class="empty-state">${"No clients match this filter."}</td></tr>`}
               </tbody>
             </table>
           </div>
@@ -1007,6 +1024,13 @@
   }
   function updateCaReviewTotalsBar(job) {
     const t = computeCaReviewTotals(job.reviewRows || []);
+    const summary = document.getElementById("pdfReviewSummary");
+    if (summary) {
+      const flagged = job.reviewRows.filter(row => row.flagged);
+      const rows = flagged.length ? flagged : job.reviewRows;
+      summary.textContent = t.valid ? reviewSummary(rows.length,
+        exactSumDecimals(rows.flatMap(row => [row.debit, row.credit]).map(v => String(v).replaceAll(",", "")))) : "Check the highlighted amounts";
+    }
     const bar = document.getElementById("caReviewTotalsBar");
     const btn = document.getElementById("confirmCaReviewBtn");
     if (bar) {
@@ -1083,7 +1107,7 @@
         <td><button type="button" class="ca-pg-chip" data-ca-jump-page="${r.page_number || 1}">p.${r.page_number || 1}</button></td>
         <td>
           <input type="text" class="ca-rev-input ca-rev-name" data-ca-idx="${idx}" data-ca-field="account_name" value="${esc(r.account_name)}" />
-          ${r.flag_reason ? `<div class="ca-rev-note">${esc(r.flag_reason)}</div>` : ""}
+          ${r.flag_reason ? `<div class="ca-rev-note">${esc(caWording(r.flag_reason))}</div>` : ""}
         </td>
         <td class="text-right"><input type="text" class="ca-rev-input ca-rev-num mono-num" data-ca-idx="${idx}" data-ca-field="debit" value="${esc(r.debit)}" /></td>
         <td class="text-right"><input type="text" class="ca-rev-input ca-rev-num mono-num" data-ca-idx="${idx}" data-ca-field="credit" value="${esc(r.credit)}" /></td>
@@ -1093,20 +1117,22 @@
 
     const pdfSrc = job.sourcePdfUrl ? `${job.sourcePdfUrl}#page=${job.reviewPage || 1}&navpanes=0&view=FitH` : "";
     return `
-      <div class="workspace-shell">
-        <div class="ws-header">
+      <div class="workspace-shell ws-wrap">
+        <div class="ws-header ws-topbar">
           <div class="ws-header-left">
             <button id="backToDashboardBtn" type="button" class="btn btn-subtle btn-xs">← Clients</button>
             <div>
-              <div class="ws-title">${esc(job.clientName)} <span class="ca-review-badge">CA PDF Review</span></div>
-              <div class="ws-sub">${esc(job.fileName)} · ${esc(draft?.plain_english_summary || "Fix highlighted rows so Dr equals Cr exactly.")}</div>
+              <div class="ws-title">Needs Your Review</div>
+              <div id="pdfReviewSummary"></div>
+              <div class="ws-sub">CA PDF Review · ${esc(job.clientName)}</div>
+              <div class="ws-sub">${esc(job.fileName)} · ${esc(caWording(draft?.plain_english_summary || "Check the highlighted rows so debits equal credits."))}</div>
             </div>
           </div>
           <div class="ws-header-right">
             <button id="confirmCaReviewBtn" type="button" class="btn btn-primary" ${t.balanced ? "" : "disabled"}>Confirm &amp; Compile</button>
           </div>
         </div>
-        <div id="workspaceSplit" class="workspace-split" style="--left-pct:${state.splitPct || 48}%;">
+        <div id="workspaceSplit" class="workspace-split ws-split" style="--left-pct:${state.splitPct || 48}%;">
           <section class="ws-left ca-rev-left">
             <div id="caReviewTotalsBar" class="ca-rev-totals"></div>
             ${flagPills ? `<div class="ca-rev-flags">${flagPills}</div>` : ""}
@@ -1212,7 +1238,7 @@
       return `
         <div class="page1-wrap">
           <div class="card empty-state">
-            No client pipeline is open yet.
+            Choose a client to begin.
             <div style="margin-top:12px;"><button id="backToDashboardBtn" type="button" class="btn btn-primary">← Go to Clients</button></div>
           </div>
         </div>
@@ -1475,7 +1501,7 @@
               </div>
               ${showPartners ? `
                 <div>
-                  <label class="field-label" for="setPartners">Partner terms JSON</label>
+                  <label class="field-label" for="setPartners">Partner terms</label>
                   <textarea id="setPartners" class="textarea mono-num" rows="4">${esc(JSON.stringify(job.partners, null, 2))}</textarea>
                 </div>
               ` : ""}
@@ -1834,13 +1860,14 @@
               <div class="seg-switch">
                 <button type="button" class="${state.rightTab === "bs" ? "active" : ""}" data-right-tab="bs">Balance Sheet</button>
                 <button type="button" class="${state.rightTab === "pl" ? "active" : ""}" data-right-tab="pl">Profit &amp; Loss</button>
-                ${stmt?.appropriation ? `<button type="button" class="${state.rightTab === "appropriation" ? "active" : ""}" data-right-tab="appropriation">Appropriation</button>` : ""}
                 <button type="button" class="${state.rightTab === "cf" ? "active" : ""}" data-right-tab="cf">Cash Flow</button>
-                <button type="button" class="${state.rightTab === "notes" ? "active" : ""}" data-right-tab="notes">Notes</button>
-                <button type="button" class="${state.rightTab === "pdf" ? "active" : ""}" data-right-tab="pdf">PDF</button>
                 ${job.books ? `
                   <button type="button" class="${state.rightTab === "schedules" ? "active" : ""}" data-right-tab="schedules">AS Schedules</button>
                   <button type="button" class="${state.rightTab === "cma" ? "active" : ""}" data-right-tab="cma">Bank Loan (CMA)</button>` : ""}
+                ${job.books ? '</div><div class="seg-switch">' : ""}
+                ${stmt?.appropriation ? `<button type="button" class="${state.rightTab === "appropriation" ? "active" : ""}" data-right-tab="appropriation">Appropriation</button>` : ""}
+                <button type="button" class="${state.rightTab === "notes" ? "active" : ""}" data-right-tab="notes">Notes</button>
+                <button type="button" class="${state.rightTab === "pdf" ? "active" : ""}" data-right-tab="pdf">PDF</button>
               </div>
               <div class="seg-switch">
                 <button type="button" class="${state.unitMode === "rupees" ? "active" : ""}" data-unit-mode="rupees">₹ Exact</button>
@@ -1898,7 +1925,7 @@
         head: rowEdit.head,
         counterAccount: rowEdit.counter_account || triageCounterAccount(item.source),
         headSide: rowEdit.head_side || triageHeadSide(item.amount_diff),
-        purpose: rowEdit.purpose || `CA triage: ${item.narration}`,
+        purpose: rowEdit.purpose || `CA approval · ${item.narration}`,
       };
     }
     if (!rowEdit && batchEdit?.head) {
@@ -1908,7 +1935,7 @@
         head: batchEdit.head,
         counterAccount: batchEdit.counter_account || triageCounterAccount(item.source),
         headSide: batchEdit.head_side || triageHeadSide(item.amount_diff),
-        purpose: batchEdit.purpose || `CA batch triage: ${item.narration}`,
+        purpose: batchEdit.purpose || `Batch approval · ${item.narration}`,
       };
     }
     return {
@@ -1959,6 +1986,7 @@
     }
 
     return {
+      unresolvedCount: unresolvedValues.length,
       totalUnresolvedInr: exactSumDecimals(unresolvedValues),
       stagedCount,
       approvedCount,
@@ -2005,16 +2033,21 @@
       Boolean(state.triage.books && metrics.stagedCount < state.triage.exceptions.length);
   }
 
+  function reviewStatus(status) {
+    return status === "staged" ? "Approved" : status === "parked" ? "Question parked" : "Pending";
+  }
+
+  function reviewSummary(count, amount) {
+    return `${count} ${count === 1 ? "item" : "items"} · ₹${formatIndianNumber(amount, 2)} waiting for your sign-off`;
+  }
+
   function refreshTriageLiveChrome() {
     const m = computeTriageMetrics();
     const counterEl = document.getElementById("triageUnresolvedInr");
-    if (counterEl) {
-      counterEl.textContent = `Unresolved ₹${formatIndianNumber(m.totalUnresolvedInr, 2)}`;
-      const pill = counterEl.closest(".triage-counter-pill");
-      if (pill) pill.classList.toggle("is-clear", m.totalUnresolvedInr === "0.00");
-    }
+    if (counterEl) counterEl.textContent = reviewSummary(m.unresolvedCount, m.totalUnresolvedInr);
     const stagedEl = document.getElementById("triageStagedCount");
-    if (stagedEl) stagedEl.textContent = `${m.stagedCount} staged`;
+    if (stagedEl) stagedEl.textContent = `${m.approvedCount} approved`;
+    document.getElementById("triageQueryDrawer").hidden = !m.parkedItems.length;
     const parkedEl = document.getElementById("triageParkedCount");
     if (parkedEl) parkedEl.textContent = `${m.parkedItems.length} parked`;
     const postBtn = document.getElementById("triageConfirmPostBtn");
@@ -2037,11 +2070,7 @@
       if (badge) {
         badge.classList.toggle("is-staged", eff.status === "staged");
         badge.classList.toggle("is-parked", eff.status === "parked");
-        badge.textContent = eff.status === "staged"
-          ? (eff.action === "approve_batch" ? "Batch Staged" : "Staged")
-          : eff.status === "parked"
-            ? "Parked (Query)"
-            : "Pending";
+        badge.textContent = reviewStatus(eff.status);
       }
     });
 
@@ -2081,10 +2110,10 @@
       updateCost(resp);
       const data = await resp.json().catch(() => ({}));
       if (resp.status !== 422 && !resp.ok) {
-        throw new Error(typeof data.detail === "string" ? data.detail : "Books triage request failed.");
+        throw new Error(typeof data.detail === "string" ? data.detail : "Could not load entries for review.");
       }
       if (!data.review_draft) {
-        throw new Error(typeof data.detail === "string" ? data.detail : "Missing review draft payload.");
+        throw new Error(typeof data.detail === "string" ? data.detail : "No entries available for review.");
       }
       state.triage = {
         exceptions: [...exceptions],
@@ -2111,7 +2140,7 @@
   async function applyBooksTriage() {
     const metrics = computeTriageMetrics();
     if (metrics.stagedCount === 0) {
-      showToast("Stage at least one approval or client query first.", "amber");
+      showToast("Add at least one approval or client query first.", "amber");
       return null;
     }
     state.triage.loading = true;
@@ -2141,11 +2170,11 @@
 
   function renderTriageDrawerBody(m) {
     if (!m.parkedItems.length) {
-      return `<p class="empty-note">Press <span class="triage-kbd">Alt+Q</span> on any row to park a query for the client.</p>`;
+      return "";
     }
     const listHtml = m.parkedItems.map(({ item, question }) => `
       <div class="triage-voucher-item">
-        <div><strong>${esc(item.narration)}</strong> · <span class="mono-num">₹${esc(item.amount_diff)}</span></div>
+        <div><strong>${esc(item.narration)}</strong> · <span class="mono-num">₹${formatIndianNumber(String(item.amount_diff), 2)}</span></div>
         <div style="color:var(--ink-secondary);margin-top:3px;">${esc(question)}</div>
       </div>
     `).join("");
@@ -2157,24 +2186,7 @@
   }
 
   function renderBooksTriage() {
-    if (!state.triage.draft) {
-      return `
-        <div class="triage-cockpit">
-          <div class="triage-header">
-            <div class="triage-header-left">
-              <button id="triageBackBtn" type="button" class="btn btn-subtle btn-xs">← Clients</button>
-              <div>
-                <div class="ws-title">422 Reconciliation Triage Cockpit</div>
-                <div class="ws-sub">Keyboard-first CA review for Bank/Cash, GST, 26AS/AIS, and MSME 43B(h) exceptions.</div>
-              </div>
-            </div>
-          </div>
-          <div class="empty-state">
-            No reconciliation draft loaded yet. Load books exceptions via <code>POST /api/books/triage</code> to begin CA review.
-          </div>
-        </div>
-      `;
-    }
+    if (!state.triage.draft) return renderDashboard();
 
     const m = computeTriageMetrics();
     const activeItems = state.triage.draft.tabs?.[state.triage.activeTab]?.items || [];
@@ -2192,12 +2204,9 @@
       const eff = effectiveTriageDecision(item);
       const isDr = String(item.amount_diff).startsWith("-");
       const dateLabel = item.metadata?.date || state.triage.postingDate;
-      const statusText = eff.status === "staged"
-        ? (eff.action === "approve_batch" ? "Batch Staged" : "Staged")
-        : eff.status === "parked"
-          ? "Parked (Query)"
-          : "Pending";
-      const aiHead = item.suggested_head || "MANUAL_CA_REVIEW";
+      const statusText = reviewStatus(eff.status);
+      const aiHead = item.suggested_head === "MANUAL_CA_REVIEW" ? "" : item.suggested_head;
+      const hint = aiHead ? `${state.triage.books ? "Suggested" : "AI suggestion"} · ${aiHead}` : "Choose a ledger or ask the client";
       return `
         <tr class="triage-row ${eff.status === "staged" ? "is-staged" : eff.status === "parked" ? "is-parked" : ""}"
             data-triage-row-id="${esc(item.id)}"
@@ -2205,11 +2214,11 @@
           <td>
             <div class="triage-evidence-top">
               <span class="triage-narration">${esc(item.narration)}</span>
-              <span class="triage-amount mono-num ${isDr ? "is-dr" : "is-cr"}">₹${esc(item.amount_diff)}</span>
+              <span class="triage-amount mono-num ${isDr ? "is-dr" : "is-cr"}">₹${formatIndianNumber(String(item.amount_diff), 2)}</span>
             </div>
             <div class="triage-evidence-meta">
               <span class="mono-num">${esc(dateLabel)}</span>
-              <span>${esc(item.source)} · ${esc(item.code)}</span>
+              <span>${esc(item.source)} · ${esc(item.code.replaceAll("_", " "))}</span>
               <span class="triage-status-badge ${eff.status === "staged" ? "is-staged" : eff.status === "parked" ? "is-parked" : ""}">${statusText}</span>
             </div>
           </td>
@@ -2220,11 +2229,9 @@
                    data-triage-input-id="${esc(item.id)}"
                    data-triage-row-idx="${idx}"
                    data-pattern-key="${esc(item.pattern_group_key)}"
-                   placeholder="Type ledger head or press Enter (${esc(aiHead)})"
+                   placeholder="Enter ledger head" aria-label="Ledger for ${esc(item.narration)}"
                    value="${esc(eff.head)}" />
-            <div class="triage-ai-hint">
-              ${state.triage.books ? "Review hint" : "AI hint"}: <strong>${esc(aiHead)}</strong> (${esc(item.confidence || "low")}) — ${esc(item.rationale || "")}
-            </div>
+            <div class="triage-ai-hint" title="${esc(caWording(item.rationale || hint))}">${esc(hint)}</div>
           </td>
         </tr>
       `;
@@ -2251,6 +2258,8 @@
       </section>
     ` : "";
 
+    if (state.triage.closed) return `<div class="triage-cockpit">${postedHtml}</div>`;
+
     const headsList = TRIAGE_LEDGER_HEADS.map(h => `<option value="${esc(h)}"></option>`).join("");
 
     return `
@@ -2258,60 +2267,51 @@
         <datalist id="triageLedgerHeadsList">${headsList}</datalist>
         <div class="triage-header">
           <div class="triage-header-left">
-            <button id="triageBackBtn" type="button" class="btn btn-subtle btn-xs">← Clients</button>
             <div>
-              <div class="ws-title">422 Reconciliation Triage <span class="ca-review-badge">HTTP 422 · Staged Only</span></div>
-              <div class="ws-sub">Keyboard-first CA review. Nothing posts until you explicitly confirm.</div>
+              <h1 class="page-title">Needs Your Review</h1>
+              <div id="triageUnresolvedInr" aria-live="polite">${reviewSummary(m.unresolvedCount, m.totalUnresolvedInr)}</div>
             </div>
-            <span class="triage-counter-pill ${m.totalUnresolvedInr === "0.00" ? "is-clear" : ""}">
-              <span id="triageUnresolvedInr" class="mono-num">Unresolved ₹${formatIndianNumber(m.totalUnresolvedInr, 2)}</span>
-            </span>
-            <span id="triageStagedCount" class="triage-stat-pill mono-num">${m.stagedCount} staged</span>
-            <span id="triageParkedCount" class="triage-stat-pill mono-num">${m.parkedItems.length} parked</span>
           </div>
           <div class="triage-header-right">
-            <label style="font-size:12.5px;color:var(--ink-secondary);">
-              Posting Date
+            <span id="triageStagedCount">${m.approvedCount} approved</span>
+            <label>Posting date
               <input id="triagePostingDate" type="date" class="input triage-date-input mono-num" value="${esc(state.triage.postingDate)}" />
             </label>
             <button id="triageConfirmPostBtn" type="button" class="btn btn-primary" ${triagePostDisabled(m) ? "disabled" : ""}>
-              Confirm &amp; Post Approved Vouchers
+              Confirm &amp; Post
             </button>
           </div>
         </div>
 
-        <div class="triage-tabs" role="tablist" aria-label="Triage sources">${tabsHtml}</div>
-
-        <div class="triage-kbd-bar">
-          <span><span class="triage-kbd">Enter</span> Fill AI suggestion &amp; next</span>
-          <span>Type head to override immediately</span>
-          <span><span class="triage-kbd">↑</span>/<span class="triage-kbd">↓</span>/<span class="triage-kbd">Tab</span> Move rows</span>
-          <span><span class="triage-kbd">Ctrl+Shift+A</span> Batch pattern</span>
-          <span><span class="triage-kbd">Alt+Q</span> Park to Client Query Drawer</span>
-        </div>
+        <div class="triage-tabs" role="tablist" aria-label="Accounts for review">${tabsHtml}</div>
 
         <div class="triage-grid">
           <div class="triage-table-wrap">
             <table class="triage-table">
               <thead>
                 <tr>
-                  <th style="width:52%;">Exact Evidence (Date · Narration · ₹ · Rule)</th>
-                  <th style="width:48%;">Ledger Head (Type-Ahead &amp; ${state.triage.books ? "Review" : "AI"} Suggestion)</th>
+                  <th style="width:52%;">Entry and difference</th>
+                  <th style="width:48%;">Ledger head</th>
                 </tr>
               </thead>
               <tbody>${rowsHtml}</tbody>
             </table>
           </div>
 
-          <aside id="triageQueryDrawer" class="triage-drawer">
+          <aside id="triageQueryDrawer" class="triage-drawer" ${m.parkedItems.length ? "" : "hidden"}>
             <div class="triage-drawer-head">
-              <h3 class="triage-drawer-title">Client Query Drawer</h3>
-              <span class="triage-stat-pill mono-num">${m.parkedItems.length} parked</span>
+              <h3 class="triage-drawer-title">WhatsApp Client Questions</h3>
+              <span id="triageParkedCount">${m.parkedItems.length} parked</span>
             </div>
             <div id="triageQueryDrawerBody">${renderTriageDrawerBody(m)}</div>
           </aside>
         </div>
 
+        <footer class="triage-kbd-bar">
+          <span><kbd>Enter</kbd> accept</span> · <span>Type to edit</span> ·
+          <span><kbd>Ctrl+Shift+A</kbd> apply to similar</span> · <span><kbd>Alt+Q</kbd> ask client</span>
+        </footer>
+        <button id="triageBackBtn" type="button" class="btn btn-ghost">← Clients</button>
         ${postedHtml}
       </div>
     `;
@@ -2322,9 +2322,18 @@
   function render() {
     document.body.classList.toggle("view-workspace", state.view === "workspace");
     document.getElementById("navDashboardBtn").classList.toggle("active", state.view === "dashboard");
-    document.getElementById("navWorkspaceBtn").classList.toggle("active", state.view === "workspace");
-    const navTriageBtn = document.getElementById("navTriageBtn");
-    if (navTriageBtn) navTriageBtn.classList.toggle("active", state.view === "triage");
+    const job = getJob();
+    const pdfReview = job?.status === "ca_review" && job.reviewDraft;
+    const workspace = document.getElementById("navWorkspaceBtn");
+    workspace.disabled = !job?.tb || Boolean(pdfReview);
+    workspace.classList.toggle("active", state.view === "workspace" && !pdfReview);
+    const review = document.getElementById("navTriageBtn");
+    if (review) {
+      const showPosted = state.triage.closed && state.triage.jobId === job?.id;
+      review.disabled = !pdfReview && (!state.triage.draft || (state.triage.closed && !showPosted));
+      review.classList.toggle("active", state.view === "triage" || Boolean(pdfReview && state.view === "workspace"));
+      review.textContent = showPosted && !pdfReview ? "2 · Posted vouchers" : "2 · Needs Your Review";
+    }
 
     const renderKey = `${state.view}:${state.activeJobId || ""}:${state.leftTab}:${state.rightTab}:${state.triage.activeTab}`;
     const prevLeft = document.querySelector(".left-body")?.scrollTop ?? 0;
@@ -2436,13 +2445,30 @@
         const job = getJob(btn.getAttribute("data-job-id"));
         if (!job) return;
         openModal(
-          "Upload rejected · CA review needed",
+          "Could not accept this trial balance",
           job.fileName,
           `<div style="padding:10px 12px;border-radius:7px;background:#fff1f2;border:1px solid #fecdd3;color:#9f1239;">${esc(job.blockReason || "The Trial Balance failed exact validation.")}</div>
-           ${job.blockDiff ? `<div class="mono-num" style="font-size:12px;color:#57534e;">Exact Dr − Cr difference: ₹${formatIndianNumber(job.blockDiff, 2)}</div>` : ""}`,
+           ${job.blockDiff ? `<div class="mono-num">Dr − Cr difference ₹${formatIndianNumber(job.blockDiff, 2)}</div>` : ""}
+           ${job.uploadError ? `<output id="status" hidden>${esc(job.uploadError)}</output>` : ""}`,
           null,
           null
         );
+        // Retain the original rejection for support while showing the CA the recovery advice.
+        const status = document.getElementById("status");
+        if (status && status.textContent !== job.blockReason && navigator.clipboard) {
+          const copy = document.createElement("button");
+          copy.className = "btn btn-ghost btn-xs";
+          copy.textContent = "Copy error details for support";
+          copy.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(status.textContent);
+              showToast("Error details copied.");
+            } catch {
+              showToast("Could not copy error details.", "amber");
+            }
+          };
+          status.after(copy);
+        }
       };
     });
 
@@ -2689,7 +2715,7 @@
         const partnersEl = document.getElementById("setPartners");
         if (partnersEl) {
           try { job.partners = JSON.parse(partnersEl.value); }
-          catch { showToast("Invalid Partner Terms JSON.", "amber"); return; }
+          catch { showToast("Check the partner terms and try again.", "amber"); return; }
         }
         if (prevType !== job.entityType) {
           job.mappings = {};
@@ -2841,7 +2867,7 @@
             draftHead: raw,
             counter_account: triageCounterAccount(item.source),
             head_side: triageHeadSide(item.amount_diff),
-            purpose: `CA triage: ${item.narration}`,
+            purpose: `CA approval · ${item.narration}`,
           };
         } else if (trimmed) {
           state.triage.rowEdits[rowId] = { action: "draft", draftHead: raw };
@@ -2864,7 +2890,7 @@
             head,
             counter_account: triageCounterAccount(item.source),
             head_side: triageHeadSide(item.amount_diff),
-            purpose: `CA batch triage: ${item.narration}`,
+            purpose: `Batch approval · ${item.narration}`,
           };
           let count = 0;
           for (const candidate of allTriageItems()) {
@@ -2876,7 +2902,7 @@
             count += 1;
           }
           refreshTriageLiveChrome();
-          showToast(`Batch-staged "${head}" across ${count} matching rows.`, "emerald");
+          showToast(`Applied "${head}" across ${count} matching rows.`, "emerald");
           return;
         }
 
@@ -2926,7 +2952,7 @@
             draftHead: inp.value,
             counter_account: triageCounterAccount(item.source),
             head_side: triageHeadSide(item.amount_diff),
-            purpose: `CA triage: ${item.narration}`,
+            purpose: `CA approval · ${item.narration}`,
           };
           refreshTriageLiveChrome();
           if (triageInputs[idx + 1]) triageInputs[idx + 1].focus();
@@ -2951,7 +2977,10 @@
   document.getElementById("navDashboardBtn").onclick = () => { state.view = "dashboard"; render(); };
   document.getElementById("navWorkspaceBtn").onclick = () => { state.view = "workspace"; render(); };
   const navTriageGlobal = document.getElementById("navTriageBtn");
-  if (navTriageGlobal) navTriageGlobal.onclick = () => { state.view = "triage"; render(); };
+  if (navTriageGlobal) navTriageGlobal.onclick = () => {
+    state.view = getJob()?.status === "ca_review" ? "workspace" : "triage";
+    render();
+  };
   if (typeof window !== "undefined") window.munshiLoadBooksTriage = loadBooksTriage;
   document.getElementById("modalCloseBtn").onclick = closeModal;
   document.getElementById("modalCancelBtn").onclick = closeModal;
