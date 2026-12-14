@@ -5,6 +5,13 @@ live AI provider ``src.ai`` resolves from the environment (``suggest_head_mappin
 -> gateway: ``AI_MODEL_F6``/``AI_MODEL`` and ``AI_BASE_URL[_F6]``/``AI_API_KEY[_F6]``;
 no provider or model is hardcoded here). ``--offline`` keeps pytest fast and free:
 deterministic fast-path only, no ``.env`` load, no AI call.
+
+``--blind-oracle`` is the leak-free variant for agent feedback: it runs the
+same pipeline for ``--k`` trials (default 2) but prints a single JSON object
+containing only aggregate counts and anonymised per-failure vitals. Entity
+names, case IDs, ledger names, file paths and rupee amounts from the sealed
+pack never enter that output; diagnostic text is classified internally into
+allowlisted structural tags and then discarded.
 """
 
 import argparse
@@ -13,7 +20,8 @@ import os
 import re
 import sys
 from datetime import date
-from decimal import Decimal, localcontext
+from decimal import Decimal, InvalidOperation, localcontext
+from io import StringIO
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -275,6 +283,176 @@ def _money(value):
     return format(value, ".2f" if value.as_tuple().exponent >= -2 else "f")
 
 
+# --- Blind-oracle (leak-free) aggregation ---------------------------------
+# Everything below this banner is the ``--blind-oracle`` surface. It consumes
+# the ordinary scorecards produced by ``run()`` but emits only the allowlisted
+# shapes defined here: aggregate counts plus, per failing trial-run, the
+# entity category, variant, status, a balance-sheet/P&L zero-vs-nonzero hint,
+# structural cause tags and mapped counts. Internal fields that could leak
+# (case/entity/ledger names, paths, amounts, reasons and error text) are used
+# only as classification inputs and are never copied into the blind output.
+
+_BLIND_ENTITY_TYPES = frozenset({"company", "llp", "npo_trust"})
+_BLIND_VARIANTS = frozenset({"tb", "raw_books"})
+_BLIND_STATUSES = frozenset(
+    {"FAIL", "UNMAPPED", "REVIEW", "READY", "ERROR", "TRIAGE_422"}
+)
+_BLIND_CAUSE_ORDER = (
+    "ai_returned_null",
+    "ai_unapproved_head",
+    "ai_sign_mismatch",
+    "json_parse_error",
+    "review_gate_triggered",
+    "unmapped_head",
+)
+
+
+def _blind_int(value):
+    try:
+        return max(0, int(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _blind_entity_type(value):
+    return value if value in _BLIND_ENTITY_TYPES else "other"
+
+
+def _blind_statement_hint(result):
+    if str(result.get("status") or "") in {"ERROR", "TRIAGE_422"}:
+        return "error"
+    try:
+        assets = Decimal(str(result["assets"]))
+        profit = Decimal(str(result["net_profit"]))
+    except (KeyError, TypeError, ValueError, InvalidOperation):
+        return "error"
+    if not (assets.is_finite() and profit.is_finite()):
+        return "error"
+    if assets == 0:
+        return "bs_zero_pnl_zero" if profit == 0 else "bs_zero_pnl_nonzero"
+    return "bs_nonzero"
+
+
+def _blind_causes(result):
+    found = set()
+    status = str(result.get("status") or "")
+    error_class = str(result.get("error_class") or "")
+    # Classify from internal diagnostic text; never emit that text itself.
+    message = " ".join(
+        str(result.get(field) or "") for field in ("error", "grading_error")
+    ).casefold()
+    if error_class == "JSONDecodeError" or re.search(
+        r"jsondecodeerror|invalid json|json (?:object|array|parse|decode)"
+        r"|f6 response (?:must|contains)|duplicate field",
+        message,
+    ):
+        found.add("json_parse_error")
+    if "unapproved head" in message:
+        found.add("ai_unapproved_head")
+    sign_mismatch = (
+        result.get("sign_mismatch") is True
+        or "balance side conflicts" in message
+        or "sign mismatch" in message
+        or "sign_mismatch" in message
+    )
+    if sign_mismatch:
+        found.add("ai_sign_mismatch")
+    unmapped = _blind_int(result.get("unmapped_count"))
+    if status == "UNMAPPED" or unmapped > 0:
+        found.add("unmapped_head")
+    # Live runs are the only ones that carry ``sign_mismatch`` (see ``_suggest``):
+    # there, an unmapped head that is not a sign-mismatch rejection means the
+    # provider returned ``null`` for that ledger. Offline runs carry no such
+    # key, so deterministic remainders are never mislabelled as AI nulls.
+    if (
+        "sign_mismatch" in result
+        and unmapped > 0
+        and result.get("sign_mismatch") is not True
+    ):
+        found.add("ai_returned_null")
+    if status in {"REVIEW", "TRIAGE_422"}:
+        found.add("review_gate_triggered")
+    return [cause for cause in _BLIND_CAUSE_ORDER if cause in found]
+
+
+def _anonymous_failure(entity_type, variant, result):
+    status = str(result.get("status") or "")
+    return {
+        "entity_type": _blind_entity_type(entity_type),
+        "variant": variant if variant in _BLIND_VARIANTS else "tb",
+        "status": status if status in _BLIND_STATUSES else "ERROR",
+        "statement_hint": _blind_statement_hint(result),
+        "causes": _blind_causes(result),
+        "counts": {
+            "det_mapped": _blind_int(result.get("det_mapped")),
+            "ai_mapped": _blind_int(result.get("ai_mapped")),
+            "unmapped": _blind_int(result.get("unmapped_count")),
+        },
+    }
+
+
+def _blind_oracle_summary(trials, k=None):
+    """Aggregate ``k`` ordinary scorecards into the leak-free blind shape.
+
+    ``passed``/``total``/``unmapped_count`` and ``anonymous_failures`` are
+    counted over trial-runs (every trial x every ``tb``/``raw_books``
+    variant), mirroring the ratchet harness's scoring. ``k_of_k_passes``
+    counts case-variants (tracked internally by position, never emitted)
+    that passed in all ``k`` trials.
+    """
+    trials = list(trials)
+    if k is None:
+        k = len(trials)
+    passed = total = unmapped_count = 0
+    passes_by_case = {}
+    anonymous_failures = []
+    for trial in trials:
+        for index, row in enumerate(trial.get("cases") or []):
+            variants = [("tb", row)]
+            if isinstance(row.get("raw_books"), dict):
+                variants.append(("raw_books", row["raw_books"]))
+            for variant, result in variants:
+                total += 1
+                unmapped_count += _blind_int(result.get("unmapped_count"))
+                if result.get("status") == "PASS":
+                    passed += 1
+                    key = (index, variant)
+                    passes_by_case[key] = passes_by_case.get(key, 0) + 1
+                else:
+                    anonymous_failures.append(
+                        _anonymous_failure(row.get("entity_type"), variant, result)
+                    )
+    return {
+        "k": int(k),
+        "passed": passed,
+        "total": total,
+        "pass_rate": passed / total if total else 0.0,
+        "target_095_met": bool(total and passed * 20 >= total * 19),
+        "unmapped_count": unmapped_count,
+        "k_of_k_passes": (
+            sum(1 for count in passes_by_case.values() if count == k) if k else 0
+        ),
+        "anonymous_failures": anonymous_failures,
+    }
+
+
+def run_blind_oracle(pack=PACK, offline=False, k=2):
+    """Run ``k`` blind trials and return only the leak-free summary dict."""
+    try:
+        k = int(k)
+    except (TypeError, ValueError):
+        raise ValueError("--k must be a positive integer") from None
+    if k < 1:
+        raise ValueError("--k must be a positive integer")
+    from contextlib import redirect_stdout
+
+    # ``run()`` prints its summary table to stdout; swallow it so the caller
+    # (``main``) can emit the single blind-oracle JSON object and nothing else.
+    with redirect_stdout(StringIO()):
+        trials = [run(pack, None, offline=offline) for _ in range(k)]
+    return _blind_oracle_summary(trials, k=k)
+
+
 def run(pack=PACK, output=OUTPUT, offline=False):
     if not offline:
         _load_dotenv()
@@ -332,6 +510,18 @@ def run(pack=PACK, output=OUTPUT, offline=False):
     return scorecard
 
 
+def _positive_int(value):
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError(
+            f"invalid positive integer value: {value!r}"
+        ) from None
+    if number < 1:
+        raise argparse.ArgumentTypeError("--k must be a positive integer")
+    return number
+
+
 def _parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -342,12 +532,25 @@ def _parse_args(argv=None):
         "--json-stdout", action="store_true",
         help="Stream a fresh scorecard without replacing the saved benchmark report.",
     )
+    parser.add_argument(
+        "--blind-oracle", action="store_true",
+        help=(
+            "Leak-free mode: run --k trials and print a single JSON object with "
+            "only aggregate counts and anonymised failure vitals to stdout."
+        ),
+    )
+    parser.add_argument(
+        "--k", type=_positive_int, default=2, metavar="N",
+        help="trials per case for --blind-oracle (default: 2)",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv=None):
     args = _parse_args(argv)
-    if args.json_stdout:
+    if args.blind_oracle:
+        print(json.dumps(run_blind_oracle(offline=args.offline, k=args.k)))
+    elif args.json_stdout:
         from contextlib import redirect_stdout
 
         with redirect_stdout(sys.stderr):
