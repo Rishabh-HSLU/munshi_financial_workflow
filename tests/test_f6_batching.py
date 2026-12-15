@@ -8,6 +8,7 @@ from unittest.mock import patch
 from src.ai import AIResponse
 from src.ai.balance_sheet import (
     F6_BATCH_LEDGERS,
+    _head_choices,
     F6_MAX_OUTPUT_TOKENS,
     F6_PURPOSE_MAX_OUTPUT_TOKENS,
     F6_RETRY_ATTEMPTS,
@@ -27,6 +28,37 @@ def _suggestion_response(ledgers, head="Other current assets", confidence="0.9")
 
 
 class F6FastPathTests(unittest.TestCase):
+    def test_head_choices_group_by_accounting_constraints(self):
+        heads = ("Expenses", "Revenue", "Reserves and surplus", "Current Account")
+        groups = _head_choices({
+            "Alpha": "CY debit 100, credit 0", "Beta": "Dr", "Gamma": "Cr",
+            "Sales returns": "Debit", "Delta": "",
+        }, heads)
+        self.assertEqual(groups[0], {
+            "ledgers": ["Alpha", "Beta"], "choices": ("Expenses", *heads[2:]),
+        })
+        self.assertEqual(groups[1]["choices"], heads[1:])
+        self.assertEqual(groups[2]["ledgers"], ["Sales returns", "Delta"])
+        self.assertEqual(groups[2]["choices"], heads)
+
+    def test_nearby_resolved_heads_provide_context_without_exposing_balances(self):
+        def fake(messages, *, validate_response, **kwargs):
+            payload = json.loads(messages[1]["content"])
+            self.assertEqual(payload["chart"], [
+                [1, "Revenue", None], [2, None, "Alpha"], [3, "Expenses", None],
+            ])
+            self.assertNotIn("41234", messages[1]["content"])
+            self.assertEqual(list(payload["ledger_context"]), ["Alpha"])
+            validate_response(_suggestion_response(["Alpha"], head="Expenses"))
+            return AIResponse("", "fake", 0, 0)
+
+        with patch("src.ai.balance_sheet.call_ai", side_effect=fake):
+            result = suggest_head_mappings(
+                {"Sales": "Credit 41234", "Alpha": "Debit 17", "Rent": "Debit 200"},
+                entity_type="company_schedule_iii", **IDENTITY,
+            )
+        self.assertEqual([row.ledger_name for row in result], ["Sales", "Alpha", "Rent"])
+
     def test_keyword_fast_path_maps_obvious_heads_without_ai(self):
         with patch("src.ai.balance_sheet.call_ai", side_effect=AssertionError("fast-path must not call AI")):
             suggestions = suggest_head_mappings(

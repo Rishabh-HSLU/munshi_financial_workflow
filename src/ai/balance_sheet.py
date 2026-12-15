@@ -632,7 +632,7 @@ def _resolve_response_rows(
 
 
 def _suggest_ledger_batch(
-    ledgers: dict[str, str], *, entity_type: str, user_id: str, source_doc_id: str,
+    ledgers: dict[str, str], *, layout: dict[str, tuple[int, str | None]], entity_type: str, user_id: str, source_doc_id: str,
     _top_up_round: int = 0,
 ) -> dict[str, HeadSuggestion]:
     """Suggest one batch, recovering from the two live reasoning-model misses.
@@ -646,7 +646,7 @@ def _suggest_ledger_batch(
     """
     try:
         return _suggest_chunk(
-            ledgers, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+            ledgers, layout=layout, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
         )
     except _MissingLedgerNamesError as exc:
         if len(exc.missing) >= len(ledgers) or _top_up_round >= F6_MAX_TOP_UP_ROUNDS:
@@ -654,7 +654,7 @@ def _suggest_ledger_batch(
         suggestions = dict(exc.partial)
         suggestions.update(_suggest_ledger_batch(
             {name: ledgers[name] for name in exc.missing},
-            entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+            layout=layout, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
             _top_up_round=_top_up_round + 1,
         ))
         return suggestions
@@ -664,16 +664,25 @@ def _suggest_ledger_batch(
             raise
         left, right = _split_ledgers(ledgers)
         suggestions = _suggest_ledger_batch(
-            left, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+            left, layout=layout, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
         )
         suggestions.update(_suggest_ledger_batch(
-            right, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+            right, layout=layout, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
         ))
         return suggestions
 
 
+def _head_choices(ledgers: Mapping[str, str], heads: tuple[str, ...]) -> list[dict]:
+    """Group equivalent constraints so large batches share one menu per sign pattern."""
+    groups: dict[tuple[str, ...], list[str]] = {}
+    for name, context in ledgers.items():
+        choices = tuple(head for head in heads if not _sign_mismatch(head, context, name))
+        groups.setdefault(choices, []).append(name)
+    return [{"ledgers": names, "choices": choices} for choices, names in groups.items()]
+
+
 def _suggest_chunk(
-    ledgers: dict[str, str], *, entity_type: str, user_id: str, source_doc_id: str,
+    ledgers: dict[str, str], *, layout: dict[str, tuple[int, str | None]], entity_type: str, user_id: str, source_doc_id: str,
 ) -> dict[str, HeadSuggestion]:
     heads = approved_heads(entity_type)
     allowed_heads = approved_mapping_heads(entity_type)
@@ -714,6 +723,13 @@ def _suggest_chunk(
                 partial=dict(suggestions), missing=missing,
             )
 
+    # Include nearby resolved heads, without sending their names or amounts.
+    nearby = {layout[name][0] + offset for name in ledgers for offset in (-2, -1, 1, 2)}
+    chart = [
+        (position, head, name if name in ledgers else None)
+        for name, (position, head) in layout.items()
+        if name in ledgers or (head and position in nearby)
+    ]
     llp_rules = (
         "For LLPs use Contribution for partner capital, Current Account for partner current balances "
         "(either side), and Reserves and surplus for retained results including losses. "
@@ -730,8 +746,15 @@ def _suggest_chunk(
                 "Each value must have: head (verbatim from approved_heads or profit_heads, or null), "
                 "confidence (decimal string 0 to 1), rationale (3-8 words), and sub_head (Trading or General; "
                 "omit sub_head for Balance Sheet heads). "
-                "Use the Debit/Credit side in ledger_context as a hard accounting signal: Credit balances map to "
-                "Revenue, Liabilities or Equity. Debits normally map to Expenses or Assets. "
+                "chart shows [source position, existing head, requested ledger]. Return rows only for "
+                "ledger_context. Infer whether the source follows statement order or arbitrary order. "
+                "Use adjacent classified heads as supporting evidence only in coherent sections. "
+                "Reconstruct related balances together: distinguish an asset from its period charge, "
+                "outstanding liability from cost, and accumulated result from current income. "
+                "For each ledger use only its head_choices group or null. These choices already account "
+                "for normal balances, contra accounts and permitted reversals. Decide first whether the "
+                "amount is a period flow or a closing balance, then select the most specific compatible "
+                "head. A balance side alone cannot establish the substance of an account. "
                 "Accumulated losses or deficits can debit Reserves and surplus or NPO Capital fund. "
                 "Inventory increases credit Expenses (Trading) for changes in finished goods, WIP or stock-in-trade. "
                 "Tax expense write-backs and AS 22 deferred tax credits reduce Expenses (General). "
@@ -747,6 +770,8 @@ def _suggest_chunk(
             )},
             {"role": "user", "content": json.dumps({
                 "entity_type": entity_type, "approved_heads": heads, "profit_heads": PROFIT_HEADS,
+                "chart": chart,
+                "head_choices": _head_choices(ledgers, allowed_heads),
                 "profit_sub_heads": PROFIT_SUB_HEADS, "ledger_context": {k: _compact_ledger_context(v) for k, v in ledgers.items()},
             }, separators=(",", ":"))},
         ],
@@ -780,9 +805,13 @@ def suggest_head_mappings(
 
     fast_path, remaining = _fast_path_suggestions(ledgers, entity_type)
     suggestions: dict[str, HeadSuggestion] = dict(fast_path)
+    layout = {
+        name: (position, fast_path[name].head if name in fast_path else None)
+        for position, name in enumerate(ledgers, 1)
+    }
     for chunk in _chunks(remaining, F6_BATCH_LEDGERS):
         suggestions.update(_suggest_ledger_batch(
-            chunk, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
+            chunk, layout=layout, entity_type=entity_type, user_id=user_id, source_doc_id=source_doc_id,
         ))
     return tuple(suggestions[name] for name in ledgers)
 
