@@ -50,6 +50,7 @@ from src.ingest.stage4_vision_extractors import (
     repair_segment_identity_mismatches,
 )
 from src.ingest.stage_a_triage import stitch_cross_page_wrapped_labels, triage_pdf
+from src.ingest.rsi_loop1 import propose_structural_repair
 from src.ingest.stage_b_solver import (
     ExtractedRow,
     ExtractedTable,
@@ -1250,6 +1251,66 @@ def _review_gap(error: StageBSolverError) -> Decimal:
     return max(abs(dr - cr), abs(dr - gt_dr), abs(cr - gt_cr))
 
 
+def _try_rsi_loop1(
+    table: ExtractedTable,
+    error: StageBSolverError,
+    *,
+    source_doc_id: str,
+    entity_name: str | None,
+    financial_year_start: date | None,
+    financial_year_end: date | None,
+    timestamp: datetime | None,
+    user_id: str | None,
+    modality: str,
+    inference_metadata: dict[str, object] | None,
+) -> TrialBalance | None:
+    """Silently attempt read-only Loop 1 structural repair after Stage B failure.
+
+    Returns the balanced ``TrialBalance`` only when Loop 1 proves an exact
+    Rs.0.00 tie-out; any failure (including hard integrity blocks, which
+    Loop 1 never overrides) returns ``None`` so the existing CA review flow
+    is preserved unchanged.
+    """
+    try:
+        raw_budget = os.getenv("RSI_LOOP1_BUDGET_INR", "").strip()
+        budget = Decimal(raw_budget) if raw_budget else Decimal("2")
+        if not budget.is_finite() or budget < 0:
+            budget = Decimal("2")
+        queue_env = os.getenv("RSI_FAILURE_QUEUE", "").strip()
+        result = propose_structural_repair(
+            table,
+            error=error,
+            source_doc_id=source_doc_id,
+            user_id=user_id or "system",
+            budget_inr=budget,
+            queue_path=Path(queue_env) if queue_env else None,
+            doc_type="trial_balance",
+            modality=modality,
+        )
+    except Exception:  # noqa: BLE001 - Loop 1 must never break the CA review flow
+        return None
+    if inference_metadata is not None:
+        inference_metadata["rsi_loop1"] = {
+            "attempted": True,
+            "resolved": bool(result.resolved),
+            "proof_verified": bool(result.proof_verified),
+            "action": result.action,
+        }
+    if not result.resolved or result.table is None:
+        return None
+    try:
+        return solve_extracted_table(
+            result.table,
+            source_doc_id=source_doc_id,
+            entity_name=entity_name,
+            financial_year_start=financial_year_start,
+            financial_year_end=financial_year_end,
+            timestamp=timestamp,
+        )
+    except Exception:  # noqa: BLE001 - re-verification failure fails closed to CA review
+        return None
+
+
 def _ingest_pdf_stage_ab(
     target: Path,
     *,
@@ -1544,6 +1605,24 @@ def _ingest_pdf_stage_ab(
             failure_log_path=failure_log_path,
         ) from exc
     except StageBSolverError as exc:
+        # Phase 3 Loop 1: silent read-only structural repair, tried only after
+        # every Stage B tier failed. A proven repair returns the balanced
+        # TrialBalance with no CA-review notice; failure preserves the flow.
+        if latest_table is not None:
+            loop1_tb = _try_rsi_loop1(
+                latest_table,
+                exc,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+                user_id=user_id,
+                modality="digital" if primary.route == "digital_deterministic" else "scanned",
+                inference_metadata=inference_metadata,
+            )
+            if loop1_tb is not None:
+                return loop1_tb
         if inference_metadata is not None and latest_table is not None:
             inference_metadata["review_draft"] = build_review_draft(
                 latest_table,

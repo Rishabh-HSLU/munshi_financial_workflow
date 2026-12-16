@@ -130,6 +130,7 @@ src/
 │   ├── stage_b_columns.py
 │   ├── stage_b_voting.py
 │   ├── stage_b_solver.py
+│   ├── rsi_loop1.py
 │   └── stage4_vision_extractors.py
 └── schema.py
 tests/
