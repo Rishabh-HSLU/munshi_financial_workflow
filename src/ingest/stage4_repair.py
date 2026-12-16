@@ -45,6 +45,7 @@ from src.ingest.stage4_vision_extractors import (
     SegmentExtractionResult,
     VisionExtractionError,
     extract_segment_with_vision,
+    is_datalab_extractor,
     is_llamaparse_extractor,
     repair_segment_identity_mismatches,
 )
@@ -1231,6 +1232,8 @@ def _fallback_extractor(primary: str) -> str | None:
         if configured in {"", "none", "off", "false", "0", primary.strip().lower()}:
             return None
         return configured
+    if primary.strip().lower() == "datalab-auto":
+        return None  # Already has a solver-gated second tier.
     if not is_llamaparse_extractor(primary) and os.getenv("LLAMA_CLOUD_API_KEY", "").strip():
         return "llamaparse-agentic"
     return None
@@ -1412,6 +1415,9 @@ def _ingest_pdf_stage_ab(
             if page.cell_rereads:
                 stage_b.setdefault("cell_rereads", []).extend(page.cell_rereads)
         stage_b.setdefault("model", result.model_name)
+        if result.escalation_reason:
+            stage_b["datalab_escalation"] = result.escalation_reason
+            stage_b["datalab_escalation_failed"] = result.escalation_failed
         stage_b["input_tokens"] += result.total_input_tokens
         stage_b["output_tokens"] += result.total_output_tokens
         stage_b["split_retries"] += result.truncation_retries
@@ -1465,7 +1471,8 @@ def _ingest_pdf_stage_ab(
             solved = try_solve(result.table)
             if solved is not None:
                 return solved
-            if tier >= 2:
+            if tier >= 2 or is_datalab_extractor(name):
+                # Document extractors do not accept chat-model crop or DPI retries.
                 continue
 
             mismatches = find_identity_mismatches(result.table)

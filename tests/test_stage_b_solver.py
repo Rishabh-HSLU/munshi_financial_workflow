@@ -11,6 +11,7 @@ import unittest
 from src.engine.suspense_validator import OpeningDifferenceError
 from src.ingest.stage_b_solver import (
     apply_row_corrections,
+    build_review_draft,
     find_identity_mismatches,
     ExtractedRow,
     ExtractedTable,
@@ -22,6 +23,91 @@ from src.ingest.stage_b_solver import (
 
 
 class StageBSolverTests(unittest.TestCase):
+    def test_duplicate_signed_column_cannot_invert_a_balanced_statement(self):
+        table = ExtractedTable((
+            ExtractedRow("Bank", opening="0", tx_dr="40", closing_signed="40", closing_cr="40"),
+            ExtractedRow("Equity", opening="0", tx_cr="(40)", closing_signed="(40)", closing_cr="(40)"),
+            ExtractedRow("Grand Total", tx_dr="40", tx_cr="(40)", closing_signed="0"),
+        ))
+        result = solve_extracted_table(table, source_doc_id="signed")
+        self.assertEqual(result.lines[0].current_year_debit, Decimal("40"))
+        self.assertEqual(result.lines[1].current_year_credit, Decimal("40"))
+        self.assertEqual(find_identity_mismatches(table), [])
+
+    def test_signed_split_columns_must_prove_both_printed_totals_after_dedup(self):
+        from src.engine.suspense_validator import validate_trial_balance
+
+        rows = (
+            ExtractedRow("Assets", row_kind="group", indent_level=0, closing_dr="97.75"),
+            ExtractedRow("Cash", indent_level=1, closing_dr="100"),
+            ExtractedRow("Return", indent_level=1, closing_dr="(2.25)"),
+            ExtractedRow("Capital", indent_level=0, closing_cr="110"),
+            ExtractedRow("Reversal", indent_level=0, closing_cr="-12.25"),
+        )
+        tb = solve_extracted_table(ExtractedTable(rows, printed_grand_total=("97.75", "97.75")), source_doc_id="signed")
+        self.assertEqual(sum(line.current_year_debit for line in tb.lines), Decimal("97.75"))
+        self.assertEqual(sum(line.current_year_credit for line in tb.lines), Decimal("97.75"))
+        self.assertEqual(len(tb.lines), 4)
+        validated = validate_trial_balance(tb)
+        self.assertEqual(validated.normalized_lines[1].current_year_credit, Decimal("2.25"))
+        self.assertEqual(validated.normalized_lines[3].current_year_debit, Decimal("12.25"))
+        for pair in (("97.76", "97.76"), ("97.75", "97.74"), ("100", "100")):
+            with self.subTest(pair=pair), self.assertRaises(StageBSolverError):
+                solve_extracted_table(ExtractedTable(rows, printed_grand_total=pair), source_doc_id="off")
+
+    def test_intermediate_totals_are_excluded_through_final_control_and_review(self):
+        rows = (
+            ExtractedRow("Till", closing_dr="105"),
+            ExtractedRow("TOTAL :", row_kind="total", closing_dr="105"),
+            ExtractedRow("Asset total", row_kind="grand_total", closing_dr="105"),
+            ExtractedRow("Bank", page_number=2, closing_dr="3.50"),
+            ExtractedRow("Total", page_number=2, closing_dr="3.50"),
+            ExtractedRow("Capital", page_number=2, closing_cr="108.50"),
+            ExtractedRow("GRAND TOTAL :", page_number=2, closing_dr="108.50", closing_cr="108.50"),
+            ExtractedRow("Summary", page_number=2, closing_cr="108.50"),
+        )
+        tb = solve_extracted_table(ExtractedTable(rows), source_doc_id="sections")
+        self.assertEqual([r.account_name for r in tb.lines], ["Till", "Bank", "Capital"])
+        wrong = ExtractedTable(rows[:6] + (ExtractedRow("Grand Total", 2, closing_dr="109", closing_cr="109"),))
+        with self.assertRaises(StageBSolverError) as error:
+            solve_extracted_table(wrong, source_doc_id="wrong")
+        draft = build_review_draft(wrong, error=error.exception)
+        self.assertEqual([r["row_index"] for r in draft["rows"]], [0, 3, 5])
+        self.assertEqual(draft["printed_grand_total"]["row_index"], 6)
+        self.assertEqual(draft["printed_grand_total"]["page_number"], 2)
+
+    def test_balanced_subtotal_cannot_hide_later_rows_or_carry_conflicts(self):
+        rows = (
+            ExtractedRow("Bank", closing_dr="123"),
+            ExtractedRow("Capital", closing_cr="123"),
+            ExtractedRow("Total", closing_dr="123", closing_cr="123"),
+            ExtractedRow("Carried Over", row_kind="cf", closing_dr="123", closing_cr="123"),
+            ExtractedRow("Brought Forward", 2, row_kind="bf", closing_dr="123", closing_cr="120"),
+            ExtractedRow("Receivable", 2, closing_dr="44"),
+            ExtractedRow("Payable", 2, closing_cr="44"),
+            ExtractedRow("Grand Total", 2, closing_dr="167", closing_cr="167"),
+        )
+        with self.assertRaisesRegex(StageBSolverError, "Conflicting"):
+            solve_extracted_table(ExtractedTable(rows), source_doc_id="page")
+        with self.assertRaises(StageBSolverError):
+            solve_extracted_table(ExtractedTable(rows[:3] + rows[5:6] + rows[-1:]), source_doc_id="missing")
+
+    def test_equal_siblings_are_distinct_in_a_turnover_proven_hierarchy(self):
+        rows = (
+            ExtractedRow("Fees", row_kind="group", indent_level=0, tx_cr="50", closing_cr="50"),
+            ExtractedRow("Admission", indent_level=1, tx_cr="25", closing_cr="25"),
+            ExtractedRow("Exam", indent_level=1, tx_cr="25", closing_cr="25"),
+            # The parent has lost its indentation. The turnover still proves the branch.
+            ExtractedRow("Assets", row_kind="group", indent_level=0, tx_dr="50", closing_dr="50"),
+            ExtractedRow("Bank", indent_level=0, tx_dr="40", closing_dr="40"),
+            ExtractedRow("Till", indent_level=0, tx_dr="10", closing_dr="10"),
+            ExtractedRow("Grand Total", row_kind="grand_total", tx_dr="50", tx_cr="50"),
+        )
+        audit = {}
+        tb = solve_extracted_table(ExtractedTable(rows), source_doc_id="siblings", audit=audit)
+        self.assertEqual([r.account_name for r in tb.lines], ["Admission", "Exam", "Bank", "Till"])
+        self.assertEqual(audit["hierarchy"]["groups"], 2)
+
     def test_zero_ai_or_network_imports(self) -> None:
         src_path = Path(__file__).resolve().parents[1] / "src" / "ingest" / "stage_b_solver.py"
         tree = ast.parse(src_path.read_text(encoding="utf-8"), filename=str(src_path))

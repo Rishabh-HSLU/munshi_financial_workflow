@@ -1,5 +1,6 @@
 """Offline Lumen Extract wire, accounting and Stage B integration tests."""
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from email import policy
@@ -18,9 +19,10 @@ import pymupdf
 from checks.evals import datalab_bakeoff as bakeoff
 from src.ai import AIGatewayError, DATALAB_PAGE_SCHEMA, TableOCRError, extract_datalab_pdf
 from src.ai.table_ocr import active_table_ocr_backend
-from src.ingest import stage4_vision_extractors as vision
+from src.engine.suspense_validator import OpeningDifferenceError
+from src.ingest import stage4_repair, stage4_vision_extractors as vision
 from src.ingest.stage_a_triage import DocumentTriage, TBSegment, triage_pdf
-from src.ingest.stage_b_solver import solve_extracted_table
+from src.ingest.stage_b_solver import StageBSolverError, TruncatedTrialBalanceError, solve_extracted_table
 
 
 API = "https://www.datalab.to/api/v1"
@@ -240,6 +242,133 @@ class DatalabExtractTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(vision.VisionExtractionError):
                 vision.extract_segment_with_vision(self.pdf, _triage(), extractor_name="datalab-fast")
         self.assertFalse(self.cache.exists())
+
+    def test_nonpair_metadata_never_invents_a_control_or_drops_a_real_footer(self):
+        for index, total in enumerate(("123", ["123"], ["1", "2", "3"], {"debit": "123"})):
+            with self.subTest(total=total):
+                doc = {**_document(), "printed_grand_total": total}
+                if index:
+                    doc["rows"].append({"account_name": "Grand Total", "row_kind": "grand_total",
+                                        "closing_dr": "123", "closing_cr": "123"})
+                self.http.side_effect = _job(doc)
+                for _ in range(2):
+                    result = vision.extract_segment_with_vision(
+                        str(index).encode(), _triage(), extractor_name="datalab-fast",
+                    )
+                    self.assertIsNone(result.table.printed_grand_total)
+                    if index:
+                        with self.assertRaisesRegex(StageBSolverError, "printed_grand_total"):
+                            solve_extracted_table(result.table, source_doc_id="wrong-footer")
+                    else:
+                        self.assertEqual(len(solve_extracted_table(result.table, source_doc_id="ok").lines), 2)
+        self.assertEqual([r["cache_hit"] for r in self.records()], [False, True] * 4)
+
+    def test_auto_escalates_empty_and_reconciliation_failure_once_through_production(self):
+        self.assertTrue(vision.is_datalab_extractor("datalab-auto"))
+        os.environ.update(STAGE_B_EXTRACTOR="datalab-auto", LLAMA_CLOUD_API_KEY="unused")
+        for reason, fast in (("empty", {"rows": []}), ("reconciliation", _document(credit="1.00"))):
+            self.pdf.write_bytes(reason.encode())
+            self.http.reset_mock()
+            self.http.side_effect = _job(fast) + _job(_document())
+            with (
+                self.subTest(reason=reason),
+                patch.object(stage4_repair, "triage_pdf", return_value=_triage()),
+                patch.object(stage4_repair, "repair_segment_identity_mismatches") as repair,
+            ):
+                for _ in range(2):
+                    metadata = {}
+                    tb = stage4_repair.ingest_trial_balance(self.pdf, inference_metadata=metadata)
+                    self.assertEqual(tb.lines[0].current_year_debit, Decimal("123456.78"))
+                    self.assertEqual(metadata["stage_b"]["datalab_escalation"], reason)
+                    self.assertEqual(metadata["stage_b"]["model"], "datalab:balanced")
+                repair.assert_not_called()
+                forms = [_form(req) for req in self.requests() if req.method == "POST"]
+                self.assertEqual([f["extraction_mode"] for f in forms], [b"fast", b"balanced"])
+                self.assertEqual([f["file"] for f in forms], [self.pdf.read_bytes()] * 2)
+                self.assertEqual([r["cache_hit"] for r in self.records()[-4:]], [False, False, True, True])
+                self.assertEqual(sum(Decimal(r["inr_cost"]) for r in self.records()[-4:]),
+                                 Decimal("83.25") * Decimal("0.007125"))
+
+    def test_auto_stops_on_success_integrity_and_extraction_errors(self):
+        os.environ["TABLE_OCR_CACHE"] = "0"
+        for doc, error in (
+            (_document(), None),
+            ({"rows": [{"account_name": "Difference in Opening Balances"}]}, OpeningDifferenceError),
+            ({**_document(), "starts_with_brought_forward": True}, TruncatedTrialBalanceError),
+            ({"rows": [{"account_name": "Brought Forward", "row_kind": "bf"}]}, TruncatedTrialBalanceError),
+            ({"rows": [], "starts_with_brought_forward": True}, vision.VisionExtractionError),
+            ({"rows": None}, vision.VisionExtractionError),
+            (_document(credit=12.5), vision.VisionExtractionError),
+        ):
+            self.http.reset_mock()
+            self.http.side_effect = _job(doc)
+            with self.subTest(error=error):
+                def run():
+                    result = vision.extract_segment_with_vision(self.pdf, _triage(), extractor_name="datalab-auto")
+                    self.assertEqual(result.model_name, "datalab:fast")
+                    return solve_extracted_table(result.table, source_doc_id="doc")
+                if error is None:
+                    self.assertEqual(len(run().lines), 2)
+                else:
+                    with self.assertRaises(error):
+                        run()
+                self.assertEqual(self.http.call_count, 3)
+
+    def test_two_panels_require_exact_native_evidence_for_every_account_and_both_totals(self):
+        with pymupdf.open() as document:
+            page = document.new_page()
+            page.insert_text((200, 25), "Trial Balance")
+            for x, title, name in ((30, "Receipts", "Opening Balance"), (300, "Payments", "Closing Balance")):
+                page.insert_text((x, 50), title)
+                page.insert_text((x, 80), name)
+                page.insert_text((x + 175, 80), "100.00")
+                page.insert_text((x, 120), "Total")
+                page.insert_text((x + 175, 120), "100.00")
+            self.pdf.write_bytes(document.tobytes())
+        plan = _triage()
+        segment = replace(plan.primary_segment, route="digital_deterministic")
+        doc = {
+            "starts_with_brought_forward": True, "printed_grand_total": ["100", "100"],
+            "rows": [
+                {"account_name": "Receipts", "row_kind": "header"},
+                {"account_name": "Opening Balance", "row_kind": "bf", "opening": "100"},
+                {"account_name": "Total", "row_kind": "grand_total", "opening": "100"},
+                {"account_name": "Payments", "row_kind": "header"},
+                {"account_name": "Closing Balance", "row_kind": "cf", "tx_dr": "100"},
+                {"account_name": "Total", "row_kind": "grand_total", "tx_dr": "100"},
+            ],
+        }
+        for change, carry in (({}, False), ({"opening": "99.99"}, False),
+                              ({"account_name": "Brought Forward"}, False), ({}, True)):
+            with self.subTest(change=change, carry=carry):
+                rows = [dict(row) for row in doc["rows"]]
+                rows[1].update(change)
+                triage = replace(plan, segments=(replace(segment, starts_with_brought_forward=carry),))
+                with patch.object(vision, "extract_datalab_pdf", return_value={**doc, "rows": rows}):
+                    result = vision.extract_segment_with_vision(self.pdf, triage, extractor_name="datalab-auto")
+                if change or carry:
+                    with self.assertRaises(TruncatedTrialBalanceError):
+                        solve_extracted_table(result.table, source_doc_id="example")
+                else:
+                    tb = solve_extracted_table(result.table, source_doc_id="example")
+                    self.assertEqual([r.current_year_debit for r in tb.lines], [Decimal("100"), Decimal("0")])
+                    self.assertEqual(result.table.rows[0].citations[0]["source"], "pdf_text")
+
+    def test_auto_never_retries_a_second_miss_or_loses_first_draft_on_outage(self):
+        os.environ.update(STAGE_B_EXTRACTOR="datalab-auto", LLAMA_CLOUD_API_KEY="unused", TABLE_OCR_CACHE="0")
+        for second in (_job(_document(credit="11")), [TimeoutError("outage")]):
+            self.http.reset_mock()
+            self.http.side_effect = _job(_document(credit="12")) + second
+            metadata = {}
+            with (
+                patch.object(stage4_repair, "triage_pdf", return_value=_triage()),
+                self.assertRaises(stage4_repair.Stage4RepairError),
+            ):
+                stage4_repair.ingest_trial_balance(self.pdf, inference_metadata=metadata,
+                                                   failure_log_path=self.ledger.with_suffix(".log"))
+            self.assertEqual(metadata["review_draft"]["status"], "needs_ca_review")
+            self.assertEqual(metadata["stage_b"]["datalab_escalation_failed"], isinstance(second[0], TimeoutError))
+            self.assertEqual(len([r for r in self.requests() if r.method == "POST"]), 2)
 
     def test_corrupt_cache_is_validated_and_replaced(self):
         self.http.side_effect = _job(_document()) + _job(_document())

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 import re
@@ -43,8 +43,9 @@ _CARRIED_FORWARD_RE = re.compile(
     r"\b(?:carried\s*(?:forward|over)|c\s*/\s*f|c\s*/\s*o|page\s+total|continued|contd\.?)\b",
     re.I,
 )
+_EXPLICIT_GRAND_TOTAL_RE = re.compile(r"\b(?:grand\s*t[oa]{2}tl|grand\s*total|over\s*all\s*total)\b", re.I)
 _GRAND_TOTAL_LABEL_RE = re.compile(
-    r"\b(?:grand\s*t[oa]{2}tl|grand\s*total|over\s*all\s*total|grandtotal|overalltotal)\b|"
+    _EXPLICIT_GRAND_TOTAL_RE.pattern + "|"
     r"^\s*t[oa]{2}tl(?:\s+(?:debit|credit|dr|cr|closing|balance|balances|amount|rs\.?|inr))?\s*:?\s*$|"
     r"^\s*total(?:\s+(?:debit|credit|dr|cr|closing|balance|balances|amount|rs\.?|inr))?(?:\s*\([^)]+\))?\s*:?\s*$",
     re.I,
@@ -265,6 +266,19 @@ def _parse_closing(row: ExtractedRow) -> tuple[Decimal, Decimal, Decimal | None]
     if row.closing_dr is not None or row.closing_cr is not None:
         dr_val, dr_side, dr_blank = parse_decimal_cell(row.closing_dr)
         cr_val, cr_side, cr_blank = parse_decimal_cell(row.closing_cr)
+        # An extractor may duplicate a single signed balance into a split
+        # column. Its guessed column can invert every side and still tie.
+        # Require the exact same cell and an independent horizontal identity.
+        if (
+            row.closing_signed and dr_blank != cr_blank and not (dr_side or cr_side)
+            and row.closing_signed == (row.closing_cr if dr_blank else row.closing_dr)
+            and (row.tx_dr or row.tx_cr)
+        ):
+            opening, unsigned = _parse_opening(row)
+            value = cr_val if dr_blank else dr_val
+            movement = abs(parse_decimal_cell(row.tx_dr)[0]) - abs(parse_decimal_cell(row.tx_cr)[0])
+            if unsigned is None and opening is not None and opening + movement == value:
+                return max(value, _ZERO), max(-value, _ZERO), None
         dr = _ZERO
         cr = _ZERO
         if not dr_blank:
@@ -335,6 +349,54 @@ def _normalized_control_label(name: str) -> str:
             word.append(token)
     flush_word()
     return " ".join(normalized)
+
+
+def _table_controls(rows: tuple[ExtractedRow, ...]) -> tuple[set[int], int]:
+    """Locate section totals and the closing footer once, in reading order.
+
+    A group label may even be tagged grand_total by OCR. The first explicit
+    Grand/Overall Total terminates the statement, including when a summary
+    follows. Without one, the last plain total is the closing control.
+    """
+    totals = set()
+    for i, row in enumerate(rows):
+        if row.row_kind in ("header", "other", "bf", "cf"):
+            continue
+        label = _normalized_control_label(row.account_name)
+        if _EXPLICIT_GRAND_TOTAL_RE.search(label):
+            return totals, i
+        if row.row_kind in ("total", "grand_total") or _GRAND_TOTAL_LABEL_RE.search(label):
+            totals.add(i)
+    end = max(totals, default=len(rows))
+    totals.discard(end)
+    return totals, end
+
+
+def _signed_column_leaves(
+    extracted: list[ExtractedRow], normalized: list[_NormalizedRow], leaves: list[_NormalizedRow],
+    printed: tuple[Decimal, Decimal],
+) -> list[_NormalizedRow] | None:
+    """Check the original one-sided columns after selecting the same ledger leaves.
+
+    Moving -x Dr to +x Cr increases *both* column totals by x. Some forms
+    sum the signed cells instead. Preserve that presentation for F1 only
+    with exact source totals and unchanged per-ledger net. F4 can then
+    normalize contra entries with its usual audit warnings.
+    """
+    sources = {id(row): raw for raw, row in zip(extracted, normalized, strict=True)}
+    signed = []
+    for leaf in leaves:
+        source = sources[id(leaf)]
+        dr = parse_decimal_cell(source.closing_dr)[0]
+        cr = parse_decimal_cell(source.closing_cr)[0]
+        if dr < _ZERO or cr < _ZERO:
+            if (dr and cr) or dr - cr != leaf.closing_dr - leaf.closing_cr:
+                return None
+            leaf = replace(leaf, closing_dr=dr, closing_cr=cr)
+        signed.append(leaf)
+    if (sum(r.closing_dr for r in signed), sum(r.closing_cr for r in signed)) == printed:
+        return signed
+    return None
 
 
 def _detect_and_normalize_mixed_units(
@@ -723,12 +785,13 @@ def solve_extracted_table(
         if not gt_dr_b and not gt_cr_b and gt_dr > _ZERO and gt_cr > _ZERO:
             printed_gt = (abs(gt_dr), abs(gt_cr))
 
+    subtotals, table_end = _table_controls(table.rows)
     active_rows: list[ExtractedRow] = []
     seen_data_row = False
-    for row in table.rows:
+    for idx, row in enumerate(table.rows):
         name = " ".join((row.account_name or "").split()).strip()
         control_name = _normalized_control_label(name)
-        if not name or row.row_kind in ("header", "other"):
+        if not name or row.row_kind in ("header", "other") or idx in subtotals:
             continue
 
         if row.row_kind == "bf" or _BROUGHT_FORWARD_RE.search(control_name):
@@ -741,7 +804,7 @@ def solve_extracted_table(
         if row.row_kind == "cf" or _CARRIED_FORWARD_RE.search(control_name):
             continue
 
-        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(control_name):
+        if idx == table_end:
             # Capture printed closing Grand Total if present, then stop to drop post-total summary boxes.
             c_dr_raw = row.comparative_dr if use_comparative else row.closing_dr
             c_cr_raw = row.comparative_cr if use_comparative else row.closing_cr
@@ -842,17 +905,13 @@ def solve_extracted_table(
     # footer. It controls the turnover, never the sum of closing balances.
     tx_gt = None
     carries = {}
-    for control in table.rows:
-        control_name = _normalized_control_label(control.account_name)
-        is_grand_total = control.row_kind in ("grand_total", "total") or bool(
-            _GRAND_TOTAL_LABEL_RE.search(control_name)
-        )
-        if control.row_kind not in ("bf", "cf", "grand_total", "total") and not is_grand_total:
-            continue
-        if is_grand_total:
+    for idx, control in enumerate(table.rows):
+        if idx == table_end:
             if control.tx_dr and control.tx_cr and not (control.closing_dr or control.closing_cr):
-                tx_gt = (parse_decimal_cell(control.tx_dr)[0], parse_decimal_cell(control.tx_cr)[0])
+                tx_gt = (abs(parse_decimal_cell(control.tx_dr)[0]), abs(parse_decimal_cell(control.tx_cr)[0]))
             break
+        if control.row_kind not in ("bf", "cf"):
+            continue
         page = control.page_number - int(control.row_kind == "bf")
         if control.tx_dr and control.tx_cr and control.opening:
             op, unsigned = _parse_opening(control)
@@ -903,6 +962,12 @@ def solve_extracted_table(
         return gt is None or (dr_s, cr_s) == gt
 
     tied_out = debit_sum == credit_sum and debit_sum > _ZERO and _matches_printed_gt(debit_sum, credit_sum, printed_gt)
+
+    if not tied_out and printed_gt and printed_gt[0] == printed_gt[1] and debit_sum == credit_sum and scale == 1:
+        signed = _signed_column_leaves(active_rows, normalized, leaves, printed_gt)
+        if signed is not None:
+            leaves = signed
+            tied_out = True
 
     if not tied_out and drifting_subtrees:
         fallback_leaves = _resolve_with_drifting_subtrees(normalized, leaves, drifting_subtrees, printed_gt)
@@ -1015,9 +1080,10 @@ def find_identity_mismatches(table: ExtractedTable) -> list[IdentityMismatch]:
 
     # First parse all rows so we can apply mixed-unit scaling consistently.
     parsed_pairs: list[tuple[int, ExtractedRow, _NormalizedRow]] = []
-    for idx, row in enumerate(table.rows):
+    subtotals, table_end = _table_controls(table.rows)
+    for idx, row in enumerate(table.rows[:table_end]):
         name = " ".join((row.account_name or "").split()).strip()
-        if not name or row.row_kind in ("header", "other", "bf", "cf", "grand_total", "total"):
+        if not name or row.row_kind in ("header", "other", "bf", "cf") or idx in subtotals:
             continue
         if _BROUGHT_FORWARD_RE.search(name) or _CARRIED_FORWARD_RE.search(name) or _GRAND_TOTAL_LABEL_RE.search(name):
             continue
@@ -1192,13 +1258,14 @@ def build_review_draft(
     cr_total = _ZERO
     has_cropped_side = False
 
-    for idx, row in enumerate(table.rows):
+    subtotals, table_end = _table_controls(table.rows)
+    for idx, row in enumerate(table.rows[:table_end]):
         name = " ".join((row.account_name or "").split()).strip()
         control_name = _normalized_control_label(name)
         if not name or row.row_kind in ("header", "other", "bf", "cf"):
             continue
-        if row.row_kind in ("grand_total", "total") or _GRAND_TOTAL_LABEL_RE.search(control_name):
-            break
+        if idx in subtotals:
+            continue
         if _BROUGHT_FORWARD_RE.search(control_name) or _CARRIED_FORWARD_RE.search(control_name):
             continue
 
@@ -1272,11 +1339,7 @@ def build_review_draft(
     printed = getattr(error, "printed_grand_total", None)
     control = None
     if printed is not None and printed != (final_dr, final_cr):
-        footer_idx = next((
-            i for i, row in enumerate(table.rows)
-            if row.row_kind in ("grand_total", "total")
-            or _GRAND_TOTAL_LABEL_RE.search(_normalized_control_label(row.account_name))
-        ), len(table.rows))
+        footer_idx = table_end
         footer_page = table.rows[min(footer_idx, len(table.rows) - 1)].page_number if table.rows else 1
         control = {
             "page_number": footer_page, "row_index": footer_idx,

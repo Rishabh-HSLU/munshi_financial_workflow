@@ -93,6 +93,10 @@ class TableOCRError(AIGatewayError):
     """Raised when an external Table-OCR backend fails or times out."""
 
 
+class DatalabEmptyError(TableOCRError):
+    """A completed, schema-valid Datalab job transcribed zero rows."""
+
+
 def _is_mock_mode() -> bool:
     if os.getenv("AI_PROVIDER", "live").strip().lower() == "mock":
         return True
@@ -356,7 +360,7 @@ def parse_pdf_tables(pdf_path: str | Path, *, backend: str | None = None, tier: 
 def _request_datalab(
     pdf_bytes: bytes, *, extraction_mode: str, schema: str, api_key: str,
 ) -> dict[str, object]:
-    """Run one Extract job. Only the bake-off decides whether to escalate."""
+    """Run one Extract job. The caller owns reconciliation and escalation."""
     try:
         timeout = float(os.getenv("TABLE_OCR_TIMEOUT_SEC", str(DEFAULT_POLL_TIMEOUT_SECONDS)))
     except ValueError as exc:
@@ -415,8 +419,8 @@ def _datalab_document(raw: object) -> dict[str, Any]:
             raw = json.loads(raw)
         except ValueError as exc:
             raise TableOCRError("Invalid Datalab extraction_schema_json") from exc
-    if not isinstance(raw, dict) or not isinstance(raw.get("rows"), list) or not raw["rows"]:
-        raise TableOCRError("Datalab extraction_schema_json has no rows")
+    if not isinstance(raw, dict) or not isinstance(raw.get("rows"), list):
+        raise TableOCRError("Datalab extraction_schema_json has no rows array")
     if not isinstance(raw.get("starts_with_brought_forward", False), bool):
         raise TableOCRError("Datalab starts_with_brought_forward must be a boolean")
     for index, row in enumerate(raw["rows"]):
@@ -430,10 +434,14 @@ def _datalab_document(raw: object) -> dict[str, Any]:
             if row.get(field) is not None and not isinstance(row[field], str):
                 raise TableOCRError(f"Datalab row {index} {field} must be a money string")
     total = raw.get("printed_grand_total")
-    if total is not None and total != [] and (
-        not isinstance(total, list) or len(total) != 2 or not all(isinstance(v, str) and v.strip() for v in total)
-    ):
-        raise TableOCRError("Datalab printed_grand_total must be an empty array or two money strings")
+    if total is not None and total != []:
+        # The provider sometimes emits a scalar, singleton, or totals for
+        # multiple periods. Never guess a pair. The transcribed footer is
+        # still available to Stage B, as are all of the original ledger rows.
+        if not isinstance(total, list) or len(total) != 2:
+            return {**raw, "printed_grand_total": []}
+        if not all(isinstance(v, str) and v.strip() for v in total):
+            raise TableOCRError("Datalab printed_grand_total pair must contain two money strings")
     return raw
 
 
@@ -460,6 +468,13 @@ def extract_datalab_pdf(
             cache_hit=cache_hit, status=status,
         )
 
+    def checked(document: dict[str, Any]) -> dict[str, Any]:
+        if not document["rows"]:
+            if document.get("starts_with_brought_forward"):
+                raise TableOCRError("Datalab returned no rows and reported Brought Forward")
+            raise DatalabEmptyError("Datalab extraction_schema_json has no rows")
+        return document
+
     if cached is not None and cached.is_file():
         try:
             entry = json.loads(cached.read_bytes())
@@ -469,8 +484,8 @@ def extract_datalab_pdf(
             pass  # A broken cache entry is a miss.
         else:
             if type(pages) is int and pages > 0 and expected_pages in (None, pages):
-                record(pages, cache_hit=True)
-                return document
+                record(pages, cache_hit=True, status="success" if document["rows"] else "failure")
+                return checked(document)
 
     api_key = os.getenv("DATALAB_API_KEY", "").strip()
     if not api_key:
@@ -492,7 +507,9 @@ def extract_datalab_pdf(
         # A completed job with unusable output still incurred its page charge.
         record(pages, status="failure")
         raise
-    record(pages)
+    # A valid empty response is billable and repeatable. Cache it so auto
+    # can reuse the fast attempt without buying the same read again.
+    record(pages, status="success" if document["rows"] else "failure")
     if cached is not None:
         try:
             cached.parent.mkdir(parents=True, exist_ok=True)
@@ -502,4 +519,4 @@ def extract_datalab_pdf(
                 Path(tmp.name).replace(cached)
         except OSError:
             pass
-    return document
+    return checked(document)

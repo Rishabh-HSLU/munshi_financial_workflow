@@ -4,7 +4,7 @@ from .balance_sheet import HeadSuggestion, PurposeSuggestion, draft_adjustment_p
 from .gateway import AIGatewayError, AIResponse, UsageRecord, active_call_policy, call_ai, rejected_completion
 from .json_response import decode_json_response
 from .table_ocr import (
-    DATALAB_MONEY_FIELDS, DATALAB_PAGE_SCHEMA, TableOCRError, extract_datalab_pdf, parse_pdf_tables, table_ocr_enabled,
+    DATALAB_MONEY_FIELDS, DATALAB_PAGE_SCHEMA, DatalabEmptyError, TableOCRError, extract_datalab_pdf, parse_pdf_tables, table_ocr_enabled,
 )
 
 __all__ = [
@@ -12,5 +12,5 @@ __all__ = [
     "rejected_completion",
     "HeadSuggestion", "PurposeSuggestion", "draft_adjustment_purpose", "suggest_head_mappings",
     "TableOCRError", "parse_pdf_tables", "table_ocr_enabled",
-    "DATALAB_MONEY_FIELDS", "DATALAB_PAGE_SCHEMA", "extract_datalab_pdf",
+    "DATALAB_MONEY_FIELDS", "DATALAB_PAGE_SCHEMA", "DatalabEmptyError", "extract_datalab_pdf",
 ]
