@@ -635,6 +635,185 @@ def _deduplicate_tree_with_drift_tracking(
     return leaves, drifting_subtrees
 
 
+_TOTAL_LABEL_TOKEN_RE = re.compile(r"\b(?:sub\s*-?\s*total|total)\b", re.I)
+
+
+def _is_placeholder_name(name: str) -> bool:
+    """True when a row label carries no ledger identity (dashes/dots only)."""
+    return not any(character.isalnum() for character in name)
+
+
+def _is_total_labelled(row: _NormalizedRow) -> bool:
+    return bool(_TOTAL_LABEL_TOKEN_RE.search(_normalized_control_label(row.name)))
+
+
+def _has_turnover_evidence(row: _NormalizedRow) -> bool:
+    return (
+        row.opening_signed is not None
+        or row.tx_dr != _ZERO
+        or row.tx_cr != _ZERO
+    )
+
+
+def _placeholder_is_structural(row: _NormalizedRow) -> bool:
+    """A placeholder label is only treated as a separator with independent evidence."""
+    return row.is_bold or row.indent_level is not None or _has_turnover_evidence(row)
+
+
+def _gross_printed_accepted(
+    leaves: list[_NormalizedRow],
+    printed_gt: tuple[Decimal, Decimal] | None,
+    all_rows: list[_NormalizedRow],
+) -> bool:
+    """Accept a printed footer only under an independently proven gross basis.
+
+    The leaf closing balances must balance to exact Rs.0.00 and the printed
+    footer must be reconcilable as a gross basis: the per-side turnover sums,
+    a duplicated gross value (closing/turnover/opening+closing volume) on a
+    multi-column table, or a table whose every leaf closing is proven by the
+    Opening + Tx Dr - Tx Cr identity. Closing-only tables without turnover
+    evidence never qualify here; they remain Loop 1 / CA-review territory.
+    """
+    dr_sum = sum((r.closing_dr for r in leaves), _ZERO)
+    cr_sum = sum((r.closing_cr for r in leaves), _ZERO)
+    if dr_sum != cr_sum or dr_sum <= _ZERO:
+        return False
+    if printed_gt is None or (dr_sum, cr_sum) == printed_gt:
+        return True
+    tx_dr_sum = sum((r.tx_dr for r in leaves), _ZERO)
+    tx_cr_sum = sum((r.tx_cr for r in leaves), _ZERO)
+    if tx_dr_sum > _ZERO and tx_cr_sum > _ZERO and printed_gt == (tx_dr_sum, tx_cr_sum):
+        return True
+    if printed_gt[0] != printed_gt[1] or printed_gt[0] <= _ZERO:
+        return False
+    value = printed_gt[0]
+    closing_abs_leaves = sum(
+        (abs(r.closing_dr - r.closing_cr) for r in leaves), _ZERO
+    )
+    opening_abs_leaves = sum(
+        (abs(r.opening_signed or _ZERO) for r in leaves), _ZERO
+    )
+    candidates = {
+        dr_sum + cr_sum,
+        closing_abs_leaves,
+        tx_dr_sum + tx_cr_sum,
+        opening_abs_leaves + closing_abs_leaves,
+        sum((r.closing_dr + r.closing_cr for r in all_rows), _ZERO),
+        sum((abs(r.closing_dr - r.closing_cr) for r in all_rows), _ZERO),
+    }
+    if value in candidates and any(_has_turnover_evidence(r) for r in leaves):
+        return True
+    return bool(leaves) and all(
+        r.opening_signed is not None
+        and r.opening_unsigned_mag is None
+        and r.opening_signed + r.tx_dr - r.tx_cr == r.closing_dr - r.closing_cr
+        for r in leaves
+    )
+
+
+def _collapse_mixed_side_groups(rows: list[_NormalizedRow]) -> list[_NormalizedRow]:
+    """Collapse bold/group/total-labelled parents over contiguous mixed-side children.
+
+    A parent is collapsed only when the signed net of the contiguous subtree
+    roots immediately following it equals the parent net exactly (single-root
+    blocks require a proven subtree or explicit indentation). This is the
+    fallback analogue of the primary same-side tree dedup for parents whose
+    children net opposing sides.
+    """
+    n = len(rows)
+    ends = list(range(1, n + 1))
+    for i in range(n - 1, -1, -1):
+        row = rows[i]
+        parent_net = row.closing_dr - row.closing_cr
+        if parent_net == _ZERO:
+            continue
+        if not (_is_group_candidate(row) or _is_total_labelled(row)):
+            continue
+        accumulated = _ZERO
+        roots = 0
+        first = i + 1
+        j = i + 1
+        while j < n:
+            if (
+                row.indent_level is not None
+                and rows[j].indent_level is not None
+                and rows[j].indent_level < row.indent_level
+            ):
+                break
+            accumulated += rows[j].closing_dr - rows[j].closing_cr
+            roots += 1
+            j = ends[j]
+            if accumulated == parent_net:
+                indented_child = (
+                    row.indent_level is not None
+                    and rows[first].indent_level is not None
+                    and rows[first].indent_level > row.indent_level
+                )
+                if roots >= 2 or ends[first] > first + 1 or indented_child:
+                    ends[i] = j
+                break
+    return [
+        rows[idx]
+        for idx in range(n)
+        if ends[idx] == idx + 1 and (rows[idx].closing_dr > _ZERO or rows[idx].closing_cr > _ZERO)
+    ]
+
+
+def _structural_fallback_leaves(
+    normalized: list[_NormalizedRow],
+    primary_leaves: list[_NormalizedRow],
+    printed_gt: tuple[Decimal, Decimal] | None,
+    tx_gt: tuple[Decimal, Decimal] | None,
+    carries: dict[int, tuple[Decimal, ...]],
+) -> list[_NormalizedRow] | None:
+    """Loop 2 deterministic generalization, tried only after primary solving fails.
+
+    Every variant must still tie out to exact Rs.0.00 (against the printed
+    closing control, or a proven gross basis) before it is accepted.
+    """
+
+    def accepted(leaves: list[_NormalizedRow]) -> list[_NormalizedRow] | None:
+        if leaves and _gross_printed_accepted(leaves, printed_gt, normalized):
+            return leaves
+        return None
+
+    gross_only = accepted(list(primary_leaves))
+    if gross_only is not None:
+        return gross_only
+
+    if printed_gt is not None or tx_gt is not None:
+        from src.ingest.stage_b_hierarchy import resolve_hierarchy
+
+        proven = resolve_hierarchy(
+            list(normalized), printed_gt=printed_gt, tx_gt=tx_gt, carries=carries
+        )
+        if proven is not None:
+            hierarchy_leaves = accepted(list(proven[0]))
+            if hierarchy_leaves is not None:
+                return hierarchy_leaves
+
+    no_placeholder = [
+        r for r in normalized
+        if not (_is_placeholder_name(r.name) and _placeholder_is_structural(r))
+    ]
+    no_total_label = [r for r in normalized if not _is_total_labelled(r)]
+    no_both = [r for r in no_placeholder if not _is_total_labelled(r)]
+
+    for candidate_rows in (no_placeholder, no_total_label, no_both):
+        if len(candidate_rows) == len(normalized):
+            continue
+        cand_leaves, _drifting = _deduplicate_tree_with_drift_tracking(list(candidate_rows))
+        result = accepted(list(cand_leaves))
+        if result is not None:
+            return result
+
+    for candidate_rows in (no_both, no_placeholder, no_total_label, list(normalized)):
+        result = accepted(_collapse_mixed_side_groups(list(candidate_rows)))
+        if result is not None:
+            return result
+    return None
+
+
 def _repair_closing_via_horizontal_identity(
     rows: list[_NormalizedRow],
     printed_gt: tuple[Decimal, Decimal] | None,
@@ -929,6 +1108,43 @@ def solve_extracted_table(
         else:
             continue
         if page in carries and carries[page] != values:
+            existing = carries[page]
+            cumulative_closing = (
+                sum((r.closing_dr for r in normalized if r.page_number <= page), _ZERO),
+                sum((r.closing_cr for r in normalized if r.page_number <= page), _ZERO),
+            )
+            cumulative_vector = (
+                sum(((r.opening_signed or _ZERO) for r in normalized if r.page_number <= page), _ZERO),
+                sum((r.tx_dr for r in normalized if r.page_number <= page), _ZERO),
+                sum((r.tx_cr for r in normalized if r.page_number <= page), _ZERO),
+                sum(
+                    ((r.closing_dr - r.closing_cr) for r in normalized if r.page_number <= page),
+                    _ZERO,
+                ),
+            )
+
+            existing_corroborated = (
+                cumulative_vector == existing if len(existing) == 4
+                else cumulative_closing == existing
+            )
+            values_corroborated = (
+                cumulative_vector == values if len(values) == 4
+                else cumulative_closing == values
+            )
+
+            # Full-vector carries can be resolved componentwise: keep the one
+            # carry exactly corroborated by the cumulative rows when the other
+            # is not. Opposite-sign nets, closing-only conflicts, and
+            # conflicts corroborated by neither side stay fail-closed.
+            if (
+                len(existing) == 4
+                and len(values) == 4
+                and existing[-1] * values[-1] >= _ZERO
+                and existing_corroborated != values_corroborated
+            ):
+                if values_corroborated:
+                    carries[page] = values
+                continue
             raise StageBSolverError("Conflicting brought and carried balances")
         carries[page] = values
 
@@ -984,6 +1200,18 @@ def solve_extracted_table(
             debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
             credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
             tied_out = True
+
+    if not tied_out:
+        fallback_leaves = _structural_fallback_leaves(
+            normalized, leaves, printed_gt, tx_gt, carries
+        )
+        if fallback_leaves is not None:
+            leaves = fallback_leaves
+            debit_sum = sum((r.closing_dr for r in leaves), _ZERO)
+            credit_sum = sum((r.closing_cr for r in leaves), _ZERO)
+            tied_out = True
+            if audit is not None:
+                audit["loop2_structural_fallback"] = True
 
     if not tied_out:
         raise StageBSolverError(
