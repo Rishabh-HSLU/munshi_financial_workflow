@@ -12,6 +12,7 @@ checks/
 ├── evals/
 │   ├── __init__.py
 │   ├── __main__.py
+│   ├── datalab_bakeoff.py
 │   ├── graduate.py
 │   ├── ocr_cache.py
 │   ├── run_blind_benchmark.py
