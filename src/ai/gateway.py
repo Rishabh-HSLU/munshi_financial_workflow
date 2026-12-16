@@ -632,8 +632,15 @@ def decisions_ledger_path() -> Path:
     return Path(override) if override else _GATEWAY_ROOT / "reports" / "stage_a_decisions_ledger.jsonl"
 
 
-def decisions_spent_inr(ledger_path: Path | None = None) -> Decimal:
-    """Exact cumulative INR booked on the Decisions ledger (Decimal strings only)."""
+def decisions_spent_inr(
+    ledger_path: Path | None = None, *, feature: str | None = None
+) -> Decimal:
+    """Exact cumulative INR booked on the Decisions ledger (Decimal strings only).
+
+    With ``feature`` set, only rows booked under that feature count, so
+    Stage A, F6 and BOOKS_TRIAGE budgets cannot starve each other. Without
+    it, the historic all-features total is preserved for existing callers.
+    """
     path = ledger_path if ledger_path is not None else decisions_ledger_path()
     spent = ZERO
     if not path.is_file():
@@ -642,8 +649,11 @@ def decisions_spent_inr(ledger_path: Path | None = None) -> Decimal:
         if not line.strip():
             continue
         try:
-            spent += Decimal(str(json.loads(line).get("inr_cost", "0")))
-        except (ValueError, InvalidOperation):
+            row = json.loads(line)
+            if feature is not None and row.get("feature") != feature:
+                continue
+            spent += Decimal(str(row.get("inr_cost", "0")))
+        except (ValueError, InvalidOperation, AttributeError):
             continue
     return spent
 
@@ -700,6 +710,7 @@ def call_decisions(
     estimated_input_tokens: int = 0,
     model_name: str = DECISIONS_MODEL,
     feature: str = "STAGE_A",
+    budget_inr: Decimal | None = None,
     timeout: float = 120.0,
 ) -> DecisionsResult | None:
     """Make at most one live Decisions API call, cached by SHA-256 and metered in Decimal.
@@ -707,8 +718,10 @@ def call_decisions(
     Returns ``None`` on mock mode, missing key, budget exhaustion, transport or
     HTTP failure, or a malformed response — callers fall back deterministically.
     A cache hit performs no network call and costs exactly INR 0. Live calls are
-    gated by a cumulative INR budget (``STAGE_A_AI_BUDGET_INR``, default ₹5)
-    checked against the ledger plus a conservative token estimate.
+    gated by a cumulative INR budget checked against this feature's own ledger
+    spend plus a conservative token estimate: an explicit ``budget_inr`` wins,
+    otherwise ``STAGE_A_AI_BUDGET_INR`` (default ₹5) applies per feature, so
+    Stage A, F6 and BOOKS_TRIAGE never share one starving cap.
     """
     key = _decisions_api_key()
     if os.getenv("AI_PROVIDER", "live").strip().lower() == "mock" or key is None:
@@ -739,9 +752,19 @@ def call_decisions(
     rate = _decisions_rate_inr()
     if rate is None:
         return None
-    budget = _decisions_decimal_env("STAGE_A_AI_BUDGET_INR", Decimal("5"))
+    if budget_inr is None:
+        budget = _decisions_decimal_env("STAGE_A_AI_BUDGET_INR", Decimal("5"))
+    elif isinstance(budget_inr, bool):
+        return None
+    else:
+        try:
+            budget = budget_inr if isinstance(budget_inr, Decimal) else Decimal(str(budget_inr))
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+        if not budget.is_finite() or budget < 0:
+            return None
     estimate = Decimal(max(0, int(estimated_input_tokens))) * DECISIONS_USD_PER_MILLION_INPUT_TOKENS / Decimal(1_000_000) * rate
-    if decisions_spent_inr() + estimate > budget:
+    if decisions_spent_inr(feature=feature) + estimate > budget:
         return None
     request = urllib.request.Request(
         DECISIONS_ENDPOINT,
