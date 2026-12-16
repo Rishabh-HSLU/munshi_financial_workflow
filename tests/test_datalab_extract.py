@@ -281,6 +281,50 @@ class DatalabExtractTests(unittest.TestCase):
         with pymupdf.open(stream=_form(self.requests()[0])["file"], filetype="pdf") as upload:
             self.assertEqual(len(upload), 2)
 
+    def test_zero_row_cover_page_tolerated_but_all_empty_segment_fails_closed(self):
+        os.environ["TABLE_OCR_CACHE"] = "0"
+        with pymupdf.open() as doc:
+            for _ in range(3):
+                doc.new_page()
+            pdf = doc.tobytes()
+        data = _document()
+        # Cover page is local page 0 (original page 1): no rows cite it.
+        # TB rows live on local pages 1-2 (original pages 2-3).
+        data["rows"][0]["account_name_citations"] = [{
+            "block": "/page/1/Table/4", "page": 1, "text": "Cash", "offset": 7,
+            "length": 4, "score": 1.0, "bbox": [10, 20, 30, 40],
+        }]
+        data["rows"][1] = {
+            "account_name": "Capital", "closing_cr": AMOUNT, "page_number": 2,
+            "closing_cr_citations": [{"block": "/page/1/Table/5", "page": 1}],
+        }
+        data["rows"].append({"account_name": "Grand Total", "page_number": 3, "row_kind": "grand_total"})
+        self.http.side_effect = _job(data, 3)
+        result = vision.extract_segment_with_vision(pdf, _triage((1, 2, 3), 3), extractor_name="datalab-fast")
+        self.assertEqual([p.page_number for p in result.pages], [1, 2, 3])
+        self.assertEqual(result.pages[0].rows, ())
+        self.assertEqual([r.account_name for r in result.table.rows], ["Cash", "Capital", "Grand Total"])
+        self.assertEqual([r.page_number for r in result.table.rows], [2, 2, 3])
+        cash, capital, _total = result.table.rows
+        self.assertEqual(cash.closing_dr, AMOUNT)
+        self.assertEqual(cash.citations[0]["page_number"], 2)
+        self.assertEqual(cash.citations[0]["field"], "account_name")
+        self.assertEqual(cash.citations[0]["text"], "Cash")
+        self.assertEqual(cash.citations[0]["bbox"], [10, 20, 30, 40])
+        self.assertEqual(capital.citations[0]["page_number"], 2)
+        self.assertEqual(capital.citations[0]["field"], "closing_cr")
+        tb = solve_extracted_table(result.table, source_doc_id="doc")
+        self.assertEqual(tb.lines[0].current_year_debit, Decimal("123456.78"))
+        # Entire segment empty still fails closed (upstream has-no-rows path).
+        self.http.side_effect = _job({**_document(), "rows": []}, 3)
+        with self.assertRaises(vision.VisionExtractionError):
+            vision.extract_segment_with_vision(pdf, _triage((1, 2, 3), 3), extractor_name="datalab-fast")
+        # Stage-level guard: even a (mocked) empty-rows payload raises.
+        with patch.object(vision, "extract_datalab_pdf", return_value={"rows": []}), \
+                self.assertRaisesRegex(vision.VisionExtractionError, "no rows for the segment"):
+            vision.extract_segment_with_vision(pdf, _triage((1, 2, 3), 3), extractor_name="datalab-fast")
+        self.assertEqual(self.http.call_count, 6)
+
     def test_bakeoff_b2_reuses_fast_then_escalates_only_on_solver_failure(self):
         self.http.side_effect = _job(_document(credit="15.00")) + _job(_document())
         b1 = bakeoff._run_one_arm_pdf("B1", self.pdf, _triage(), "doc")

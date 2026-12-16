@@ -1410,8 +1410,13 @@ def _extract_segment_with_datalab(
             is_bold=item.get("is_bold", False),
             **{name: _opt_str(item.get(name)) for name in DATALAB_MONEY_FIELDS},
         ))
-    if not all(grouped.values()):
-        raise VisionExtractionError("Datalab returned no rows for a requested page")
+    # A multi-page bundle may include 0-row cover/separator/notes pages
+    # (Arm A parity): record those as empty PageExtractionResults below and
+    # keep extracting. Fail closed only when the whole segment is empty;
+    # upstream already rejects status != complete, success is False, and
+    # malformed JSON before this grouping.
+    if not any(grouped.values()):
+        raise VisionExtractionError("Datalab returned no rows for the segment")
 
     total = data.get("printed_grand_total")
     table = ExtractedTable(
