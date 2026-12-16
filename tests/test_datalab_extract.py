@@ -87,7 +87,7 @@ class DatalabExtractTests(unittest.TestCase):
         self.ledger = root / "usage.jsonl"
         self.cache = root / "cache"
         self.enterContext(patch.dict(os.environ, {
-            "AI_PROVIDER": "live", "DATALAB_API_KEY": "offline-key",
+            "AI_PROVIDER": "live", "DATALAB_API_KEY": "offline-key", "STAGE_A_DECISIONS_DOTENV": "0",
             "AI_USAGE_LEDGER": str(self.ledger), "USD_TO_INR_RATE": "83.25",
             "TABLE_OCR_CACHE_DIR": str(self.cache),
         }, clear=True))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from datetime import date
 from io import BytesIO
+import os
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
@@ -142,6 +143,10 @@ class StageATriageTests(unittest.TestCase):
         self.assertFalse(segments[primary].pages[0].has_grand_total)
 
     def setUp(self) -> None:
+        # Deterministic Stage A tests stay offline: force the mock provider so
+        # the Decisions refinement (live only with a key) never fires here.
+        self._env_patch = patch.dict(os.environ, {"AI_PROVIDER": "mock"})
+        self._env_patch.start()
         self._orig_urlopen = urllib.request.urlopen
         self._orig_connect = socket.create_connection
 
@@ -154,6 +159,7 @@ class StageATriageTests(unittest.TestCase):
     def tearDown(self) -> None:
         urllib.request.urlopen = self._orig_urlopen
         socket.create_connection = self._orig_connect
+        self._env_patch.stop()
 
     def test_zero_ai_or_network_imports(self) -> None:
         src_path = Path(__file__).resolve().parents[1] / "src" / "ingest" / "stage_a_triage.py"

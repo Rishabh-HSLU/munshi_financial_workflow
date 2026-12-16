@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import csv
 from dataclasses import dataclass, replace
 from datetime import date
+import hashlib
 from io import StringIO
 from itertools import pairwise
 import os
@@ -15,7 +18,7 @@ import shutil
 import statistics
 import subprocess
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Any, Callable, Literal
 
 from PIL import Image
 import pymupdf
@@ -36,7 +39,9 @@ from src.ingest.stage1_geometry import (
 )
 
 __all__ = [
+    "AiPageDecision",
     "DEFAULT_TRIAGE_DPI",
+    "Diagnostic",
     "DocumentTriage",
     "MultiTBKind",
     "PageRole",
@@ -213,6 +218,8 @@ class PageTriage:
     garbled_digital_downgrade: bool = False
     printed_page: int | None = None
     printed_pages: int | None = None
+    doc_entity: str | None = None
+    doc_entity_confidence: float | None = None
 
 
 @dataclass(frozen=True)
@@ -228,6 +235,35 @@ class TBSegment:
     has_grand_total: bool
     starts_with_brought_forward: bool
     route: SegmentRoute
+    doc_entity: str | None = None
+    doc_entity_confidence: float | None = None
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """Low-confidence page diagnostic: plain English for the CA plus a PII-free structural trace.
+
+    ``message`` is written for a chartered accountant (no system jargon, no
+    document text). The remaining fields are the Loop 1/Loop 2 structural
+    trace: page number, bucket, entity choice and its calibrated confidence,
+    runner-up entity, probability gap, deterministic signals, and boundary
+    cue probabilities. Page text and entity hints are never copied here.
+    """
+
+    page_number: int
+    bucket: str
+    message: str
+    doc_entity: str | None
+    confidence: float | None
+    runner_up_entity: str | None
+    top_gap: float | None
+    source_kind: str
+    numeric_row_count: int
+    deterministic_role: str
+    ai_role: str
+    brought_forward_probability: float | None
+    grand_total_probability: float | None
+    continuation_probability: float | None
 
 
 @dataclass(frozen=True)
@@ -240,6 +276,8 @@ class DocumentTriage:
     segments: tuple[TBSegment, ...]
     primary_index: int | None
     multi_tb_kind: MultiTBKind
+    diagnostics: tuple[Diagnostic, ...] = ()
+    doc_entity: str | None = None
 
     @property
     def primary_segment(self) -> TBSegment | None:
@@ -1119,13 +1157,350 @@ def _classify_multi_tb_and_primary(segments: tuple[TBSegment, ...]) -> tuple[Mul
     return kind, primary
 
 
+# --- Stage A Decisions classifier: declarative CA document entities + boundary cues ---
+# One Decisions API call per PDF asks, per page: which of the nine CA document
+# entities it is (choice), and three boundary-cue probabilities (starts with
+# Brought Forward, has a Grand Total, is a continuation). Roles are then derived
+# declaratively in code and fused with the deterministic signals above, so the
+# same classifier adapts cleanly to future multi-document routing. Any failure
+# (mock mode, missing key, budget, transport, malformed answer) returns None
+# and the deterministic triage below is used unchanged.
+
+_AI_SCHEMA_VERSION = "stage-a-ca-decisions-v1"
+CA_ENTITY_CLASSES: tuple[str, ...] = (
+    "trial_balance",
+    "balance_sheet",
+    "profit_and_loss",
+    "bank_statement",
+    "cash_book",
+    "schedules_notes",
+    "tax_gst_filing",
+    "cover_audit_report",
+    "blank_or_other",
+)
+ENTITY_CRITERIA: dict[str, str] = {
+    "trial_balance": "Trial Balance statement (Trial Balance title/header, Particulars with Debit/Credit balances, usually a Grand Total).",
+    "balance_sheet": "Balance Sheet (assets, liabilities and funds as at a date), including detailed balance sheet schedules.",
+    "profit_and_loss": "Profit & Loss, or Income & Expenditure, statement for a period.",
+    "bank_statement": "Bank statement or bank reconciliation statement.",
+    "cash_book": "Cash book, Receipts & Payments statement, or Cash Flow statement.",
+    "schedules_notes": "Schedules, group summaries, registers, notes to accounts, accounting policies, or supporting lists forming part of the accounts.",
+    "tax_gst_filing": "Tax or GST return, challan, or filing working.",
+    "cover_audit_report": "Auditor's report, audit annexure or observations, or a cover letter.",
+    "blank_or_other": "Blank page or anything else not listed above.",
+}
+_ENTITY_FALLBACK_ROLE: dict[str, PageRole] = {
+    "balance_sheet": "NON_TB_STATEMENT",
+    "profit_and_loss": "NON_TB_STATEMENT",
+    "bank_statement": "NON_TB_STATEMENT",
+    "cash_book": "NON_TB_STATEMENT",
+    "schedules_notes": "NON_TB_STATEMENT",
+    "tax_gst_filing": "NON_TB_STATEMENT",
+    "cover_audit_report": "NON_TB_STATEMENT",
+    "blank_or_other": "COVER_OR_NOTES",
+}
+_DIAGNOSTIC_MESSAGES: dict[str, str] = {
+    "AMBIGUOUS_TIE": "Page {n} could be two different kinds of document, so we could not tell which it is. Please check this page before posting.",
+    "UNKNOWN_DOCUMENT_TYPE": "Page {n} does not clearly match any known document type. Please check this page before posting.",
+    "POOR_SCAN_QUALITY": "Page {n} is a poor-quality scan and is hard to read, so we could not classify it confidently. Please check this page before posting.",
+    "MIXED_OR_PARTIAL_PAGE": "Page {n} appears to contain more than one part, or only part of a statement, so its boundaries are unclear. Please check this page before posting.",
+}
+
+
+@dataclass(frozen=True)
+class AiPageDecision:
+    """Validated Decisions answers for one page (calibrated probabilities in [0, 1])."""
+
+    page_number: int
+    entity: str
+    entity_probabilities: dict[str, float]
+    entity_confidence: float
+    brought_forward_probability: float
+    grand_total_probability: float
+    continuation_probability: float
+
+
+AiDecisionsProvider = Callable[[Path, int], "list[AiPageDecision] | None"]
+
+
+def _is_probability(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0.0 <= float(value) <= 1.0
+
+
+def _decisions_questions(page_count: int) -> dict[str, Any]:
+    questions: dict[str, Any] = {}
+    for n in range(1, page_count + 1):
+        questions[f"page_{n}_entity"] = {
+            "type": "choice",
+            "instructions": f"Consider page {n} of the PDF document in the input (pages counted from 1 in document order). What kind of document is page {n}?",
+            "criteria": dict(ENTITY_CRITERIA),
+        }
+        questions[f"page_{n}_starts_with_brought_forward"] = {
+            "type": "noul",
+            "instructions": f"On page {n} of the PDF, does the first ledger or table row read 'Brought Forward' (or 'B/F')?",
+        }
+        questions[f"page_{n}_has_grand_total"] = {
+            "type": "noul",
+            "instructions": f"On page {n} of the PDF, is there a Grand Total (or final total) row for that statement on this page?",
+        }
+        questions[f"page_{n}_is_continuation"] = {
+            "type": "noul",
+            "instructions": f"Is page {n} of the PDF a continuation of a statement that began on an earlier page?",
+        }
+    return questions
+
+
+def _noul_probability(answer: Any) -> float | None:
+    if not isinstance(answer, dict) or answer.get("type") != "noul":
+        return None
+    prob = answer.get("noul")
+    conf = answer.get("confidence")
+    if not _is_probability(prob) or not _is_probability(conf):
+        return None
+    if abs(float(conf) - max(float(prob), 1.0 - float(prob))) > 0.02:
+        return None
+    return float(prob)
+
+
+def _page_decisions_from_answers(answers: Any, page_count: int) -> list[AiPageDecision] | None:
+    if not isinstance(answers, dict):
+        return None
+    decisions: list[AiPageDecision] = []
+    for n in range(1, page_count + 1):
+        entity_answer = answers.get(f"page_{n}_entity")
+        if not isinstance(entity_answer, dict) or entity_answer.get("type") != "choice":
+            return None
+        probs = entity_answer.get("probabilities")
+        choice = entity_answer.get("choice")
+        conf = entity_answer.get("confidence")
+        if choice not in ENTITY_CRITERIA or not isinstance(probs, dict) or set(probs) != set(ENTITY_CRITERIA):
+            return None
+        if not all(_is_probability(v) for v in probs.values()) or not _is_probability(conf):
+            return None
+        prob_map = {str(k): float(v) for k, v in probs.items()}
+        if abs(sum(prob_map.values()) - 1.0) > 0.02 or abs(float(conf) - max(prob_map.values())) > 0.02:
+            return None
+        bf = _noul_probability(answers.get(f"page_{n}_starts_with_brought_forward"))
+        gt = _noul_probability(answers.get(f"page_{n}_has_grand_total"))
+        cont = _noul_probability(answers.get(f"page_{n}_is_continuation"))
+        if bf is None or gt is None or cont is None:
+            return None
+        decisions.append(
+            AiPageDecision(
+                page_number=n,
+                entity=str(choice),
+                entity_probabilities=prob_map,
+                entity_confidence=float(conf),
+                brought_forward_probability=bf,
+                grand_total_probability=gt,
+                continuation_probability=cont,
+            )
+        )
+    return decisions
+
+
+def _classify_pages_with_ai(pdf_path: Path, page_count: int) -> list[AiPageDecision] | None:
+    """One cached Decisions call for the whole PDF; None means deterministic fallback.
+
+    The gateway is loaded lazily: this module must stay importable and fully
+    deterministic offline (mock mode, missing key, or an unavailable gateway),
+    while the provider client itself lives in ``src.ai.gateway``.
+    """
+    import importlib
+
+    try:
+        gateway = importlib.import_module("src.ai.gateway")
+    except Exception:
+        return None
+    if not gateway.decisions_enabled():
+        return None
+    call_decisions = gateway.call_decisions
+    try:
+        data = pdf_path.read_bytes()
+    except OSError:
+        return None
+    if len(data) > 50_000_000 or not data.startswith(b"%PDF"):
+        return None
+    questions = _decisions_questions(page_count)
+    input_blocks = [
+        {"type": "text", "text": f"PDF document with {page_count} page(s), counted from 1 in document order.\n"},
+        {"type": "document", "data": base64.b64encode(data).decode("ascii"), "mime_type": "application/pdf"},
+    ]
+    result = call_decisions(
+        input_blocks=input_blocks,
+        questions=questions,
+        source_doc_id="sha256:" + hashlib.sha256(data).hexdigest(),
+        schema_version=_AI_SCHEMA_VERSION,
+        estimated_input_tokens=page_count * 1500 + len(questions) * 80,
+    )
+    if result is None:
+        return None
+    return _page_decisions_from_answers(result.answers, page_count)
+
+
+def _derive_ai_roles(
+    refined_pages: list[PageTriage],
+    deterministic_by_number: dict[int, PageTriage],
+    decisions: list[AiPageDecision],
+) -> tuple[list[PageRole], list[str | None], list[float | None], list[Diagnostic]]:
+    """Map (entity choice, boundary cues, deterministic signals) to a PageRole per page."""
+    roles: list[PageRole] = []
+    entities: list[str | None] = []
+    confidences: list[float | None] = []
+    diagnostics: list[Diagnostic] = []
+    prev_role: str | None = None
+    prev_gt_probability = 0.0
+    for page, decision in zip(refined_pages, decisions, strict=True):
+        det = deterministic_by_number.get(page.page_number, page)
+        entity = decision.entity
+        confidence = decision.entity_confidence
+        # Explicit printed-title vetoes: a deterministic non-TB banner (or a TB
+        # title plus TB headers) overrides a low-confidence opposing AI choice.
+        if entity == "trial_balance" and det.role == "NON_TB_STATEMENT" and confidence < 0.95:
+            entity = max(
+                (name for name in CA_ENTITY_CLASSES if name != "trial_balance"),
+                key=lambda name: decision.entity_probabilities.get(name, 0.0),
+            )
+            confidence = decision.entity_probabilities.get(entity, 0.0)
+        elif entity != "trial_balance" and det.has_tb_title and det.has_tb_headers and confidence < 0.90:
+            entity = "trial_balance"
+            confidence = decision.entity_probabilities.get("trial_balance", 0.0)
+        if det.source_kind == "blank" or det.role == "BLANK":
+            role: PageRole = "BLANK"
+        elif entity != "trial_balance":
+            role = _ENTITY_FALLBACK_ROLE[entity]
+        else:
+            continuation_cue = decision.continuation_probability >= 0.5 or decision.brought_forward_probability >= 0.5
+            if prev_role in ("TB_START", "TB_CONTINUATION"):
+                fresh_start = (det.printed_page == 1 or prev_gt_probability >= 0.5) and not continuation_cue
+                role = "TB_START" if fresh_start else "TB_CONTINUATION"
+            else:
+                role = "TB_START"
+        roles.append(role)
+        entities.append(entity)
+        confidences.append(confidence)
+
+        ranked = sorted(decision.entity_probabilities.items(), key=lambda item: item[1], reverse=True)
+        top_probability = ranked[0][1] if ranked else 0.0
+        runner_up, runner_probability = ranked[1] if len(ranked) > 1 else (None, None)
+        top_gap = (top_probability - runner_probability) if runner_probability is not None else None
+        conf = decision.entity_confidence
+        buckets: list[str] = []
+        if (det.source_kind == "scanned" or det.garbled_digital_downgrade) and conf < 0.70 and (
+            det.numeric_row_count < 3 or len(det.top_preview) < 2 or conf < 0.60
+        ):
+            buckets.append("POOR_SCAN_QUALITY")
+        if top_gap is not None and top_gap < 0.10 and conf < 0.90:
+            buckets.append("AMBIGUOUS_TIE")
+        if conf < 0.50:
+            buckets.append("UNKNOWN_DOCUMENT_TYPE")
+        if (
+            (decision.brought_forward_probability > 0.7 and decision.grand_total_probability > 0.7)
+            or (decision.grand_total_probability > 0.7 and decision.continuation_probability > 0.7)
+            or (entity == "trial_balance" and 0.35 <= decision.continuation_probability <= 0.65 and conf < 0.70)
+        ):
+            buckets.append("MIXED_OR_PARTIAL_PAGE")
+        for bucket in buckets:
+            diagnostics.append(
+                Diagnostic(
+                    page_number=page.page_number,
+                    bucket=bucket,
+                    message=_DIAGNOSTIC_MESSAGES[bucket].format(n=page.page_number),
+                    doc_entity=decision.entity,
+                    confidence=conf,
+                    runner_up_entity=str(runner_up) if runner_up is not None else None,
+                    top_gap=top_gap,
+                    source_kind=det.source_kind,
+                    numeric_row_count=det.numeric_row_count,
+                    deterministic_role=det.role,
+                    ai_role=role,
+                    brought_forward_probability=decision.brought_forward_probability,
+                    grand_total_probability=decision.grand_total_probability,
+                    continuation_probability=decision.continuation_probability,
+                )
+            )
+        prev_role = role
+        prev_gt_probability = decision.grand_total_probability
+    return roles, entities, confidences, diagnostics
+
+
+def _apply_ai_decisions(
+    refined_pages: list[PageTriage],
+    deterministic_pages: list[PageTriage],
+    decisions: list[AiPageDecision],
+) -> tuple[list[PageTriage], tuple[TBSegment, ...], tuple[Diagnostic, ...]]:
+    """Fuse AI roles/classification into PageTriage objects and rebuild TB segments."""
+    deterministic_by_number = {p.page_number: p for p in deterministic_pages}
+    roles, entities, confidences, diagnostics = _derive_ai_roles(refined_pages, deterministic_by_number, decisions)
+    new_pages: list[PageTriage] = []
+    for page, decision, role, entity, confidence in zip(refined_pages, decisions, roles, entities, confidences, strict=True):
+        new_pages.append(
+            replace(
+                page,
+                role=role,
+                doc_entity=entity,
+                doc_entity_confidence=confidence,
+                starts_with_brought_forward=(
+                    decision.brought_forward_probability >= 0.5
+                    if role in ("TB_START", "TB_CONTINUATION")
+                    else page.starts_with_brought_forward
+                ),
+                has_grand_total=page.has_grand_total or decision.grand_total_probability >= 0.5,
+            )
+        )
+    runs: list[list[PageTriage]] = []
+    current: list[PageTriage] = []
+    for page in new_pages:
+        if page.role == "TB_START":
+            if current:
+                runs.append(current)
+            current = [page]
+        elif page.role == "TB_CONTINUATION":
+            current.append(page)
+        elif current:
+            runs.append(current)
+            current = []
+    if current:
+        runs.append(current)
+    segments: list[TBSegment] = []
+    for seg_idx, seg_pages in enumerate(runs):
+        entity_hint = next((p.entity_hint for p in seg_pages if p.entity_hint), None)
+        dated = next((p for p in seg_pages if p.has_tb_title and p.fy_end), None)
+        fy_start = dated.fy_start if dated else next((p.fy_start for p in seg_pages if p.fy_start), None)
+        fy_end = dated.fy_end if dated else next((p.fy_end for p in seg_pages if p.fy_end), None)
+        confidences_in_seg = [p.doc_entity_confidence for p in seg_pages if p.doc_entity_confidence is not None]
+        segments.append(
+            TBSegment(
+                segment_index=seg_idx,
+                page_numbers=tuple(p.page_number for p in seg_pages),
+                pages=tuple(seg_pages),
+                entity_hint=entity_hint,
+                fy_start=fy_start,
+                fy_end=fy_end,
+                has_grand_total=any(p.has_grand_total for p in seg_pages),
+                starts_with_brought_forward=seg_pages[0].starts_with_brought_forward,
+                route="digital_deterministic" if all(p.source_kind == "digital" for p in seg_pages) else "vision_stage_b",
+                doc_entity="trial_balance",
+                doc_entity_confidence=min(confidences_in_seg) if confidences_in_seg else None,
+            )
+        )
+    return new_pages, tuple(segments), tuple(diagnostics)
+
+
 def triage_pdf(
     path: str | Path,
     *,
     triage_dpi: int = DEFAULT_TRIAGE_DPI,
     max_workers: int | None = None,
+    ai_decisions: AiDecisionsProvider | None = None,
 ) -> DocumentTriage:
-    """Inspect a PDF deterministically (INR 0) for orientation, TB boundaries, and routing."""
+    """Inspect a PDF for orientation, TB boundaries, and routing.
+
+    Deterministic Stage A runs first (INR 0). When a live Decisions key is
+    available and ``AI_PROVIDER`` is not ``mock``, one cached
+    ``gemini-decision-2`` call per PDF refines page roles/entities; any
+    failure falls back cleanly to the deterministic result. Pass
+    ``ai_decisions`` to inject a provider (tests, offline runs)."""
     pdf_path = Path(path)
     if not pdf_path.is_file():
         raise FileNotFoundError(pdf_path)
@@ -1224,7 +1599,26 @@ def triage_pdf(
     else:
         ordered_pages = [page_results[n] for n in range(1, total_pages + 1)]
     refined_pages, segments = _segment_pages(ordered_pages)
+    diagnostics: tuple[Diagnostic, ...] = ()
+    doc_entity: str | None = None
+    try:
+        provider = ai_decisions if ai_decisions is not None else _classify_pages_with_ai
+        ai_page_decisions = provider(pdf_path, total_pages)
+    except Exception:
+        ai_page_decisions = None
+    if ai_page_decisions is not None and len(ai_page_decisions) == total_pages:
+        try:
+            refined_pages, segments, diagnostics = _apply_ai_decisions(
+                list(refined_pages), ordered_pages, ai_page_decisions
+            )
+        except Exception:
+            diagnostics = ()
     multi_tb_kind, primary_index = _classify_multi_tb_and_primary(segments)
+    if segments and primary_index is not None:
+        doc_entity = segments[primary_index].doc_entity
+    elif refined_pages:
+        classified = [p.doc_entity for p in refined_pages if p.doc_entity]
+        doc_entity = Counter(classified).most_common(1)[0][0] if classified else None
 
     return DocumentTriage(
         source_path=str(pdf_path),
@@ -1233,6 +1627,8 @@ def triage_pdf(
         segments=segments,
         primary_index=primary_index,
         multi_tb_kind=multi_tb_kind,
+        diagnostics=diagnostics,
+        doc_entity=doc_entity,
     )
 
 
