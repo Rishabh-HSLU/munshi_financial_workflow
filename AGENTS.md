@@ -21,6 +21,7 @@ checks/
 │   ├── f6_decision_golden.json
 │   ├── graduate.py
 │   ├── ocr_cache.py
+│   ├── rsi_loop1_eval.py
 │   ├── run_blind_benchmark.py
 │   ├── runner.py
 │   ├── stage_a_eval.py
