@@ -77,6 +77,7 @@ src/
 ├── ai/
 │   ├── __init__.py
 │   ├── balance_sheet.py
+│   ├── entity_decision.py
 │   ├── gateway.py
 │   ├── triage.py
 │   ├── table_ocr.py

@@ -310,6 +310,13 @@ def detect(body: Annotated[DetectRequest, BeforeValidator(_require_decimal_strin
                 and re.search(r"\b(?:corpus|earmarked|restricted|general) funds?\b", labels, re.I)):
             return {"ambiguous": False, "entity_type": "npo", "confidence": "0.95",
                     "reason": "Trust expenditure and fund ledgers", "schemas": schemas}
+        if body.entity_type is None:
+            from ..ai.entity_decision import detect_entity_with_decisions
+            decision = detect_entity_with_decisions(body.trial_balance.header, body.trial_balance.lines)
+            if decision is not None:
+                return {"ambiguous": False, "entity_type": decision.entity_type,
+                        "confidence": str(decision.confidence), "reason": decision.reason,
+                        "schemas": schemas}
         return {"ambiguous": True, "schemas": schemas}
     return {"ambiguous": False, "entity_type": result.entity_type,
             "confidence": str(result.confidence), "reason": result.reason, "schemas": schemas}
