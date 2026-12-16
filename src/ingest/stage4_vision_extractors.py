@@ -1,7 +1,7 @@
-"""Stage B pluggable Vision extractors routed exclusively through ``src.ai.call_ai``.
+"""Stage B pluggable Vision and document extractors routed through ``src.ai``.
 
 Design invariants:
-- Single AI gateway boundary: all provider calls go through ``src.ai.call_ai``
+- Single AI gateway boundary: chat completions and document OCR stay in ``src.ai``
   (zero direct provider SDK imports, compliant with ``checks/lint_ai_boundary.py``).
 - Upright rendering: every page is rotated using Stage A's ``PageTriage.rotation_deg``
   via ``rotate_image_clockwise`` before being sent to any Vision model.
@@ -22,7 +22,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from decimal import Decimal
 from html import unescape
@@ -36,7 +36,10 @@ from typing import Any, Callable, Iterator, Protocol
 
 from PIL import Image
 
-from src.ai import AIGatewayError, AIResponse, TableOCRError, call_ai, decode_json_response, parse_pdf_tables
+from src.ai import (
+    AIGatewayError, AIResponse, DATALAB_MONEY_FIELDS, TableOCRError, call_ai, decode_json_response,
+    extract_datalab_pdf, parse_pdf_tables,
+)
 from src.ingest.stage_a_triage import (
     DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise, _AS_ON_DATE_RE, _DATE_RANGE_RE, _extract_fy_range,
 )
@@ -73,9 +76,16 @@ LLAMAPARSE_TIERS: dict[str, str] = {
     "llamaparse-cost-effective": "cost_effective",
 }
 
+DATALAB_TIERS = {"datalab-fast": "fast", "datalab-balanced": "balanced"}
+
 
 def is_llamaparse_extractor(name: str | None) -> bool:
     return (name or "").strip().lower() in LLAMAPARSE_TIERS
+
+
+def is_datalab_extractor(name: str | None) -> bool:
+    return (name or "").strip().lower() in DATALAB_TIERS
+
 
 _RETRYABLE_STATUS_RE = re.compile(r"\bHTTP\s+(429|500|502|503|504)\b", re.I)
 _RETRY_AFTER_RE = re.compile(r"Retry-After\s*=\s*(\d+(?:\.\d+)?)", re.I)
@@ -626,6 +636,13 @@ def extract_segment_with_vision(
             extractor_name=extractor_name,
             source_doc_id=source_doc_id,
             user_id=user_id,
+        )
+
+    if extractor is None and is_datalab_extractor(extractor_name):
+        return _extract_segment_with_datalab(
+            pdf_source, segment, extractor_name=extractor_name.strip().lower(),
+            only_segment=only_segment or len(segment.page_numbers) != triage.total_pages,
+            source_doc_id=source_doc_id, user_id=user_id,
         )
 
     active_extractor = extractor or get_vision_extractor(extractor_name)
@@ -1315,6 +1332,108 @@ def _structure_markdown_page_with_ai(
         model_name=f"llamaparse+{top_resp.model_name or structurer_model}",
         latency_s=elapsed + top_elapsed + bot_elapsed,
         split_retries=1,
+    )
+
+
+@dataclass(frozen=True)
+class DatalabRow(ExtractedRow):
+    """Keep per-field evidence separate from the page used for solver controls."""
+
+    citations: tuple[dict[str, Any], ...] = field(default=(), hash=False)
+
+
+def _datalab_citations(row: dict[str, Any], page_numbers: tuple[int, ...]) -> Iterator[dict[str, Any]]:
+    """Map zero-based phrase pages (or block IDs) to the original one-based PDF."""
+    for column in ("account_name", *DATALAB_MONEY_FIELDS, ""):
+        refs = row.get(f"{column}_citations" if column else "citations")
+        if not isinstance(refs, list):
+            continue
+        for ref in refs:
+            if isinstance(ref, str):
+                ref = {"block": ref}
+            if not isinstance(ref, dict):
+                continue
+            page = _opt_int(ref.get("page"))
+            block = re.match(r"^/page/(\d+)/", str(ref.get("block", "")))
+            if page is None and block:
+                page = int(block[1])
+            if page is None:
+                continue
+            if page >= len(page_numbers) or (block and int(block[1]) != page):
+                raise VisionExtractionError("Datalab citation does not match the submitted pages")
+            yield {**ref, "field": column or ref.get("field", "row"), "page_number": page_numbers[page]}
+
+
+def _extract_segment_with_datalab(
+    pdf_source: str | Path | bytes, segment: TBSegment, *, extractor_name: str,
+    only_segment: bool, source_doc_id: str, user_id: str,
+) -> SegmentExtractionResult:
+    mode = DATALAB_TIERS[extractor_name]
+    model = f"datalab:{mode}"
+    doc_id = source_doc_id or (Path(pdf_source).stem if isinstance(pdf_source, (str, Path)) else "upload")
+    numbers = segment.page_numbers
+    if not numbers:
+        raise VisionExtractionError("No pages in Datalab segment")
+    started = time.monotonic()
+    try:
+        # Lumen returns one document-level object. Isolate other statements
+        # before upload and keep the subset bytes stable for B1/B2 cache reuse.
+        upload = pdf_source
+        if only_segment:
+            import pymupdf
+
+            source = {"stream": pdf_source, "filetype": "pdf"} if isinstance(pdf_source, bytes) else {"filename": pdf_source}
+            with pymupdf.open(**source) as document:
+                document.select([n - 1 for n in numbers])
+                upload = document.tobytes(garbage=3, no_new_id=True)
+        data = extract_datalab_pdf(
+            upload, extraction_mode=mode, source_doc_id=doc_id, user_id=user_id, expected_pages=len(numbers),
+        )
+    except (AIGatewayError, OSError, ValueError) as exc:
+        raise VisionExtractionError(f"Datalab ({mode}) failed: {exc}") from exc
+
+    grouped: dict[int, list[ExtractedRow]] = {n: [] for n in numbers}
+    for item in data["rows"]:
+        citations = tuple(_datalab_citations(item, numbers))
+        if citations:
+            # Prefer the label over a repeated amount. Never manufacture a
+            # citation from the model's page_number or the single-page fallback.
+            page_number = citations[0]["page_number"]
+        else:
+            local = _opt_int(item.get("page_number", 1 if len(numbers) == 1 else None))
+            if not local or local > len(numbers):
+                raise VisionExtractionError("Datalab row has no reliable page")
+            page_number = numbers[local - 1]
+        grouped[page_number].append(DatalabRow(
+            account_name=item["account_name"].strip(), page_number=page_number, citations=citations,
+            row_kind=item.get("row_kind", "ledger"), indent_level=_opt_int(item.get("indent_level")),
+            is_bold=item.get("is_bold", False),
+            **{name: _opt_str(item.get(name)) for name in DATALAB_MONEY_FIELDS},
+        ))
+    if not all(grouped.values()):
+        raise VisionExtractionError("Datalab returned no rows for a requested page")
+
+    total = data.get("printed_grand_total")
+    table = ExtractedTable(
+        rows=tuple(row for rows in grouped.values() for row in rows),
+        entity_name=_opt_str(data.get("entity_name")) or segment.entity_hint,
+        fy_start=segment.fy_start or _parse_iso_date(data.get("fy_start")),
+        fy_end=segment.fy_end or _parse_iso_date(data.get("fy_end")),
+        printed_grand_total=(total[0], total[1]) if total else None,
+        starts_with_brought_forward=segment.starts_with_brought_forward or data.get("starts_with_brought_forward") is True,
+    )
+    pages = tuple(
+        PageExtractionResult(
+            page_number=number, rows=tuple(rows), model_name=model, entity_name=table.entity_name,
+            fy_start=table.fy_start, fy_end=table.fy_end,
+            printed_grand_total=table.printed_grand_total if number == numbers[-1] else None,
+            starts_with_brought_forward=number == numbers[0] and table.starts_with_brought_forward,
+        )
+        for number, rows in grouped.items()
+    )
+    return SegmentExtractionResult(
+        table=table, pages=pages, extractor_name=extractor_name, model_name=model,
+        total_input_tokens=0, total_output_tokens=0, total_latency_s=time.monotonic() - started,
     )
 
 
