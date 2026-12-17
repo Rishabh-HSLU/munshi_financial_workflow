@@ -27,6 +27,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, TypeAdapter
 from starlette.config import Config
 from xlrd import XLRDError
 
+from src.ai import AIGatewayError
 from src.books import (
     Books, ScheduleInputs, build_schedules, close_books, dump_snapshot, to_trial_balance,
 )
@@ -49,6 +50,16 @@ from src.ingest.pdf_trial_balance import read_pdf_trial_balance
 
 
 _ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+_ENV_PREFIXES = (
+    "AI_",
+    "DATALAB_",
+    "GEMINI_",
+    "STAGE_A_",
+    "STAGE_B_",
+    "TABLE_OCR_",
+    "F6_",
+    "RSI_",
+)
 
 
 @asynccontextmanager
@@ -56,10 +67,47 @@ async def _lifespan(app: FastAPI):
     # Offline gates pin mock before startup. Never import local credentials there.
     if os.getenv("AI_PROVIDER", "").strip().lower() != "mock" and _ENV_FILE.is_file():
         for key, value in Config(_ENV_FILE).file_values.items():
-            if key.startswith("AI_") or key == "USD_TO_INR_RATE":
+            if key == "USD_TO_INR_RATE" or key.startswith(_ENV_PREFIXES):
                 os.environ.setdefault(key, value)
     os.environ.setdefault("AI_USAGE_LEDGER", str(_ENV_FILE.parent / "reports" / "ai_usage.jsonl"))
     yield
+
+
+def _has_env(*names: str) -> bool:
+    return any(os.getenv(name, "").strip() for name in names)
+
+
+def _decisions_configured() -> bool:
+    if _has_env("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        return True
+    f3_url = os.getenv("AI_BASE_URL_F3", "").strip().lower()
+    return bool(os.getenv("AI_API_KEY_F3", "").strip() and "generativelanguage.googleapis.com" in f3_url)
+
+
+def _datalab_configured() -> bool:
+    return _has_env("DATALAB_API_KEY") or os.getenv("STAGE_B_EXTRACTOR", "").strip().lower().startswith("datalab")
+
+
+def _mapping_ai_configured() -> bool:
+    chat_ready = _has_env("AI_BASE_URL_F6", "AI_BASE_URL") and _has_env("AI_API_KEY_F6", "AI_API_KEY")
+    return chat_ready or _decisions_configured()
+
+
+def _scrub_stale_ai_setup_text(text: str) -> str:
+    """Replace a stale missing-AI_BASE_URL notice when Decisions or Datalab is configured."""
+    if "AI_BASE_URL" not in text or not (_decisions_configured() or _datalab_configured()):
+        return text
+    return "AI extraction is unavailable right now. Try again or upload an Excel Trial Balance."
+
+
+def _scrub_stale_ai_setup_payload(value):
+    if isinstance(value, str):
+        return _scrub_stale_ai_setup_text(value)
+    if isinstance(value, dict):
+        return {key: _scrub_stale_ai_setup_payload(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_scrub_stale_ai_setup_payload(item) for item in value]
+    return value
 
 
 app = FastAPI(lifespan=_lifespan)
@@ -244,14 +292,20 @@ def ingest(
                     )
                 fy_assumed = fy_assumed or bool(metadata.get("fy_assumed", False))
     except Stage4RepairError as exc:
-        payload: dict[str, object] = {"detail": str(exc), **exc.failure_record.to_dict()}
+        payload: dict[str, object] = _scrub_stale_ai_setup_payload({
+            "detail": str(exc), **exc.failure_record.to_dict(),
+        })
         if "review_draft" in metadata:
-            payload["review_draft"] = metadata["review_draft"]
+            payload["review_draft"] = _scrub_stale_ai_setup_payload(metadata["review_draft"])
         return JSONResponse(status_code=422, content=payload)
-    except (ValueError, BadZipFile, CalledProcessError, XLRDError) as exc:
+    except (ValueError, AIGatewayError, BadZipFile, CalledProcessError, XLRDError) as exc:
+        detail = _scrub_stale_ai_setup_text(str(exc))
         if "review_draft" in metadata:
-            return JSONResponse(status_code=422, content={"detail": str(exc), "review_draft": metadata["review_draft"]})
-        raise HTTPException(422, str(exc)) from exc
+            return JSONResponse(status_code=422, content={
+                "detail": detail,
+                "review_draft": _scrub_stale_ai_setup_payload(metadata["review_draft"]),
+            })
+        raise HTTPException(422, detail) from exc
     return Response(trial_balance_json.dump_json(result), media_type="application/json",
                     headers={"X-FY-Assumed": str(fy_assumed).lower(), "X-AI-Cost-INR": _usage_cost_inr()})
 
@@ -329,10 +383,7 @@ def suggest(body: SuggestRequest):
     try:
         rows = suggest_head_mappings(**body.model_dump())
     except (ValueError, AIGatewayError) as exc:
-        missing_setup = any(
-            not (os.getenv(f"{key}_F6") or os.getenv(key, "")).strip()
-            for key in ("AI_BASE_URL", "AI_API_KEY")
-        )
+        missing_setup = not _mapping_ai_configured()
         if os.getenv("AI_PROVIDER", "live").strip().lower() != "mock" and (
             missing_setup or "USD_TO_INR_RATE" in str(exc)
         ):
