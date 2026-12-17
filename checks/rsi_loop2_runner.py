@@ -99,8 +99,11 @@ _CURRENCY_NUMBER_RE = re.compile(
     re.IGNORECASE,
 )
 _MONEY_CONTEXT_RE = re.compile(
-    r"\b(?:amount|rupees?|rs\.?|inr|balance|total|diff|difference|opening|closing|"
-    r"debit|credit)\b\s*[:=#-]?\s*(-?\d[\d,]*(?:\.\d+)?)",
+    r"\b(?:"
+    r"(?:amount|rupees?|rs\.?|inr|balance|diff|difference|opening|closing|debit|credit)"
+    r"\s*[:=#-]?\s*"
+    r"|total(?:\s*[:=#-]\s+|\s+)"
+    r")(-?\d[\d,]*(?:\.\d+)?)",
     re.IGNORECASE,
 )
 
@@ -956,6 +959,16 @@ def run_dry(
     clusters = cluster_records(records)
     eligible = filter_clusters(clusters, min_cluster_size)
     print(f"PII firewall: OK ({len(records)} records)")
+    packet_text = build_prompt_packet(
+        eligible, generated_at=utc_iso(), min_cluster_size=min_cluster_size
+    )
+    packet_violations = text_pii_violations(packet_text)
+    if packet_violations:
+        print("Prompt packet PII firewall HARD ABORT:")
+        for violation in packet_violations:
+            print(f"  - {violation}")
+        return 1
+    print("Prompt packet PII firewall: OK")
     print(f"Clusters total={len(clusters)} eligible={len(eligible)} min_cluster_size={min_cluster_size}")
     for cluster in clusters:
         action = cluster["loop1_action"] if cluster["loop1_action"] is not None else "(none)"
@@ -1119,11 +1132,32 @@ def self_test() -> int:
         except QueueAbortError as exc:
             failures.append(f"valid queue aborted: {exc}")
 
+        # Benign structural count tokens must pass the prompt PII firewall.
+        structural_signature = (
+            "rows=113;suspects=3;blank=0;bf=0;cf=0;gt=1;bold_group=3;"
+            "total_label=1;dup_parent=0;kinds=grand_total:1,ledger:111,total:1"
+        )
+        benign_queue = temp / "benign_structural.jsonl"
+        _write_queue(benign_queue, [_queue_record(structural_signature=structural_signature)])
+        try:
+            benign_records = load_queue(benign_queue)
+            benign_packet = build_prompt_packet(
+                cluster_records(benign_records), generated_at=utc_iso(), min_cluster_size=1
+            )
+            if text_pii_violations(benign_packet):
+                failures.append("benign structural count token tripped PII firewall")
+        except QueueAbortError as exc:
+            failures.append(f"benign structural count token aborted: {exc}")
+
         pii_cases = [
             (_queue_record(structural_signature="rows=2;total=742819.50"), "raw amount"),
             (_queue_record(entity_name="Bharat Steel Pvt Ltd"), "entity name"),
             (_queue_record(source_file="ledger-2024.pdf"), "filename"),
             (_queue_record(note="paid ₹500"), "currency amount"),
+            (_queue_record(note="paid Rs. 1,250"), "rs grouped amount"),
+            (_queue_record(note="paid INR 400"), "inr amount"),
+            (_queue_record(note="amount: 1200"), "money context amount"),
+            (_queue_record(note="balance: 50000"), "money context balance"),
         ]
         for record, label in pii_cases:
             bad_queue = temp / f"bad_{label.replace(' ', '_')}.jsonl"
