@@ -18,3 +18,8 @@ datasets/synth/
 datasets/manifest.csv
 datasets/download_corpus.py
 ai_usage.jsonl
+
+frontend/node_modules/
+frontend/dist/
+frontend/.astryx/
+frontend/*.tsbuildinfo

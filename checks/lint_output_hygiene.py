@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = Path("reports/backtest_drafts")
 ALLOWED = (Path("tests/fixtures"), Path("docs/references"), Path("datasets"))
 SUFFIXES = {".pdf", ".xlsx", ".xls", ".csv"}
-LOCAL = {".git", ".venv", ".agents", ".codex", ".aws", ".idea", "__pycache__", "holdout_test"}
+LOCAL = {".git", ".venv", ".agents", ".codex", ".aws", ".idea", "__pycache__", "holdout_test", "node_modules", "dist"}
 FILENAME = re.compile(r"statement-(\d{4}-\d{2}-\d{2})\.(pdf|xlsx|csv)")
 
 

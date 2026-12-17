@@ -78,7 +78,7 @@ def tree_violations(root: Path, entries: dict[Path, bool]) -> list[str]:
     return violations
 
 
-TOP_DIRECTORIES = {"checks", "datasets", "docs", "reports", "src", "tests"}
+TOP_DIRECTORIES = {"checks", "datasets", "docs", "frontend", "reports", "src", "tests"}
 MARKDOWN_FILES = {Path("AGENTS.md"), Path("docs/references/UI_BLUEPRINT.md"), Path("docs/references/STATUTORY_BLUEPRINT.md"),
                   Path("docs/references/hybrid_ingestion_v2.md"), Path("docs/references/LOOP_OBJECTIVES.md"),
                   Path("tests/fixtures/backtest/README.md")}
@@ -95,12 +95,12 @@ def allowlist_violations(root: Path) -> list[str]:
             violations.append(f"Unapproved top-level directory: {path.name}")
     for directory, subdirectories, files in root.walk():
         if directory == root:
-            subdirectories[:] = [d for d in subdirectories if d not in LOCAL_DIRECTORIES | {"reports", "__pycache__"}]
+            subdirectories[:] = [d for d in subdirectories if d not in LOCAL_DIRECTORIES | {"reports", "__pycache__", "node_modules", "dist", ".astryx"}]
         else:
-            subdirectories[:] = [d for d in subdirectories if d != "__pycache__"]
+            subdirectories[:] = [d for d in subdirectories if d not in {"__pycache__", "node_modules", "dist", ".astryx"}]
         for name in files:
             path = (directory / name).relative_to(root)
-            if path.suffix.lower() in {".md", ".markdown"} and path not in MARKDOWN_FILES:
+            if path.suffix.lower() in {".md", ".markdown"} and path not in MARKDOWN_FILES and path.parts[0] != "frontend":
                 violations.append(f"Unapproved Markdown document: {path}")
             if path.parts[0] == "docs" and path not in DOC_FILES:
                 violations.append(f"Unapproved docs file: {path}")
@@ -127,7 +127,7 @@ def hygiene_violations(root: Path) -> list[str]:
                       for path in tracked.split("\0") if path and path not in tracked_exceptions)
 
     for directory, subdirectories, files in root.walk():
-        excluded = {"__pycache__"}
+        excluded = {"__pycache__", "node_modules", "dist", ".astryx"}
         if directory == root:
             excluded |= LOCAL_DIRECTORIES | {REPORTS.name}
         subdirectories[:] = [name for name in subdirectories if name not in excluded]

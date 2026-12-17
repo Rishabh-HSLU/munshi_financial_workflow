@@ -103,6 +103,12 @@ deleted/
         for expected in ("Unapproved top-level directory: scratch", "Unapproved docs directory: docs/old", "Unapproved Markdown document: scratch/notes.markdown"):
             self.assertIn(expected, violations)
 
+    def test_allowlist_allows_frontend_and_prunes_node_build_dirs(self):
+        self.write("frontend/AGENTS.md")
+        self.write("frontend/node_modules/x/README.md")
+        self.write("frontend/dist/assets/notes.md")
+        self.assertEqual(allowlist_violations(self.root), [])
+
     def test_hygiene_checks_ignored_strays_and_tracked_reports(self):
         subprocess.run(["git", "init", "--quiet"], check=True, cwd=self.root)
         self.write(".gitignore", "/reports/\n*.log\n")
