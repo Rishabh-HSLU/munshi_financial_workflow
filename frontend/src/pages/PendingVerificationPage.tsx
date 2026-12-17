@@ -1,63 +1,31 @@
-import { useMemo, useRef, useState } from 'react';
+import { useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Heading } from '@astryxdesign/core/Heading';
-import { Icon } from '@astryxdesign/core/Icon';
-import {
-  Layout,
-  LayoutContent,
-  LayoutHeader,
-  LayoutPanel,
-} from '@astryxdesign/core/Layout';
-import { useResizable } from '@astryxdesign/core/Resizable';
 import { HStack, VStack } from '@astryxdesign/core/Stack';
-import { StatusDot } from '@astryxdesign/core/StatusDot';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHeader,
-  TableHeaderCell,
-  TableRow,
-} from '@astryxdesign/core/Table';
+import { Table, TableBody, TableCell, TableHeader, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
 import { Text } from '@astryxdesign/core/Text';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { radiusVars } from '@astryxdesign/core/theme/tokens.stylex';
-import { caWording, VISIBLE_WORKFLOW_COPY } from '../lib/caWording';
-import { computeCaReviewTotals, formatIndianNumber } from '../lib/decimal';
+import { computeCaReviewTotals, isZeroDecimal } from '../lib/decimal';
 import type { ClientJob } from '../lib/statements';
 import { useApp } from '../state/AppContext';
+import { ReviewLayout, VerifyButton } from './ReviewPage';
 
 const styles = stylex.create({
-  pdfFrame: {
-    width: '100%',
-    height: '100%',
-    minHeight: '72vh',
-    borderWidth: '0px',
-    borderRadius: radiusVars['--radius-element'],
-  },
-  flaggedRow: {
-    backgroundColor: 'var(--color-warning-muted)',
-  },
+  pdfFrame: { width: '100%', height: '60vh', borderWidth: 0 },
 });
 
 export function PendingVerificationPage({ job }: { job: ClientJob }) {
-  const { setView, updateJob, compileFromPendingVerification } = useApp();
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const pdfPanel = useResizable({
-    defaultSize: 520,
-    minSize: 320,
-    maxSize: 820,
-    direction: 'horizontal',
-    containerRef,
-  });
-  const [page, setPage] = useState<number>(job.reviewPage || 1);
-
+  const { updateJob, compileFromPendingVerification } = useApp();
+  const [page, setPage] = useState<number | null>(null);
   const rows = job.reviewRows || [];
-  const totals = useMemo(() => computeCaReviewTotals(rows), [rows]);
-  const flaggedRows = job.reviewDraft?.flagged_rows || [];
+  const totals = computeCaReviewTotals(rows);
+  const flagged = new Set(job.reviewDraft?.flagged_rows?.map(row => row.row_index));
+  const ordered = rows.map((row, index) => ({
+    row, index, check: !!(row.flagged || row.needs_side_choice || flagged.has(row.row_index)),
+  })).sort((a, b) => Number(b.check) - Number(a.check));
+  const complete = totals.balanced && rows.every(row => row.account_name.trim() ||
+    (isZeroDecimal(row.debit) && isZeroDecimal(row.credit)));
 
   const editRow = (idx: number, field: 'account_name' | 'debit' | 'credit', value: string) => {
     updateJob(job.id, (prev) => {
@@ -78,211 +46,43 @@ export function PendingVerificationPage({ job }: { job: ClientJob }) {
     });
   };
 
-  const jumpToPage = (pg: number, rowIndex?: number) => {
-    setPage(pg);
-    if (rowIndex != null) {
-      document.getElementById(`pending-row-${rowIndex}`)?.scrollIntoView({ block: 'center' });
-    }
-  };
-
-  const pdfSrc = job.sourcePdfUrl ? `${job.sourcePdfUrl}#page=${page}&navpanes=0&view=FitH` : '';
-
   return (
-    <Layout
-      ref={containerRef}
-      padding={4}
-      header={
-        <LayoutHeader hasDivider paddingBlockEnd={3}>
-          <HStack justify="between" align="center" gap={3} wrap="wrap">
-            <HStack gap={3} align="center">
-              <Button
-                label="← Clients"
-                variant="ghost"
-                size="sm"
-                onClick={() => setView('clients')}
-              />
-              <VStack gap={0.5}>
-                <HStack gap={2} align="center">
-                  <Heading level={4}>{job.clientName}</Heading>
-                  <Badge label="Pending CA Verification" variant="warning" />
-                </HStack>
-                <Text type="supporting" color="secondary">
-                  {job.fileName} ·{' '}
-                  {caWording(
-                    job.reviewDraft?.plain_english_summary ||
-                      'Review highlighted rows beside the source PDF so Debit equals Credit exactly.',
-                  )}
-                </Text>
-              </VStack>
-            </HStack>
-
-            <Button
-              label={VISIBLE_WORKFLOW_COPY.confirmVerification}
-              variant="primary"
-              isDisabled={!totals.balanced}
-              onClick={() => void compileFromPendingVerification(job)}
-            />
-          </HStack>
-        </LayoutHeader>
-      }
-      content={
-        <LayoutContent isScrollable>
-          <VStack gap={3}>
-            {!totals.valid ? (
-              <Banner
-                status="error"
-                title="Invalid amount entered"
-                description="Enter non-negative decimals on only one side (Debit or Credit) per ledger row."
-              />
-            ) : (
-              <Banner
-                status={totals.balanced ? 'success' : 'warning'}
-                title={
-                  totals.balanced
-                    ? 'Exact Balance Verified · Difference ₹0.00'
-                    : `Difference ₹${formatIndianNumber(totals.diffStr, 2)}`
-                }
-                description={`Total Debit ₹${formatIndianNumber(totals.drStr, 2)} · Total Credit ₹${formatIndianNumber(totals.crStr, 2)}`}
-              />
-            )}
-
-            {flaggedRows.length > 0 ? (
-              <HStack gap={2} wrap="wrap">
-                {flaggedRows.map((f) => (
-                  <Button
-                    key={`${f.row_index}-${f.account_name}`}
-                    label={`p.${f.page_number || 1} · ${f.account_name}${f.delta ? ` (${f.delta})` : ''}`}
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => jumpToPage(f.page_number || 1, f.row_index)}
-                  />
+    <ReviewLayout name={job.clientName} constitution="To confirm" end={job.reviewDraft?.fy_end}
+      difference={totals.valid ? totals.diffStr : undefined} pending={ordered.filter(row => row.check).length || 1}>
+      <VStack gap={3}>
+        <Heading level={2}>Check Trial Balance entries</Heading>
+        <Text color="secondary">{totals.valid ? 'Check the marked entries against the original statement.' : 'Enter a positive amount on one side of each entry.'}</Text>
+        {page && job.sourcePdfUrl && <iframe title="Original Trial Balance" src={job.sourcePdfUrl + '#page=' + page} {...stylex.props(styles.pdfFrame)} />}
+        <Table idKey="row_index" dividers="rows">
+          <TableHeader><TableRow isHeaderRow>
+            {['Ledger', 'Debit (₹)', 'Credit (₹)', 'Verification'].map(label => <TableHeaderCell key={label}>{label}</TableHeaderCell>)}
+          </TableRow></TableHeader>
+          <TableBody>
+            {ordered.map(({ row, index, check }) => (
+              <TableRow key={row.row_index} data-pending={check ? '' : undefined}>
+                {(['account_name', 'debit', 'credit'] as const).map(field => (
+                  <TableCell key={field}><VStack gap={1}>
+                    {field === 'account_name' && check && <Text type="supporting" color="secondary">Check against original</Text>}
+                    <TextInput label={({ account_name: 'Ledger', debit: 'Debit', credit: 'Credit' })[field] + ' ' + (index + 1)}
+                      isLabelHidden size="sm" inputMode={field === 'account_name' ? 'text' : 'decimal'}
+                      value={row[field]} onChange={value => editRow(index, field, value)} />
+                  </VStack></TableCell>
                 ))}
-              </HStack>
-            ) : null}
-
-            <Table idKey="row_index" density="compact" dividers="rows">
-              <TableHeader>
-                <TableRow isHeaderRow>
-                  <TableHeaderCell>Page</TableHeaderCell>
-                  <TableHeaderCell>Account Name</TableHeaderCell>
-                  <TableHeaderCell>Debit (₹)</TableHeaderCell>
-                  <TableHeaderCell>Credit (₹)</TableHeaderCell>
-                  <TableHeaderCell>Side</TableHeaderCell>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((r, idx) => (
-                  <TableRow key={r.row_index}>
-                    <TableCell>
-                      <Button
-                        label={`p.${r.page_number || 1}`}
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => jumpToPage(r.page_number || 1)}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <VStack
-                        gap={1}
-                        xstyle={r.flagged ? styles.flaggedRow : undefined}
-                      >
-                        <TextInput
-                          label={`Account row ${idx + 1}`}
-                          isLabelHidden
-                          size="sm"
-                          value={r.account_name}
-                          onChange={(val) => editRow(idx, 'account_name', val)}
-                        />
-                        {r.flag_reason ? (
-                          <Text type="supporting" color="secondary">
-                            {caWording(r.flag_reason)}
-                          </Text>
-                        ) : null}
-                      </VStack>
-                    </TableCell>
-                    <TableCell>
-                      <TextInput
-                        label={`Debit row ${idx + 1}`}
-                        isLabelHidden
-                        size="sm"
-                        inputMode="decimal"
-                        value={r.debit}
-                        onChange={(val) => editRow(idx, 'debit', val)}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <TextInput
-                        label={`Credit row ${idx + 1}`}
-                        isLabelHidden
-                        size="sm"
-                        inputMode="decimal"
-                        value={r.credit}
-                        onChange={(val) => editRow(idx, 'credit', val)}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      {r.needs_side_choice ? (
-                        <Button
-                          label="Swap Dr/Cr"
-                          variant="secondary"
-                          size="sm"
-                          onClick={() => swapSide(idx)}
-                        />
-                      ) : (
-                        <StatusDot
-                          variant={r.flagged ? 'warning' : 'neutral'}
-                          label={r.flagged ? 'Flagged for verification' : 'Verified row'}
-                        />
-                      )}
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </VStack>
-        </LayoutContent>
-      }
-      end={
-        <LayoutPanel hasDivider padding={3} resizable={pdfPanel.props}>
-          <VStack gap={3} height="100%">
-            <HStack justify="between" align="center">
-              <Text type="label" weight="semibold" hasTabularNumbers>
-                Source PDF · Page {page}
-              </Text>
-              <HStack gap={2}>
-                <Button
-                  label="Prev"
-                  variant="secondary"
-                  size="sm"
-                  icon={<Icon icon="chevronLeft" />}
-                  isDisabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                />
-                <Button
-                  label="Next"
-                  variant="secondary"
-                  size="sm"
-                  icon={<Icon icon="chevronRight" />}
-                  onClick={() => setPage((p) => p + 1)}
-                />
-              </HStack>
-            </HStack>
-            {pdfSrc ? (
-              <iframe
-                src={pdfSrc}
-                title="Source Trial Balance PDF"
-                {...stylex.props(styles.pdfFrame)}
-              />
-            ) : (
-              <Banner
-                status="info"
-                title="Source PDF preview unavailable"
-                description="Edit the extracted ledger rows on the left to balance Debit and Credit."
-              />
-            )}
-          </VStack>
-        </LayoutPanel>
-      }
-    />
+                <TableCell><HStack gap={1}>
+                  {job.sourcePdfUrl && <Button label={page === row.page_number ? 'Hide page' : 'Page ' + (row.page_number || 1)}
+                    variant="ghost" size="sm" onClick={() => setPage(page === (row.page_number || 1) ? null : row.page_number || 1)} />}
+                  <Button variant="secondary" size="sm" label="Swap Dr/Cr" onClick={() => swapSide(index)} />
+                </HStack></TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </VStack>
+      <HStack justify="between" gap={3} wrap="wrap">
+        <Button label="Confirm entries & group ledgers" variant="secondary" isDisabled={!complete}
+          onClick={() => complete && void compileFromPendingVerification(job)} />
+        <VerifyButton />
+      </HStack>
+    </ReviewLayout>
   );
 }

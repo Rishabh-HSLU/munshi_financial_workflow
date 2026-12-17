@@ -1,3 +1,69 @@
 @layer reset, astryx-base, astryx-theme;
 @import "@astryxdesign/core/reset.css";
 @import "@astryxdesign/core/astryx.css";
+
+/* Vite loads StyleX before Astryx in development and after it in production.
+   Keep these component state overrides in the same theme layer in both builds. */
+@layer astryx-theme {
+  [data-engagement-steps] .astryx-top-nav-item {
+    opacity: 1;
+    color: var(--color-text-secondary);
+    border-radius: var(--spacing-2);
+    font-weight: var(--font-weight-medium);
+  }
+
+  [data-engagement-steps] .astryx-top-nav-item[aria-current] {
+    background-color: var(--color-background-surface);
+    color: var(--color-text-primary);
+    box-shadow: 0 var(--border-width) var(--spacing-0-5) var(--color-neutral);
+  }
+
+  [data-engagement-continue] {
+    padding-inline: calc(var(--spacing-3) + var(--spacing-0-5));
+    border-radius: var(--spacing-2);
+    box-shadow: 0 var(--border-width) var(--spacing-0-5) var(--color-neutral);
+  }
+
+  [data-engagement-continue][aria-disabled="true"] *,
+  [data-engagement-continue]:disabled * { color: var(--color-text-secondary); }
+  [data-engagement-continue][aria-disabled="true"],
+  [data-engagement-continue]:disabled {
+    opacity: 1;
+    background-color: var(--color-neutral);
+    border-color: transparent;
+    color: var(--color-text-secondary);
+    box-shadow: none;
+    cursor: not-allowed;
+  }
+
+  @media (max-width: 30rem) {
+    [data-engagement-steps] .astryx-top-nav-item {
+      padding-inline: var(--spacing-1-5);
+      font-size: var(--text-supporting-size);
+    }
+  }
+}
+
+@layer astryx-theme {
+  [data-review-strip] {
+    padding-block: var(--spacing-5);
+    border-bottom: var(--border-width) solid var(--color-border);
+  }
+  [data-review-table] td {
+    padding-block: var(--spacing-4);
+    vertical-align: middle;
+  }
+  [data-review-table] th {
+    padding-block: var(--spacing-3);
+    background-color: var(--color-background-muted);
+    color: var(--color-text-secondary);
+    font-weight: var(--font-weight-medium);
+  }
+  [data-review-table] tr[data-pending] td {
+    background-color: color-mix(in srgb, var(--color-background-muted) 55%, transparent);
+  }
+  [data-review-table] [data-engagement-continue] {
+    margin-inline-start: auto;
+    min-height: var(--spacing-9);
+  }
+}

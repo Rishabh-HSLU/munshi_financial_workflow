@@ -6,6 +6,7 @@ import type {
   CompiledBalanceSheet,
   CompileMode,
   DetectEntityResponse,
+  EntitySchemaInfo,
   EntityType,
   ExportFormat,
   LayoutType,
@@ -23,6 +24,7 @@ export interface ApiErrorPayload {
   review_draft?: ReviewDraft | AuditQueryDraft;
   debit_sum?: string;
   credit_sum?: string;
+  exceptions?: ReconciliationException[];
 }
 
 export class ApiRequestError extends Error {
@@ -73,6 +75,25 @@ function postJsonInit(payload: unknown): RequestInit {
   };
 }
 
+export interface ClosedBooks {
+  trial_balance: TrialBalance;
+  entity_type: EntityType;
+  schemas: Record<EntityType, EntitySchemaInfo>;
+  mappings: Record<string, LedgerMapping>;
+  partners: Record<string, PartnerTerms> | null;
+  statement: CompiledBalanceSheet;
+  triage: AuditQueryApplyResult;
+}
+
+export interface BooksReview {
+  file: File;
+  draft: AuditQueryDraft;
+  exceptions: ReconciliationException[];
+  periodEnd: string;
+  entityName: string;
+  constitution: string;
+}
+
 export type IngestResult =
   | {
       ok: true;
@@ -80,6 +101,8 @@ export type IngestResult =
       sourceFile: File;
       tb: TrialBalance;
       fyAssumed: boolean;
+      closedBooks?: ClosedBooks;
+      detected?: string[];
     }
   | {
       ok: false;
@@ -87,13 +110,70 @@ export type IngestResult =
       sourceFile: File;
       error: string;
       payload: ApiErrorPayload;
+      booksReview?: BooksReview;
     };
 
-export async function ingestTrialBalanceFile(
+function checkTrialBalance(tb: TrialBalance) {
+  if (
+    !tb?.header?.entity_name?.trim() ||
+    !Array.isArray(tb.lines) ||
+    !tb.lines.length ||
+    !tb.lines.every((line) =>
+      line?.account_name?.trim() &&
+      typeof line.current_year_debit === 'string' &&
+      typeof line.current_year_credit === 'string',
+    )
+  ) {
+    throw new Error('The Trial Balance could not be verified.');
+  }
+}
+
+export async function closeRawBooks(
+  file: File,
+  decisions: Record<string, AuditQueryDecision> = {},
+  postingDate: string | null = null,
+): Promise<IngestResult> {
+  const template = JSON.parse(await file.text());
+  if (!template?.books?.period_end || !template.entity_name) {
+    throw new Error('Use the completed Raw Books template.');
+  }
+  // An uploaded template cannot approve its own reconciliation differences.
+  const response = await fetch('/api/books/close-and-compile', postJsonInit({
+    ...template, decisions, posting_date: postingDate,
+  }));
+  try {
+    const data = await parseApiJson<ClosedBooks>(response);
+    checkTrialBalance(data.trial_balance);
+    if (!data.statement?.sections?.length || !data.schemas?.[data.entity_type] || !data.mappings || !data.triage) {
+      throw new Error('The Raw Books could not be verified.');
+    }
+    const detected = ['Raw Books'];
+    if (template.bank || template.loans?.length) detected.push('Bank/Loan');
+    if (template.gst) detected.push('GST');
+    if (template.form26as?.length) detected.push('26AS');
+    if (template.msme_invoices?.length) detected.push('MSME');
+    return {
+      ok: true, fileName: file.name, sourceFile: file, tb: data.trial_balance,
+      fyAssumed: false, closedBooks: data, detected,
+    };
+  } catch (err) {
+    if (!(err instanceof ApiRequestError)) throw err;
+    const { review_draft: draft, exceptions } = err.payload;
+    const booksReview = err.status === 422 && draft?.status === 'needs_ca_review' && 'tabs' in draft && exceptions?.length
+      ? { file, draft, exceptions, periodEnd: template.books.period_end,
+          entityName: template.entity_name, constitution: template.books.entity }
+      : undefined;
+    return { ok: false, fileName: file.name, sourceFile: file, error: err.message, payload: err.payload, booksReview };
+  }
+}
+
+export async function ingestClientFile(
   file: File,
   userId: string,
   opts: CostCallback = {},
 ): Promise<IngestResult> {
+  if (/\.json$/i.test(file.name)) return closeRawBooks(file);
+  if (!/\.(xlsx?|pdf)$/i.test(file.name)) throw new Error('Unsupported file type.');
   const fd = new FormData();
   fd.set('file', file);
   fd.set('source_doc_id', file.name);
@@ -102,6 +182,7 @@ export async function ingestTrialBalanceFile(
   const fyAssumed = resp.headers.get('X-FY-Assumed') === 'true';
   try {
     const tb = await parseApiJson<TrialBalance>(resp, opts.onCost);
+    checkTrialBalance(tb);
     return { ok: true, fileName: file.name, sourceFile: file, tb, fyAssumed };
   } catch (err) {
     if (err instanceof ApiRequestError) {
@@ -163,7 +244,9 @@ export async function compileStatements(
   opts: CostCallback = {},
 ): Promise<CompiledBalanceSheet> {
   const resp = await fetch('/compile', postJsonInit(payload));
-  return parseApiJson<CompiledBalanceSheet>(resp, opts.onCost);
+  const statement = await parseApiJson<CompiledBalanceSheet>(resp, opts.onCost);
+  if (!statement?.sections?.length) throw new Error('The financial statements could not be prepared.');
+  return statement;
 }
 
 export async function exportStatement(

@@ -10,12 +10,14 @@ import {
 import { useToast } from '@astryxdesign/core/Toast';
 import {
   applyAuditQueryDecisions,
+  closeRawBooks,
   compileStatements,
   detectEntity,
   exportStatement,
   fetchAuditQueryDraft,
-  ingestTrialBalanceFile,
+  ingestClientFile,
   suggestMappings,
+  type BooksReview,
   type IngestResult,
 } from '../api/client';
 import type {
@@ -27,6 +29,7 @@ import type {
   ReviewDraft,
 } from '../api/types';
 import {
+  AUDIT_TABS,
   buildAuditDecisions,
   computeAuditMetrics,
   defaultFyEndPostingDate,
@@ -35,6 +38,7 @@ import {
 } from '../lib/auditQueries';
 import { caWording } from '../lib/caWording';
 import { exactDiff, exactSumDecimals, type UnitMode } from '../lib/decimal';
+import { describeIntake, emptyBatch, type IntakeState } from '../lib/intake';
 import {
   buildCompilePayload,
   ensureMappings,
@@ -43,7 +47,7 @@ import {
 } from '../lib/statements';
 
 export type AppView = 'clients' | 'workspace' | 'queries';
-export type LeftTab = 'inspect' | 'adjustments' | 'settings' | 'signoff';
+export type LeftTab = 'books' | 'inspect' | 'adjustments' | 'settings' | 'signoff';
 export type RightTab = 'bs' | 'pl' | 'appropriation' | 'cf' | 'notes' | 'pdf';
 
 export interface MultiCompanyGroup {
@@ -51,7 +55,14 @@ export interface MultiCompanyGroup {
   items: Array<Extract<IngestResult, { ok: true }>>;
 }
 
+export interface ReviewUiState {
+  search: string;
+  previewOpen: boolean;
+  previewTab: 'bs' | 'pl';
+}
+
 export interface AuditQueriesState {
+  booksReview?: BooksReview;
   exceptions: ReconciliationException[];
   draft: AuditQueryDraft | null;
   activeTab: AuditTabId;
@@ -88,6 +99,8 @@ interface AppContextValue {
   selectedCfRow: { key: string; label: string } | null;
   setSelectedCfRow: (r: { key: string; label: string } | null) => void;
   uploading: boolean;
+  intake: IntakeState;
+  reviewBooks: (review: BooksReview) => void;
   integrityBlockJob: ClientJob | null;
   setIntegrityBlockJobId: (id: string | null) => void;
   conflictGroups: MultiCompanyGroup[] | null;
@@ -102,6 +115,8 @@ interface AppContextValue {
   rerunSuggestions: (job: ClientJob, silent?: boolean) => Promise<void>;
   compileFromPendingVerification: (job: ClientJob) => Promise<void>;
   audit: AuditQueriesState;
+  reviewUiByJob: Record<string, ReviewUiState>;
+  setReviewUi: (jobId: string, patch: Partial<ReviewUiState>) => void;
   setAuditTab: (tab: AuditTabId) => void;
   setAuditPostingDate: (d: string) => void;
   setAuditRowEdit: (rowId: string, edit: RowEdit | undefined) => void;
@@ -150,6 +165,7 @@ export function AppProvider({
   const [selectedHead, setSelectedHead] = useState<string | null>(null);
   const [selectedCfRow, setSelectedCfRow] = useState<{ key: string; label: string } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [batch, setBatch] = useState(emptyBatch);
   const [integrityBlockJobId, setIntegrityBlockJobId] = useState<string | null>(null);
   const [conflictGroups, setConflictGroups] = useState<MultiCompanyGroup[] | null>(null);
   const [audit, setAudit] = useState<AuditQueriesState>({
@@ -165,6 +181,10 @@ export function AppProvider({
   });
   const jobsRef = useRef(jobs);
   jobsRef.current = jobs;
+  // Page 2 in-progress UI (ledger search, preview drawer) lives here, keyed by
+  // job, so switching between Review & Verify and Finalize & Export preserves
+  // it non-destructively instead of unmounting ReviewPage-local state.
+  const [reviewUiByJob, setReviewUiByJob] = useState<Record<string, ReviewUiState>>({});
   const userId = 'local-ca';
 
   const updateJob = useCallback((id: string, updater: (job: ClientJob) => ClientJob) => {
@@ -179,6 +199,11 @@ export function AppProvider({
   const integrityBlockJob = useMemo(
     () => jobs.find((j) => j.id === integrityBlockJobId) || null,
     [jobs, integrityBlockJobId],
+  );
+
+  const intake = useMemo(
+    () => describeIntake(batch, jobs, uploading, Boolean(conflictGroups), activeJobId),
+    [batch, jobs, uploading, conflictGroups, activeJobId],
   );
 
   const refreshJobPdf = useCallback(
@@ -269,9 +294,26 @@ export function AppProvider({
   );
 
   const launchJobFromIngest = useCallback(
-    async (ingested: IngestResult) => {
+    async (ingested: IngestResult, completedReview?: BooksReview) => {
       const id = `job-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const register = (job: ClientJob) => {
+        setJobs((prev) => [job, ...prev]);
+        setBatch((prev) => {
+          // An earlier review may finish after a different file has been selected.
+          if (completedReview && !prev.booksReviews.includes(completedReview)) return prev;
+          return {
+            ...prev,
+            jobIds: [...prev.jobIds, id],
+            booksReviews: prev.booksReviews.filter((review) => review !== completedReview),
+          };
+        });
+      };
       if (!ingested.ok) {
+        const review = ingested.booksReview;
+        if (review) {
+          setBatch((prev) => ({ ...prev, booksReviews: [...prev.booksReviews, review] }));
+          return;
+        }
         const rawDraft = ingested.payload.review_draft;
         const draft: ReviewDraft | null =
           rawDraft && ('rows' in rawDraft || rawDraft.status === 'hard_integrity_block')
@@ -284,6 +326,11 @@ export function AppProvider({
           Array.isArray(draft.rows) &&
           draft.rows.length > 0;
         const isHardBlock = draft?.status === 'hard_integrity_block';
+        const openingDifference = /opening (balances?|difference)/i.test(ingested.error);
+        if (!isCaReview && !isHardBlock && !pair && !openingDifference) {
+          setBatch((prev) => ({ ...prev, unverified: [...prev.unverified, ingested.fileName] }));
+          return;
+        }
         const sourcePdfUrl =
           ingested.sourceFile && /\.pdf$/i.test(ingested.fileName)
             ? URL.createObjectURL(ingested.sourceFile)
@@ -296,7 +343,9 @@ export function AppProvider({
           entityType: 'proprietorship',
           status: isCaReview ? 'ca_review' : 'blocked',
           hardIntegrityBlock: Boolean(isHardBlock),
-          blockReason: caWording(draft?.plain_english_summary || ingested.error),
+          blockReason: openingDifference
+            ? 'Reconcile the difference in opening balances, then upload the corrected file.'
+            : caWording(draft?.plain_english_summary || ingested.error),
           blockDiff: draft?.diff != null ? String(draft.diff) : pair ? exactDiff(pair[0], pair[1]) : null,
           sourcePdfUrl,
           reviewDraft: draft,
@@ -327,17 +376,7 @@ export function AppProvider({
           canFinal: false,
           revision: 0,
         };
-        setJobs((prev) => [jobObj, ...prev]);
-        if (isCaReview) {
-          setActiveJobId(id);
-          setView('workspace');
-          showToast({
-            body: 'Pending CA Verification — review highlighted rows beside the source PDF.',
-            type: 'info',
-          });
-        } else {
-          setIntegrityBlockJobId(id);
-        }
+        register(jobObj);
         return;
       }
 
@@ -367,7 +406,24 @@ export function AppProvider({
         canFinal: false,
         revision: 0,
       };
-      setJobs((prev) => [job, ...prev]);
+      const books = ingested.closedBooks;
+      if (books) {
+        const closed: ClientJob = {
+          ...job,
+          detected: ingested.detected,
+          entityType: books.entity_type,
+          schemas: books.schemas,
+          statement: books.statement,
+          mappings: books.mappings,
+          partners: books.partners,
+          booksQueries: books.triage.client_queries,
+          assumptions: books.triage.client_queries ? [books.triage.client_queries] : [],
+        };
+        closed.mappings = ensureMappings(closed);
+        register({ ...closed, ...recomputeJobStatus(closed) });
+        return id;
+      }
+      register(job);
 
       try {
         const det = await detectEntity(tb, null, { onCost: setCostInr });
@@ -385,33 +441,35 @@ export function AppProvider({
         };
         updateJob(id, () => nextJob);
         await rerunSuggestions(nextJob, true);
-        showToast({ body: `${nextJob.clientName} classified and ready for CA review.`, type: 'info' });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Entity detection failed.';
         updateJob(id, (prev) => ({ ...prev, status: 'blocked', blockReason: caWording(msg) }));
-        showToast({ body: caWording(msg), type: 'error' });
       }
     },
-    [rerunSuggestions, showToast, updateJob],
+    [rerunSuggestions, updateJob],
   );
 
   const ingestFiles = useCallback(
     async (files: File[]) => {
-      if (!files.length) return;
+      if (!files.length || uploading || conflictGroups) return;
+      setBatch(emptyBatch);
       setUploading(true);
       try {
-        const results = await Promise.all(
-          files.map((file) => ingestTrialBalanceFile(file, userId, { onCost: setCostInr })),
+        const results = await Promise.allSettled(
+          files.map((file) => ingestClientFile(file, userId, { onCost: setCostInr })),
         );
-        const succeeded = results.filter((r): r is Extract<IngestResult, { ok: true }> => r.ok);
-        const failed = results.filter((r): r is Extract<IngestResult, { ok: false }> => !r.ok);
-
-        for (const f of failed) {
-          await launchJobFromIngest(f);
-        }
-
         const byCompany = new Map<string, MultiCompanyGroup>();
-        for (const r of succeeded) {
+        for (const [index, result] of results.entries()) {
+          if (result.status === 'rejected') {
+            const name = files[index].name;
+            setBatch((prev) => ({ ...prev, unverified: [...prev.unverified, name] }));
+            continue;
+          }
+          const r = result.value;
+          if (!r.ok) {
+            await launchJobFromIngest(r);
+            continue;
+          }
           const name = (r.tb.header.entity_name || 'Unknown Entity').trim();
           const key = name.toLowerCase();
           if (!byCompany.has(key)) {
@@ -431,33 +489,24 @@ export function AppProvider({
         setUploading(false);
       }
     },
-    [launchJobFromIngest],
+    [launchJobFromIngest, uploading, conflictGroups],
   );
 
-  const resolveConflictSplit = useCallback(async () => {
-    const groups = conflictGroups;
-    setConflictGroups(null);
-    if (!groups) return;
-    for (const g of groups) {
-      for (const item of g.items) {
-        await launchJobFromIngest(item);
-      }
-    }
-    showToast({ body: `Split into ${groups.length} separate client engagements.`, type: 'info' });
-  }, [conflictGroups, launchJobFromIngest, showToast]);
-
-  const resolveConflictKeep = useCallback(
-    async (idx: number) => {
-      const groups = conflictGroups;
+  const resolveCompanies = useCallback(
+    async (index?: number) => {
+      if (!conflictGroups || uploading) return;
+      const groups = index === undefined ? conflictGroups : [conflictGroups[index]];
       setConflictGroups(null);
-      const chosen = groups?.[idx];
-      if (!chosen) return;
-      for (const item of chosen.items) {
-        await launchJobFromIngest(item);
+      setUploading(true);
+      try {
+        for (const group of groups) {
+          for (const item of group.items) await launchJobFromIngest(item);
+        }
+      } finally {
+        setUploading(false);
       }
-      showToast({ body: `Loaded ${chosen.name} engagement.`, type: 'info' });
     },
-    [conflictGroups, launchJobFromIngest, showToast],
+    [conflictGroups, launchJobFromIngest, uploading],
   );
 
   const downloadJobExport = useCallback(
@@ -578,8 +627,35 @@ export function AppProvider({
     [showToast],
   );
 
+  const reviewBooks = useCallback((review: BooksReview) => {
+    setAudit((prev) => prev.booksReview === review ? prev : {
+      booksReview: review,
+      draft: review.draft,
+      exceptions: review.exceptions,
+      activeTab: AUDIT_TABS.find(({ id }) => review.draft.tabs[id]?.items.length)?.id ?? 'bank_cash',
+      postingDate: review.periodEnd,
+      rowEdits: {},
+      batchEdits: {},
+      postedResult: null,
+      loading: false,
+      error: '',
+    });
+    setActiveJobId(null);
+    setLeftTab('books');
+    setView('workspace');
+  }, []);
+
   const applyAuditQueries = useCallback(async () => {
+    if (audit.loading) return;
+    if (audit.booksReview && audit.postedResult) {
+      setView('clients');
+      return;
+    }
     const metrics = computeAuditMetrics(audit.draft, audit.rowEdits, audit.batchEdits);
+    if (audit.booksReview && Object.values(metrics.tabStats).some((tab) => tab.pending)) {
+      showToast({ body: 'Approve or ask the client about each difference first.', type: 'info' });
+      return;
+    }
     if (metrics.stagedCount === 0) {
       showToast({ body: 'Confirm at least one entry or park a client query first.', type: 'error' });
       return;
@@ -587,6 +663,22 @@ export function AppProvider({
     setAudit((prev) => ({ ...prev, loading: true, error: '' }));
     try {
       const decisions = buildAuditDecisions(audit.rowEdits, audit.batchEdits);
+      if (audit.booksReview) {
+        const result = await closeRawBooks(audit.booksReview.file, decisions, audit.postingDate);
+        if (!result.ok || !result.closedBooks) {
+          throw new Error('Check the book entries and your decisions before continuing.');
+        }
+        const id = await launchJobFromIngest(result, audit.booksReview);
+        const postedResult = result.closedBooks.triage;
+        setAudit((prev) => ({ ...prev, loading: false, postedResult }));
+        if (id) {
+          setActiveJobId(id);
+          setLeftTab('inspect');
+          setRightTab('bs');
+          setView('workspace');
+        }
+        return;
+      }
       const postedResult = await applyAuditQueryDecisions(
         audit.exceptions,
         decisions,
@@ -603,7 +695,7 @@ export function AppProvider({
       setAudit((prev) => ({ ...prev, loading: false, error: msg }));
       showToast({ body: msg, type: 'error' });
     }
-  }, [audit, showToast]);
+  }, [audit, launchJobFromIngest, showToast]);
 
   const openJobWorkspace = useCallback((id: string) => {
     setActiveJobId(id);
@@ -639,11 +731,13 @@ export function AppProvider({
     selectedCfRow,
     setSelectedCfRow,
     uploading,
+    intake,
+    reviewBooks,
     integrityBlockJob,
     setIntegrityBlockJobId,
     conflictGroups,
-    resolveConflictSplit,
-    resolveConflictKeep,
+    resolveConflictSplit: () => resolveCompanies(),
+    resolveConflictKeep: resolveCompanies,
     dismissConflict: () => setConflictGroups(null),
     ingestFiles,
     updateJob,
@@ -653,6 +747,20 @@ export function AppProvider({
     rerunSuggestions,
     compileFromPendingVerification,
     audit,
+    reviewUiByJob,
+    setReviewUi: (jobId, patch) =>
+      setReviewUiByJob((prev) => {
+        const current = prev[jobId];
+        return {
+          ...prev,
+          [jobId]: {
+            search: current?.search ?? '',
+            previewOpen: current?.previewOpen ?? false,
+            previewTab: current?.previewTab ?? 'bs',
+            ...patch,
+          },
+        };
+      }),
     setAuditTab: (tab) => setAudit((prev) => ({ ...prev, activeTab: tab })),
     setAuditPostingDate: (postingDate) => setAudit((prev) => ({ ...prev, postingDate })),
     setAuditRowEdit: (rowId, edit) =>

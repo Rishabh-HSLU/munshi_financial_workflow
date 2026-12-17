@@ -87,14 +87,14 @@ export function StatementPaper({
     setLeftTab('inspect');
   };
 
-  const renderNodeRows = (node: StatementNode, depth = 0): ReactNode[] => {
+  const renderNodeRows = (node: StatementNode, depth = 0, path = node.name): ReactNode[] => {
     const isSection = depth === 0;
     const isLeaf = !node.children || !node.children.length;
     const isSelected = selectedHead === node.name;
     const indentPrefix = depth > 1 ? '  '.repeat(depth - 1) : '';
 
     const rows: ReactNode[] = [
-      <TableRow key={`${depth}-${node.name}`}>
+      <TableRow key={path}>
         <TableCell>
           {isSection ? (
             <Text type="label" weight="bold">
@@ -137,8 +137,9 @@ export function StatementPaper({
     ];
 
     if (!isLeaf && node.children) {
-      for (const child of node.children) {
-        rows.push(...renderNodeRows(child, depth + 1));
+      // Different heads can each have a "General" group in this flat table.
+      for (const [index, child] of node.children.entries()) {
+        rows.push(...renderNodeRows(child, depth + 1, `${path}/${index}-${child.name}`));
       }
       if (isSection) {
         rows.push(

@@ -58,13 +58,13 @@ export const VISIBLE_STATUS_COPY = {
   ready: 'Final Ready',
   needs_review: 'Needs CA Review',
   ca_review: 'Pending CA Verification',
-  blocked: 'Integrity Block',
+  blocked: 'Needs Correction',
   processing: 'Verifying Statements',
 } as const;
 
 export const VISIBLE_WORKFLOW_COPY = {
   clientsNav: 'Clients',
-  workspaceNav: 'Finalization Workspace',
+  workspaceNav: 'Workspace',
   queriesNav: 'Audit Queries',
   unclassifiedTab: 'Unclassified Ledgers',
   adjustmentsTab: 'Year-End Adjustments',

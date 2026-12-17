@@ -1,19 +1,17 @@
 import type { ReactNode } from 'react';
+import * as stylex from '@stylexjs/stylex';
 import { AppShell } from '@astryxdesign/core/AppShell';
-import { Badge } from '@astryxdesign/core/Badge';
-import { Banner } from '@astryxdesign/core/Banner';
 import { Button } from '@astryxdesign/core/Button';
 import { Dialog, DialogHeader } from '@astryxdesign/core/Dialog';
 import { Icon } from '@astryxdesign/core/Icon';
+import { Layout, LayoutContent, LayoutHeader } from '@astryxdesign/core/Layout';
 import { SideNav, SideNavHeading, SideNavItem, SideNavSection } from '@astryxdesign/core/SideNav';
 import { HStack, VStack } from '@astryxdesign/core/Stack';
 import { Switch } from '@astryxdesign/core/Switch';
 import { Text } from '@astryxdesign/core/Text';
-import { TopNav } from '@astryxdesign/core/TopNav';
-import { computeAuditMetrics } from '../lib/auditQueries';
+import { TopNav, TopNavItem } from '@astryxdesign/core/TopNav';
 import { VISIBLE_WORKFLOW_COPY } from '../lib/caWording';
 import { formatIndianNumber } from '../lib/decimal';
-import { ENTITY_LABEL, jobAttentionCount } from '../lib/statements';
 import { useApp } from '../state/AppContext';
 
 export function AppFrame({ children }: { children: ReactNode }) {
@@ -22,117 +20,102 @@ export function AppFrame({ children }: { children: ReactNode }) {
     setView,
     colorMode,
     toggleColorMode,
-    costInr,
-    jobs,
     activeJob,
+    intake,
+    reviewBooks,
+    openJobWorkspace,
+    leftTab,
+    setLeftTab,
     integrityBlockJob,
     setIntegrityBlockJobId,
     conflictGroups,
     resolveConflictSplit,
     resolveConflictKeep,
     dismissConflict,
-    audit,
   } = useApp();
 
-  const activeAttention = activeJob ? jobAttentionCount(activeJob) : 0;
-  const auditMetrics = computeAuditMetrics(audit.draft, audit.rowEdits, audit.batchEdits);
-  const unresolvedAuditCount = audit.draft
-    ? Object.values(auditMetrics.tabStats).reduce((acc, s) => acc + s.pending, 0)
-    : 0;
+  const job = view === 'workspace' ? activeJob : intake.reviewJob;
+  const checkingBooks = view === 'workspace' && leftTab === 'books';
+  const attaching = view === 'clients';
+  const signingOff = view === 'workspace' && leftTab === 'signoff';
+  const review = () => {
+    if (job) openJobWorkspace(job.id);
+  };
 
   return (
     <AppShell
       height="fill"
-      variant="elevated"
+      variant="wash"
+      xstyle={styles.shell}
       sideNav={
         <SideNav
           collapsible={{ buttonLabel: 'Toggle sidebar' }}
-          header={
-            <SideNavHeading
-              heading="Munshi"
-              subheading="CA Practice & Finalization"
-            />
-          }
-          footer={
-            <VStack gap={2} padding={2}>
-              <Text type="supporting" color="secondary">
-                {jobs.length} client{jobs.length === 1 ? '' : 's'} in session
-              </Text>
-            </VStack>
-          }
+          header={<SideNavHeading heading="Munshi" xstyle={styles.brand} />}
+          xstyle={styles.sidebar}
         >
-          <SideNavSection title="Practice Workflow">
+          <SideNavSection title="Workflow">
             <SideNavItem
               label={VISIBLE_WORKFLOW_COPY.clientsNav}
               icon={<Icon icon="viewColumns" />}
-              isSelected={view === 'clients'}
-              endContent={jobs.length > 0 ? <Badge label={String(jobs.length)} variant="neutral" /> : undefined}
+              isSelected={attaching}
               onClick={() => setView('clients')}
             />
             <SideNavItem
               label={VISIBLE_WORKFLOW_COPY.workspaceNav}
               icon={<Icon icon="check" />}
               isSelected={view === 'workspace'}
-              endContent={
-                activeAttention > 0 ? <Badge label={String(activeAttention)} variant="warning" /> : undefined
-              }
-              onClick={() => setView('workspace')}
+              onClick={job ? review : () => setView('workspace')}
             />
             <SideNavItem
               label={VISIBLE_WORKFLOW_COPY.queriesNav}
               icon={<Icon icon="info" />}
               isSelected={view === 'queries'}
-              endContent={
-                unresolvedAuditCount > 0 ? (
-                  <Badge label={String(unresolvedAuditCount)} variant="info" />
-                ) : undefined
-              }
-              onClick={() => setView('queries')}
+              onClick={() => intake.pendingBooks ? reviewBooks(intake.pendingBooks) : setView('queries')}
             />
           </SideNavSection>
         </SideNav>
       }
       topNav={
         <TopNav
-          label="Engagement context"
-          startContent={
-            activeJob ? (
-              <HStack gap={2} align="center">
-                <Text type="label" weight="semibold">
-                  {activeJob.clientName}
-                </Text>
-                <Text type="supporting" color="secondary">
-                  {ENTITY_LABEL[activeJob.entityType] || activeJob.entityType}
-                </Text>
-                {activeJob.tb ? (
-                  <Text type="supporting" color="secondary" hasTabularNumbers>
-                    FY {activeJob.tb.header.financial_year_start} to {activeJob.tb.header.financial_year_end}
-                  </Text>
-                ) : null}
-              </HStack>
-            ) : (
-              <Text type="supporting" color="secondary">
-                Select or upload a client Trial Balance to begin statutory finalization
-              </Text>
-            )
-          }
+          label="Appearance"
           endContent={
-            <HStack gap={4} align="center">
-              <Text type="label" color="secondary" hasTabularNumbers>
-                AI Spend ₹{formatIndianNumber(costInr, 2)}
-              </Text>
-              <Switch
-                label="Dark Mode"
-                size="sm"
-                value={colorMode === 'dark'}
-                onChange={() => toggleColorMode()}
-              />
-            </HStack>
+            <Switch label="Dark Mode" size="sm" value={colorMode === 'dark'} onChange={toggleColorMode} />
           }
         />
       }
     >
-      {children}
+      <Layout
+        padding={0}
+        header={
+          <LayoutHeader hasDivider padding={0} paddingBlockEnd={0}>
+            <TopNav label="Engagement steps" xstyle={styles.steps} data-engagement-steps="">
+              <TopNavItem
+                label="Attach Files"
+                isSelected={attaching}
+                onClick={() => setView('clients')}
+              />
+              <TopNavItem
+                label="Review & Verify"
+                isSelected={checkingBooks || (view === 'workspace' && !signingOff)}
+                isDisabled={!job && !intake.pendingBooks}
+                onClick={() => !job && intake.pendingBooks ? reviewBooks(intake.pendingBooks) : review()}
+              />
+              <TopNavItem
+                label="Finalize & Export"
+                isSelected={signingOff}
+                isDisabled={checkingBooks || !job?.canFinal}
+                onClick={() => {
+                  if (checkingBooks || !job?.canFinal) return;
+                  openJobWorkspace(job.id);
+                  setLeftTab('signoff');
+                }}
+              />
+            </TopNav>
+          </LayoutHeader>
+        }
+      >
+        <LayoutContent xstyle={styles.surface}>{children}</LayoutContent>
+      </Layout>
 
       <Dialog
         isOpen={Boolean(integrityBlockJob)}
@@ -143,23 +126,16 @@ export function AppFrame({ children }: { children: ReactNode }) {
         purpose="info"
       >
         <DialogHeader
-          title="Trial Balance Integrity Block"
+          title="Check the Trial Balance"
           subtitle={integrityBlockJob?.fileName}
           onOpenChange={() => setIntegrityBlockJobId(null)}
           hasDivider
         />
         <VStack gap={4} padding={4}>
-          <Banner
-            status="error"
-            title="Cannot compile financial statements"
-            description={
-              integrityBlockJob?.blockReason ||
-              'The uploaded Trial Balance did not pass exact mathematical validation.'
-            }
-          />
+          <Text>{integrityBlockJob?.blockReason || 'Check the balances and upload the corrected file.'}</Text>
           {integrityBlockJob?.blockDiff ? (
             <Text type="body" hasTabularNumbers>
-              Exact Debit minus Credit difference: ₹{formatIndianNumber(integrityBlockJob.blockDiff, 2)}
+              Debits less credits amount to ₹{formatIndianNumber(integrityBlockJob.blockDiff, 2)}.
             </Text>
           ) : null}
           <HStack justify="end">
@@ -214,3 +190,37 @@ export function AppFrame({ children }: { children: ReactNode }) {
     </AppShell>
   );
 }
+
+const styles = stylex.create({
+  shell: {
+    color: 'var(--color-text-primary)',
+    '--color-accent': 'var(--color-text-primary)',
+    '--color-on-accent': 'var(--color-background-surface)',
+    '--color-text-accent': 'var(--color-text-primary)',
+    '--color-icon-accent': 'var(--color-icon-primary)',
+  },
+  sidebar: {
+    '--color-neutral': 'color-mix(in srgb, var(--color-text-primary) 6%, transparent)',
+    color: 'var(--color-text-primary)',
+  },
+  brand: {
+    marginBlockStart: 'calc(-1 * var(--spacing-1))',
+    marginBlockEnd: 'var(--spacing-4)',
+  },
+  steps: {
+    maxWidth: '60rem',
+    marginInline: 'auto',
+    paddingBlock: 'var(--spacing-1)',
+    paddingInline: {
+      default: 'var(--spacing-6)',
+      '@media (max-width: 30rem)': 'var(--spacing-2)',
+    },
+  },
+  surface: {
+    backgroundColor: 'var(--color-background-surface)',
+    borderStartStartRadius: {
+      default: 'var(--radius-page)',
+      '@media (max-width: 48rem)': 0,
+    },
+  },
+});

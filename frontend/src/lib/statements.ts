@@ -39,6 +39,8 @@ export interface ClientJob {
   id: string;
   clientName: string;
   fileName: string;
+  detected?: string[];
+  booksQueries?: string;
   entityType: EntityType;
   status: JobStatus;
   tb: TrialBalance | null;

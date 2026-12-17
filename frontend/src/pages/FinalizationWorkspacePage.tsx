@@ -22,16 +22,17 @@ import { ENTITY_LABEL, jobAttentionCount, jobLedgerNames } from '../lib/statemen
 import { useApp, type LeftTab, type RightTab } from '../state/AppContext';
 import { PendingVerificationPage } from './PendingVerificationPage';
 import { AdjustmentsTab } from './workspace/AdjustmentsTab';
-import { LedgerReviewList } from './workspace/LedgerReviewList';
+import { BooksQueries, ReviewPage } from './ReviewPage';
+import { FinalizePage } from './workspace/FinalizePage';
 import { PdfPreviewTab } from './workspace/PdfPreviewTab';
 import { SettingsTab } from './workspace/SettingsTab';
-import { SignOffTab } from './workspace/SignOffTab';
 import { StatementPaper } from './workspace/StatementPaper';
 
 export function FinalizationWorkspacePage() {
   const showToast = useToast();
   const {
     jobs,
+    audit,
     activeJob,
     setActiveJobId,
     setView,
@@ -56,6 +57,8 @@ export function FinalizationWorkspacePage() {
     containerRef,
   });
 
+  if (leftTab === 'books' && audit.booksReview) return <BooksQueries review={audit.booksReview} />;
+
   if (activeJob && activeJob.status === 'ca_review' && activeJob.reviewDraft) {
     return <PendingVerificationPage job={activeJob} />;
   }
@@ -76,6 +79,9 @@ export function FinalizationWorkspacePage() {
       </Layout>
     );
   }
+
+  if (leftTab === 'inspect') return <ReviewPage key={activeJob.id} job={activeJob} />;
+  if (leftTab === 'signoff') return <FinalizePage job={activeJob} />;
 
   const stmt = activeJob.statement;
   const attnCount = jobAttentionCount(activeJob);
@@ -160,7 +166,7 @@ export function FinalizationWorkspacePage() {
             >
               <Tab
                 value="inspect"
-                label={VISIBLE_WORKFLOW_COPY.unclassifiedTab}
+                label="Ledger Grouping"
                 endContent={attnCount > 0 ? <Badge label={String(attnCount)} variant="warning" /> : undefined}
               />
               <Tab
@@ -169,13 +175,11 @@ export function FinalizationWorkspacePage() {
                 endContent={jvCount > 0 ? <Badge label={String(jvCount)} variant="neutral" /> : undefined}
               />
               <Tab value="settings" label={VISIBLE_WORKFLOW_COPY.settingsTab} />
-              <Tab value="signoff" label={VISIBLE_WORKFLOW_COPY.signoffTab} />
+              {activeJob.canFinal ? <Tab value="signoff" label={VISIBLE_WORKFLOW_COPY.signoffTab} /> : null}
             </TabList>
 
-            {leftTab === 'inspect' ? <LedgerReviewList job={activeJob} /> : null}
             {leftTab === 'adjustments' ? <AdjustmentsTab job={activeJob} /> : null}
             {leftTab === 'settings' ? <SettingsTab job={activeJob} /> : null}
-            {leftTab === 'signoff' ? <SignOffTab job={activeJob} /> : null}
           </VStack>
         </LayoutPanel>
       }
