@@ -13,7 +13,7 @@ from pathlib import Path
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 from .json_response import _raw_context, _raw_preview as _raw_preview, decode_json_response as decode_json_response
 
@@ -539,6 +539,7 @@ def call_ai(
 DECISIONS_MODEL = "gemini-decision-2"
 DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
 DECISIONS_USD_PER_MILLION_INPUT_TOKENS = Decimal("0.10")
+CHOICE_PROBABILITY_SUM_TOLERANCE = Decimal("0.02")
 _GATEWAY_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -656,6 +657,50 @@ def decisions_spent_inr(
         except (ValueError, InvalidOperation, AttributeError):
             continue
     return spent
+
+
+def _choice_probability(value: object) -> Decimal | None:
+    """Return one probability as an exact Decimal in [0, 1], or None if malformed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and ZERO <= number <= Decimal(1) else None
+
+
+def parse_choice_probabilities(
+    answer: object, expected_keys: Iterable[str],
+) -> list[tuple[str, Decimal]] | None:
+    """Validate one Decisions ``choice`` answer and rank its probabilities.
+
+    The answer must be a ``choice`` object whose ``probabilities`` keys match
+    ``expected_keys`` exactly, with every value an exact Decimal in [0, 1] and
+    the total within 0.02 of 1. An optional self-reported ``confidence`` must
+    match the winning probability within the same tolerance. Returns pairs
+    sorted high-to-low, or ``None`` for anything malformed so callers fail
+    closed.
+    """
+    if not isinstance(answer, dict) or answer.get("type") != "choice":
+        return None
+    raw = answer.get("probabilities")
+    expected = {str(key) for key in expected_keys}
+    if not isinstance(raw, dict) or {str(key) for key in raw} != expected:
+        return None
+    probabilities: dict[str, Decimal] = {}
+    for option_id, value in raw.items():
+        probability = _choice_probability(value)
+        if probability is None:
+            return None
+        probabilities[str(option_id)] = probability
+    if abs(sum(probabilities.values(), ZERO) - Decimal(1)) > CHOICE_PROBABILITY_SUM_TOLERANCE:
+        return None
+    if "confidence" in answer:
+        claimed = _choice_probability(answer.get("confidence"))
+        if claimed is not None and abs(claimed - max(probabilities.values())) > CHOICE_PROBABILITY_SUM_TOLERANCE:
+            return None
+    return sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
 
 
 def _decisions_retry_sleep_s() -> float:

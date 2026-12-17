@@ -17,7 +17,8 @@ from src.schema import (ACCUMULATED_LOSSES, BALANCE_SHEET_HEADS, NPO_CAPITAL_LAB
 
 from .gateway import (DECISIONS_USD_PER_MILLION_INPUT_TOKENS, AIGatewayError, AIResponse,
                       _decisions_rate_inr, active_call_policy, call_ai, call_decisions,
-                      decisions_enabled, decisions_ledger_path, rejected_completion)
+                      decisions_enabled, decisions_ledger_path, parse_choice_probabilities,
+                      rejected_completion)
 from .json_response import _raw_context, decode_json_response
 
 
@@ -794,7 +795,6 @@ def _suggest_chunk(
 F6_DECISIONS_SCHEMA_VERSION = "f6-decisions-v1"
 F6_DECISIONS_BUDGET_INR_DEFAULT = Decimal("3")
 F6_CLOSE_MARGIN = Decimal("0.10")
-F6_PROB_SUM_TOLERANCE = Decimal("0.02")
 _REVIEW_OPTION = "needs_ca_review"
 _REVIEW_RATIONALE = (
     "This ledger needs a chartered accountant to decide its heading because the name and "
@@ -843,41 +843,6 @@ def _f6_decisions_spent_inr() -> Decimal:
         return spent
     except Exception:  # pragma: no cover - defensive
         return Decimal(0)
-
-
-def _decimal_probability(value: object) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        number = Decimal(str(value))
-    except InvalidOperation:
-        return None
-    return number if number.is_finite() and Decimal(0) <= number <= Decimal(1) else None
-
-
-def _choice_probabilities(answer: object, expected_ids: set[str]) -> dict[str, Decimal] | None:
-    if not isinstance(answer, dict) or answer.get("type") != "choice":
-        return None
-    raw = answer.get("probabilities")
-    if not isinstance(raw, dict) or set(raw) != expected_ids:
-        return None
-    probabilities: dict[str, Decimal] = {}
-    for option_id, value in raw.items():
-        probability = _decimal_probability(value)
-        if probability is None:
-            return None
-        probabilities[str(option_id)] = probability
-    if abs(sum(probabilities.values(), Decimal(0)) - Decimal(1)) > F6_PROB_SUM_TOLERANCE:
-        return None
-    if "confidence" in answer:
-        claimed = _decimal_probability(answer.get("confidence"))
-        if claimed is not None and abs(claimed - max(probabilities.values())) > F6_PROB_SUM_TOLERANCE:
-            return None
-    return probabilities
-
-
-def _ranked(probabilities: dict[str, Decimal]) -> list[tuple[str, Decimal]]:
-    return sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
 
 
 def _margin_shortfall(confidence: Decimal) -> Decimal:
@@ -988,11 +953,10 @@ def _suggest_chunk_decisions(
     suggestions: dict[str, HeadSuggestion] = {}
     for index, name in enumerate(ledgers, 1):
         ids = option_head[name]
-        probabilities = _choice_probabilities(answers.get(f"ledger_{index}_head"), set(ids))
-        if probabilities is None:
+        ranked = parse_choice_probabilities(answers.get(f"ledger_{index}_head"), ids)
+        if ranked is None:
             suggestions[name] = HeadSuggestion(name, None, Decimal(0), _REVIEW_RATIONALE)
             continue
-        ranked = _ranked(probabilities)
         top_id, top_probability = ranked[0]
         second_probability = ranked[1][1] if len(ranked) > 1 else Decimal(0)
         if top_id == _REVIEW_OPTION:
@@ -1003,13 +967,12 @@ def _suggest_chunk_decisions(
         sub_head = "General"
         tie = top_probability - second_probability < F6_CLOSE_MARGIN
         if head in PROFIT_HEADS:
-            sub_probabilities = _choice_probabilities(
-                answers.get(f"ledger_{index}_subhead"), {"trading", "general"})
-            if sub_probabilities is None:
+            sub_ranked = parse_choice_probabilities(
+                answers.get(f"ledger_{index}_subhead"), ("trading", "general"))
+            if sub_ranked is None:
                 confidence = _margin_shortfall(confidence)
                 sub_head = "General"
             else:
-                sub_ranked = _ranked(sub_probabilities)
                 sub_head = "Trading" if sub_ranked[0][0] == "trading" else "General"
                 confidence = min(confidence, sub_ranked[0][1])
                 sub_second = sub_ranked[1][1] if len(sub_ranked) > 1 else Decimal(0)

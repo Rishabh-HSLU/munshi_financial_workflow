@@ -25,6 +25,7 @@ from src.engine.suspense_validator import OpeningDifferenceError
 from src.engine.trial_balance import TrialBalance
 from src.ingest import (
     MAX_CROPS_PER_FILE,
+    stage4_repair,
     Stage4FailureRecord,
     Stage4RepairError,
     ingest_trial_balance,
@@ -850,6 +851,26 @@ class Stage4RepairTests(unittest.TestCase):
         self.assertEqual(rec2.layer, "ai")
         self.assertIn("upstream 502", rec2.rejection_reason)
         self.assertEqual(len(log_path.read_text(encoding="utf-8").splitlines()), 2)
+
+
+class DefaultStageBExtractorTests(unittest.TestCase):
+    """Stage B defaults to Datalab when keyed, unless explicitly overridden."""
+
+    def test_explicit_override_wins(self):
+        with patch.dict(
+            os.environ,
+            {"STAGE_B_EXTRACTOR": "gemini-3.5-flash-lite", "DATALAB_API_KEY": "dl-key"},
+            clear=True,
+        ):
+            self.assertEqual(stage4_repair._default_stage_b_extractor(), "gemini-3.5-flash-lite")
+
+    def test_datalab_key_selects_datalab_auto(self):
+        with patch.dict(os.environ, {"DATALAB_API_KEY": "dl-key"}, clear=True):
+            self.assertEqual(stage4_repair._default_stage_b_extractor(), "datalab-auto")
+
+    def test_without_datalab_key_falls_back_to_auto(self):
+        with patch.dict(os.environ, {"DATALAB_API_KEY": "   "}, clear=True):
+            self.assertEqual(stage4_repair._default_stage_b_extractor(), "auto")
 
 
 if __name__ == "__main__":

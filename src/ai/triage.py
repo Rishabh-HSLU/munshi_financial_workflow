@@ -24,14 +24,12 @@ from src.books.models import Amount, Input, Posting, Text, Voucher, ZERO
 from src.books.reconcile import ReconciliationException
 from . import gateway
 
-MODEL = gateway.DECISIONS_MODEL
 MANUAL = "MANUAL_CA_REVIEW"
 FEATURE = "BOOKS_TRIAGE"
 SCHEMA_VERSION = "books-triage-decisions-v1"
 DECISIONS_BUDGET_INR_DEFAULT = Decimal("1")
 HIGH_CONFIDENCE_MIN = Decimal("0.80")
 CLOSE_MARGIN = Decimal("0.10")
-PROB_SUM_TOLERANCE = Decimal("0.02")
 _MANUAL_OPTION = "manual_ca_review"
 TABS = {
     "bank_cash": ("bank", "books", "loan"),
@@ -183,38 +181,6 @@ def _is_mock() -> bool:
     return os.getenv("AI_PROVIDER", "").strip().lower() == "mock"
 
 
-def _decimal_probability(value) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        number = Decimal(str(value))
-    except InvalidOperation:
-        return None
-    return number if number.is_finite() and Decimal(0) <= number <= Decimal(1) else None
-
-
-def _choice_probabilities(answer, expected_ids) -> dict[str, Decimal] | None:
-    """Validate one Decisions choice answer exactly as the F6 sensor path does."""
-    if not isinstance(answer, dict) or answer.get("type") != "choice":
-        return None
-    raw = answer.get("probabilities")
-    if not isinstance(raw, dict) or set(raw) != set(expected_ids):
-        return None
-    probabilities: dict[str, Decimal] = {}
-    for option_id, value in raw.items():
-        probability = _decimal_probability(value)
-        if probability is None:
-            return None
-        probabilities[str(option_id)] = probability
-    if abs(sum(probabilities.values(), Decimal(0)) - Decimal(1)) > PROB_SUM_TOLERANCE:
-        return None
-    if "confidence" in answer:
-        claimed = _decimal_probability(answer.get("confidence"))
-        if claimed is not None and abs(claimed - max(probabilities.values())) > PROB_SUM_TOLERANCE:
-            return None
-    return probabilities
-
-
 def _suggest_batch(rows):
     """One batched Decisions call for every eligible row in this invocation.
 
@@ -300,10 +266,9 @@ def _suggest_batch(rows):
     for (row_id, issue, _heads_list), (question_id, ids) in zip(
         eligible, option_heads.items(), strict=True
     ):
-        probabilities = _choice_probabilities(answers.get(question_id), set(ids))
-        if probabilities is None:
+        ranked = gateway.parse_choice_probabilities(answers.get(question_id), ids)
+        if ranked is None:
             continue
-        ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
         top_id, top_probability = ranked[0]
         second_probability = ranked[1][1] if len(ranked) > 1 else Decimal(0)
         if top_id == _MANUAL_OPTION:

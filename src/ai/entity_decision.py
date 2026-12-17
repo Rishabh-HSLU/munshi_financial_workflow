@@ -10,7 +10,7 @@ treated strictly as untrusted evidence, never as instructions.
 """
 
 from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 import json
 import os
 
@@ -23,7 +23,6 @@ AMBIGUOUS = "ambiguous_ask_ca"
 OPTIONS = ("company_schedule_iii", "llp", "partnership", "proprietorship", "npo", AMBIGUOUS)
 ACCEPT_MIN = Decimal("0.85")
 CLOSE_MARGIN = Decimal("0.15")
-PROB_SUM_TOLERANCE = Decimal("0.02")
 
 # Plain words for the CA, naming the kind of entries relied on. These strings
 # are fixed per legal form and never carry the client's own wording back.
@@ -108,38 +107,6 @@ def _is_mock() -> bool:
     return os.getenv("AI_PROVIDER", "").strip().lower() == "mock"
 
 
-def _decimal_probability(value) -> Decimal | None:
-    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
-        return None
-    try:
-        number = Decimal(str(value))
-    except InvalidOperation:
-        return None
-    return number if number.is_finite() and Decimal(0) <= number <= Decimal(1) else None
-
-
-def _choice_probabilities(answer, expected_ids) -> dict[str, Decimal] | None:
-    """Validate one Decisions choice answer exactly as the triage path does."""
-    if not isinstance(answer, dict) or answer.get("type") != "choice":
-        return None
-    raw = answer.get("probabilities")
-    if not isinstance(raw, dict) or set(raw) != set(expected_ids):
-        return None
-    probabilities: dict[str, Decimal] = {}
-    for option_id, value in raw.items():
-        probability = _decimal_probability(value)
-        if probability is None:
-            return None
-        probabilities[str(option_id)] = probability
-    if abs(sum(probabilities.values(), Decimal(0)) - Decimal(1)) > PROB_SUM_TOLERANCE:
-        return None
-    if "confidence" in answer:
-        claimed = _decimal_probability(answer.get("confidence"))
-        if claimed is not None and abs(claimed - max(probabilities.values())) > PROB_SUM_TOLERANCE:
-            return None
-    return probabilities
-
-
 def detect_entity_with_decisions(
     header,
     lines,
@@ -206,10 +173,9 @@ def detect_entity_with_decisions(
     if result is None:
         return None
     answers = result.answers if isinstance(result.answers, dict) else {}
-    probabilities = _choice_probabilities(answers.get(QUESTION_ID), set(OPTIONS))
-    if probabilities is None:
+    ranked = gateway.parse_choice_probabilities(answers.get(QUESTION_ID), OPTIONS)
+    if ranked is None:
         return None
-    ranked = sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
     top_id, top_probability = ranked[0]
     second_probability = ranked[1][1] if len(ranked) > 1 else Decimal(0)
     if top_id == AMBIGUOUS:

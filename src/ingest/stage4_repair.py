@@ -1226,6 +1226,16 @@ def _digital_control_review(report: Stage3FlagReport) -> dict[str, object]:
     )
 
 
+def _default_stage_b_extractor() -> str:
+    """Choose Stage B's primary extractor: explicit override, Datalab if keyed, else auto."""
+    configured = os.getenv("STAGE_B_EXTRACTOR", "").strip()
+    if configured:
+        return configured
+    if os.getenv("DATALAB_API_KEY", "").strip():
+        return "datalab-auto"
+    return "auto"
+
+
 def _fallback_extractor(primary: str) -> str | None:
     """Resolve a distinct Tier 2 for both extraction and reconciliation failures."""
     configured = os.getenv("STAGE_B_FALLBACK_EXTRACTOR", "auto").strip().lower()
@@ -1453,7 +1463,7 @@ def _ingest_pdf_stage_ab(
     if not allow_ai or _is_mock_ai_active():
         return None
 
-    extractor_name = os.getenv("STAGE_B_EXTRACTOR", "auto").strip() or "auto"
+    extractor_name = _default_stage_b_extractor()
     fallback_name = _fallback_extractor(extractor_name)
     latest_table: ExtractedTable | None = None
     best_failure: tuple[ExtractedTable, StageBSolverError] | None = None

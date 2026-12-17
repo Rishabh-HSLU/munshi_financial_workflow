@@ -50,6 +50,9 @@ _MONEY_FIELDS = (
 )
 _MAX_DECISIONS_SUSPECTS = 12
 _MAX_PAIR_COMBOS = 600
+_TOTAL_BASIS_KEYS = frozenset({"gross", "net", "keep_printed"})
+_CARRY_PAIRING_KEYS = frozenset({"paired", "unpaired_bf"})
+_ROW_ROLE_KEYS = frozenset({"keep", "group", "total", "other"})
 
 _BROUGHT_FORWARD_RE = re.compile(r"\b(?:brought\s+forward|b\s*/\s*f|b\s*/\s*o)\b", re.I)
 _CARRIED_FORWARD_RE = re.compile(
@@ -468,9 +471,16 @@ def _structural_prompt(table: ExtractedTable, suspects: _Suspects, questioned: t
     return "\n".join(lines)
 
 
+def _gateway_module():
+    return importlib.import_module("src.ai.gateway")
+
+
 def _gateway_call_decisions():
-    gateway = importlib.import_module("src.ai.gateway")
-    return gateway.call_decisions
+    return _gateway_module().call_decisions
+
+
+def _gateway_parse_choice_probabilities():
+    return _gateway_module().parse_choice_probabilities
 
 
 def _ask_decisions(
@@ -506,10 +516,19 @@ def _ask_decisions(
     return answers if isinstance(answers, dict) else {}
 
 
-def _choice_answer(answers: dict[str, Any], question_id: str) -> str | None:
+def _choice_answer(
+    answers: dict[str, Any], question_id: str, expected_keys: frozenset[str],
+) -> str | None:
+    """Prefer the validated probability winner; fall back to the provider's choice."""
     answer = answers.get(question_id)
     if not isinstance(answer, dict):
         return None
+    try:
+        ranked = _gateway_parse_choice_probabilities()(answer, expected_keys)
+    except Exception:  # noqa: BLE001 - malformed answers fall back to the choice string
+        ranked = None
+    if ranked:
+        return ranked[0][0]
     choice = answer.get("choice")
     return choice if isinstance(choice, str) and choice.strip() else None
 
@@ -545,12 +564,12 @@ def _candidate_list(
     dec_perrow: dict[int, str] = {}
     dec_gross = False
     if answers:
-        if _choice_answer(answers, "total_basis") == "gross":
+        if _choice_answer(answers, "total_basis", _TOTAL_BASIS_KEYS) == "gross":
             dec_gross = True
-        if _choice_answer(answers, "carry_pairing") == "unpaired_bf":
+        if _choice_answer(answers, "carry_pairing", _CARRY_PAIRING_KEYS) == "unpaired_bf":
             dec_carry = dict(carry_bf)
         for index in questioned:
-            choice = _choice_answer(answers, f"row_role_{index}")
+            choice = _choice_answer(answers, f"row_role_{index}", _ROW_ROLE_KEYS)
             if choice in ("group", "total", "other"):
                 dec_perrow[index] = choice
 
