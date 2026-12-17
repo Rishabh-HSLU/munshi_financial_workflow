@@ -45,10 +45,12 @@ from src.ingest.stage4_vision_extractors import (
     SegmentExtractionResult,
     VisionExtractionError,
     extract_segment_with_vision,
+    is_datalab_extractor,
     is_llamaparse_extractor,
     repair_segment_identity_mismatches,
 )
 from src.ingest.stage_a_triage import stitch_cross_page_wrapped_labels, triage_pdf
+from src.ingest.rsi_loop1 import propose_structural_repair
 from src.ingest.stage_b_solver import (
     ExtractedRow,
     ExtractedTable,
@@ -1224,6 +1226,16 @@ def _digital_control_review(report: Stage3FlagReport) -> dict[str, object]:
     )
 
 
+def _default_stage_b_extractor() -> str:
+    """Choose Stage B's primary extractor: explicit override, Datalab if keyed, else auto."""
+    configured = os.getenv("STAGE_B_EXTRACTOR", "").strip()
+    if configured:
+        return configured
+    if os.getenv("DATALAB_API_KEY", "").strip():
+        return "datalab-auto"
+    return "auto"
+
+
 def _fallback_extractor(primary: str) -> str | None:
     """Resolve a distinct Tier 2 for both extraction and reconciliation failures."""
     configured = os.getenv("STAGE_B_FALLBACK_EXTRACTOR", "auto").strip().lower()
@@ -1231,6 +1243,8 @@ def _fallback_extractor(primary: str) -> str | None:
         if configured in {"", "none", "off", "false", "0", primary.strip().lower()}:
             return None
         return configured
+    if primary.strip().lower() == "datalab-auto":
+        return None  # Already has a solver-gated second tier.
     if not is_llamaparse_extractor(primary) and os.getenv("LLAMA_CLOUD_API_KEY", "").strip():
         return "llamaparse-agentic"
     return None
@@ -1245,6 +1259,66 @@ def _review_gap(error: StageBSolverError) -> Decimal:
         return abs(dr - cr)
     gt_dr, gt_cr = error.printed_grand_total
     return max(abs(dr - cr), abs(dr - gt_dr), abs(cr - gt_cr))
+
+
+def _try_rsi_loop1(
+    table: ExtractedTable,
+    error: StageBSolverError,
+    *,
+    source_doc_id: str,
+    entity_name: str | None,
+    financial_year_start: date | None,
+    financial_year_end: date | None,
+    timestamp: datetime | None,
+    user_id: str | None,
+    modality: str,
+    inference_metadata: dict[str, object] | None,
+) -> TrialBalance | None:
+    """Silently attempt read-only Loop 1 structural repair after Stage B failure.
+
+    Returns the balanced ``TrialBalance`` only when Loop 1 proves an exact
+    Rs.0.00 tie-out; any failure (including hard integrity blocks, which
+    Loop 1 never overrides) returns ``None`` so the existing CA review flow
+    is preserved unchanged.
+    """
+    try:
+        raw_budget = os.getenv("RSI_LOOP1_BUDGET_INR", "").strip()
+        budget = Decimal(raw_budget) if raw_budget else Decimal("2")
+        if not budget.is_finite() or budget < 0:
+            budget = Decimal("2")
+        queue_env = os.getenv("RSI_FAILURE_QUEUE", "").strip()
+        result = propose_structural_repair(
+            table,
+            error=error,
+            source_doc_id=source_doc_id,
+            user_id=user_id or "system",
+            budget_inr=budget,
+            queue_path=Path(queue_env) if queue_env else None,
+            doc_type="trial_balance",
+            modality=modality,
+        )
+    except Exception:  # noqa: BLE001 - Loop 1 must never break the CA review flow
+        return None
+    if inference_metadata is not None:
+        inference_metadata["rsi_loop1"] = {
+            "attempted": True,
+            "resolved": bool(result.resolved),
+            "proof_verified": bool(result.proof_verified),
+            "action": result.action,
+        }
+    if not result.resolved or result.table is None:
+        return None
+    try:
+        return solve_extracted_table(
+            result.table,
+            source_doc_id=source_doc_id,
+            entity_name=entity_name,
+            financial_year_start=financial_year_start,
+            financial_year_end=financial_year_end,
+            timestamp=timestamp,
+        )
+    except Exception:  # noqa: BLE001 - re-verification failure fails closed to CA review
+        return None
 
 
 def _ingest_pdf_stage_ab(
@@ -1389,7 +1463,7 @@ def _ingest_pdf_stage_ab(
     if not allow_ai or _is_mock_ai_active():
         return None
 
-    extractor_name = os.getenv("STAGE_B_EXTRACTOR", "auto").strip() or "auto"
+    extractor_name = _default_stage_b_extractor()
     fallback_name = _fallback_extractor(extractor_name)
     latest_table: ExtractedTable | None = None
     best_failure: tuple[ExtractedTable, StageBSolverError] | None = None
@@ -1412,6 +1486,9 @@ def _ingest_pdf_stage_ab(
             if page.cell_rereads:
                 stage_b.setdefault("cell_rereads", []).extend(page.cell_rereads)
         stage_b.setdefault("model", result.model_name)
+        if result.escalation_reason:
+            stage_b["datalab_escalation"] = result.escalation_reason
+            stage_b["datalab_escalation_failed"] = result.escalation_failed
         stage_b["input_tokens"] += result.total_input_tokens
         stage_b["output_tokens"] += result.total_output_tokens
         stage_b["split_retries"] += result.truncation_retries
@@ -1465,7 +1542,8 @@ def _ingest_pdf_stage_ab(
             solved = try_solve(result.table)
             if solved is not None:
                 return solved
-            if tier >= 2:
+            if tier >= 2 or is_datalab_extractor(name):
+                # Document extractors do not accept chat-model crop or DPI retries.
                 continue
 
             mismatches = find_identity_mismatches(result.table)
@@ -1537,6 +1615,24 @@ def _ingest_pdf_stage_ab(
             failure_log_path=failure_log_path,
         ) from exc
     except StageBSolverError as exc:
+        # Phase 3 Loop 1: silent read-only structural repair, tried only after
+        # every Stage B tier failed. A proven repair returns the balanced
+        # TrialBalance with no CA-review notice; failure preserves the flow.
+        if latest_table is not None:
+            loop1_tb = _try_rsi_loop1(
+                latest_table,
+                exc,
+                source_doc_id=resolved_doc_id,
+                entity_name=entity_name,
+                financial_year_start=financial_year_start,
+                financial_year_end=financial_year_end,
+                timestamp=timestamp,
+                user_id=user_id,
+                modality="digital" if primary.route == "digital_deterministic" else "scanned",
+                inference_metadata=inference_metadata,
+            )
+            if loop1_tb is not None:
+                return loop1_tb
         if inference_metadata is not None and latest_table is not None:
             inference_metadata["review_draft"] = build_review_draft(
                 latest_table,

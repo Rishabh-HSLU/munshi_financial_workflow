@@ -1,4 +1,4 @@
-"""Pluggable Document Table-OCR client (LlamaParse v2 baseline) for messy/scanned PDFs."""
+"""LlamaParse v2 tables and opt-in Datalab Lumen structured extraction."""
 
 from __future__ import annotations
 
@@ -6,10 +6,14 @@ from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
+import tempfile
 import time
+from typing import Any
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -28,9 +32,69 @@ _LLAMA_PARSE_USD_PER_PAGE = {
     "agentic-plus": ("LLAMA_PARSE_AGENTIC_PLUS_USD_PER_PAGE", Decimal("0.0375")),
 }
 
+_DATALAB_API = "https://www.datalab.to/api/v1"
+_DATALAB_USD_PER_PAGE = {"fast": Decimal("0.0015"), "balanced": Decimal("0.005625")}
+
+_DATALAB_COLUMNS = {
+    "opening": "Single signed or Dr/Cr-tagged opening balance",
+    "opening_dr": "Split opening debit",
+    "opening_cr": "Split opening credit",
+    "tx_dr": "Period transactions debit",
+    "tx_cr": "Period transactions credit",
+    "closing_dr": "Closing debit, including Debit in a two-column trial balance",
+    "closing_cr": "Closing credit, including Credit in a two-column trial balance",
+    "closing_signed": "Single signed or Dr/Cr-tagged closing balance",
+    "comparative_dr": "Prior period debit",
+    "comparative_cr": "Prior period credit",
+}
+DATALAB_MONEY_FIELDS = tuple(_DATALAB_COLUMNS)
+_DATALAB_ROW_PROPERTIES = {
+    "account_name": {"type": "string", "description": "Verbatim row label, including opening differences."},
+    "page_number": {"type": "integer", "minimum": 1, "description": "Physical PDF page, starting at 1."},
+    "row_kind": {
+        "type": "string",
+        "enum": ["ledger", "group", "bf", "cf", "total", "grand_total", "header", "other"],
+        "description": "Use group for subtotals, bf/cf for brought/carried forward and grand_total for the final total.",
+    },
+    "indent_level": {"type": "integer", "minimum": 0, "description": "Visual nesting depth, starting at 0."},
+    "is_bold": {"type": "boolean"},
+    **{key: {"type": "string", "description": label} for key, label in _DATALAB_COLUMNS.items()},
+}
+DATALAB_PAGE_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["entity_name", "fy_start", "fy_end", "starts_with_brought_forward", "printed_grand_total", "rows"],
+    "properties": {
+        "entity_name": {"type": "string"},
+        "fy_start": {"type": "string", "description": "YYYY-MM-DD or empty string if absent."},
+        "fy_end": {"type": "string", "description": "YYYY-MM-DD or empty string if absent."},
+        "starts_with_brought_forward": {"type": "boolean"},
+        "printed_grand_total": {
+            "type": "array", "items": {"type": "string"}, "maxItems": 2,
+            "description": "Printed closing debit and credit totals in order, or [] if absent. Exclude transaction totals.",
+        },
+        "rows": {
+            "type": "array",
+            "description": (
+                "Copy every trial balance row across all pages in reading order, including groups, carries and totals. "
+                "Transcribe amounts exactly with commas, signs, decimals, parentheses and Dr/Cr tags. "
+                "Use empty strings for blank cells and absent columns. Never calculate or balance amounts."
+            ),
+            "items": {
+                "type": "object", "additionalProperties": False,
+                "properties": _DATALAB_ROW_PROPERTIES, "required": list(_DATALAB_ROW_PROPERTIES),
+            },
+        },
+    },
+}
+
 
 class TableOCRError(AIGatewayError):
     """Raised when an external Table-OCR backend fails or times out."""
+
+
+class DatalabEmptyError(TableOCRError):
+    """A completed, schema-valid Datalab job transcribed zero rows."""
 
 
 def _is_mock_mode() -> bool:
@@ -59,11 +123,15 @@ def table_ocr_enabled() -> bool:
     return active_table_ocr_backend() != "none"
 
 
-def _cache_path(pdf_bytes: bytes, backend: str, tier: str) -> Path | None:
+def _cache_path(pdf_bytes: bytes, backend: str, tier: str, *, schema: str = "") -> Path | None:
+    """Include the structured contract in new keys, preserving existing Markdown cache paths."""
     if os.getenv("TABLE_OCR_CACHE", "1").strip().lower() in {"0", "false", "no", "off"}:
         return None
     cache_dir = Path(os.getenv("TABLE_OCR_CACHE_DIR", "reports/table_ocr_cache"))
-    digest = sha256(pdf_bytes).hexdigest()[:24]
+    fingerprint = sha256(pdf_bytes)
+    if schema:
+        fingerprint.update(schema.encode("utf-8"))
+    digest = fingerprint.hexdigest() if schema else fingerprint.hexdigest()[:24]
     return cache_dir / f"{backend}_{tier}_{digest}.json"
 
 
@@ -110,7 +178,12 @@ def _http_json(
     body: bytes | None = None,
     timeout: float = 60.0,
 ) -> dict[str, object]:
-    req = urllib.request.Request(url, data=body, headers=headers, method=method)
+    req = urllib.request.Request(url, data=body, method=method)
+    for name, value in headers.items():
+        if name.lower() == "x-api-key":
+            req.add_unredirected_header(name, value)
+        else:
+            req.add_header(name, value)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
@@ -123,6 +196,8 @@ def _http_json(
         raise TableOCRError(f"Table-OCR HTTP {exc.code} from {url}: {detail}") from exc
     except (OSError, HTTPException) as exc:
         raise TableOCRError(f"Table-OCR network error calling {url}: {exc}") from exc
+    if method == "DELETE":
+        return {}
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (ValueError, UnicodeDecodeError) as exc:
@@ -132,11 +207,15 @@ def _http_json(
     return payload
 
 
-def _encode_multipart(filename: str, pdf_bytes: bytes) -> tuple[bytes, str]:
+def _encode_multipart(
+    filename: str, pdf_bytes: bytes, *, fields: dict[str, str] | None = None,
+) -> tuple[bytes, str]:
     boundary = f"----MunshiTableOCR{uuid.uuid4().hex}"
     chunks = [
-        f"--{boundary}\r\n".encode("ascii"),
-        b'Content-Disposition: form-data; name="purpose"\r\n\r\nparse\r\n',
+        f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode("utf-8")
+        for name, value in (fields or {"purpose": "parse"}).items()
+    ]
+    chunks.extend([
         f"--{boundary}\r\n".encode("ascii"),
         (
             f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
@@ -144,7 +223,7 @@ def _encode_multipart(filename: str, pdf_bytes: bytes) -> tuple[bytes, str]:
         ).encode("utf-8"),
         pdf_bytes,
         f"\r\n--{boundary}--\r\n".encode("ascii"),
-    ]
+    ])
     return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
 
 
@@ -276,3 +355,168 @@ def parse_pdf_tables(pdf_path: str | Path, *, backend: str | None = None, tier: 
         except OSError:
             pass
     return pages
+
+
+def _request_datalab(
+    pdf_bytes: bytes, *, extraction_mode: str, schema: str, api_key: str,
+) -> dict[str, object]:
+    """Run one Extract job. The caller owns reconciliation and escalation."""
+    try:
+        timeout = float(os.getenv("TABLE_OCR_TIMEOUT_SEC", str(DEFAULT_POLL_TIMEOUT_SECONDS)))
+    except ValueError as exc:
+        raise TableOCRError("Invalid TABLE_OCR_TIMEOUT_SEC") from exc
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise TableOCRError("TABLE_OCR_TIMEOUT_SEC must be positive and finite")
+    headers = {"X-API-Key": api_key, "Accept": "application/json"}
+    body, content_type = _encode_multipart("document.pdf", pdf_bytes, fields={
+        "extraction_mode": extraction_mode,
+        "citation_granularity": "phrase",
+        "page_schema": schema,
+    })
+    job = _http_json(
+        f"{_DATALAB_API}/extract", method="POST", body=body,
+        headers={**headers, "Content-Type": content_type}, timeout=90.0,
+    )
+    if job.get("success") is False:
+        raise TableOCRError(f"Datalab submission failed: {job.get('error') or 'success=False'}")
+    request_id = job.get("request_id")
+    try:
+        url = job.get("request_check_url")
+        if not isinstance(url, str) or not url.strip():
+            raise TableOCRError("Datalab returned no request_check_url")
+        try:
+            poll_url = urllib.parse.urljoin(f"{_DATALAB_API}/", url)
+            parts = urllib.parse.urlsplit(poll_url)
+        except ValueError as exc:
+            raise TableOCRError("Invalid Datalab request_check_url") from exc
+        if parts.scheme != "https" or parts.netloc not in {"www.datalab.to", "api.datalab.to", "datalab.to"}:
+            raise TableOCRError("Untrusted Datalab request_check_url")
+        deadline = time.monotonic() + timeout
+        while (remaining := deadline - time.monotonic()) > 0:
+            result = _http_json(poll_url, method="GET", headers=headers, timeout=min(60.0, remaining))
+            status = result.get("status")
+            if result.get("success") is False:
+                raise TableOCRError(f"Datalab extraction failed: {result.get('error') or 'success=False'}")
+            if status == "complete":
+                return result
+            if status not in ("pending", "queued", "processing", "running", "in_progress"):
+                raise TableOCRError(f"Datalab extraction failed: {result.get('error') or status!r}")
+            time.sleep(min(DEFAULT_POLL_INTERVAL_SECONDS, max(0, deadline - time.monotonic())))
+        raise TableOCRError("Datalab extraction timed out")
+    finally:
+        if isinstance(request_id, str) and request_id:
+            try:
+                result_url = f"{_DATALAB_API}/results/{urllib.parse.quote(request_id, safe='')}"
+                _http_json(result_url, method="DELETE", headers=headers, timeout=10.0)
+            except TableOCRError:
+                pass  # Retention cleanup must not mask the extraction result.
+
+
+def _datalab_document(raw: object) -> dict[str, Any]:
+    """Validate provider and cache data before any string coercion in Stage B."""
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError as exc:
+            raise TableOCRError("Invalid Datalab extraction_schema_json") from exc
+    if not isinstance(raw, dict) or not isinstance(raw.get("rows"), list):
+        raise TableOCRError("Datalab extraction_schema_json has no rows array")
+    if not isinstance(raw.get("starts_with_brought_forward", False), bool):
+        raise TableOCRError("Datalab starts_with_brought_forward must be a boolean")
+    for index, row in enumerate(raw["rows"]):
+        if not isinstance(row, dict) or not isinstance(row.get("account_name"), str) or not row["account_name"].strip():
+            raise TableOCRError(f"Datalab row {index} has no account_name")
+        if row.get("row_kind", "ledger") not in _DATALAB_ROW_PROPERTIES["row_kind"]["enum"]:
+            raise TableOCRError(f"Datalab row {index} has invalid row_kind")
+        if not isinstance(row.get("is_bold", False), bool):
+            raise TableOCRError(f"Datalab row {index} is_bold must be a boolean")
+        for field in DATALAB_MONEY_FIELDS:
+            if row.get(field) is not None and not isinstance(row[field], str):
+                raise TableOCRError(f"Datalab row {index} {field} must be a money string")
+    total = raw.get("printed_grand_total")
+    if total is not None and total != []:
+        # The provider sometimes emits a scalar, singleton, or totals for
+        # multiple periods. Never guess a pair. The transcribed footer is
+        # still available to Stage B, as are all of the original ledger rows.
+        if not isinstance(total, list) or len(total) != 2:
+            return {**raw, "printed_grand_total": []}
+        if not all(isinstance(v, str) and v.strip() for v in total):
+            raise TableOCRError("Datalab printed_grand_total pair must contain two money strings")
+    return raw
+
+
+def extract_datalab_pdf(
+    pdf_source: str | Path | bytes, *, extraction_mode: str, user_id: str = "system",
+    source_doc_id: str = "", expected_pages: int | None = None,
+) -> dict[str, Any]:
+    """Extract trial balance rows with Lumen. Prices use DATALAB_{FAST,BALANCED}_USD_PER_PAGE."""
+    if _is_mock_mode():
+        raise TableOCRError("Datalab extraction is disabled under mock")
+    if extraction_mode not in _DATALAB_USD_PER_PAGE:
+        raise TableOCRError("Datalab extraction_mode must be fast or balanced")
+    if not isinstance(user_id, str) or not user_id.strip() or not isinstance(source_doc_id, str):
+        raise TableOCRError("Datalab requires a non-empty user_id and a text source_doc_id")
+    rate = _decimal_env(f"DATALAB_{extraction_mode.upper()}_USD_PER_PAGE") or _DATALAB_USD_PER_PAGE[extraction_mode]
+    pdf_bytes = pdf_source if isinstance(pdf_source, bytes) else Path(pdf_source).read_bytes()
+    schema = json.dumps(DATALAB_PAGE_SCHEMA, sort_keys=True, separators=(",", ":"))
+    cached = _cache_path(pdf_bytes, "datalab", extraction_mode, schema=schema)
+
+    def record(pages: int, *, cache_hit: bool = False, status: str = "success") -> None:
+        record_external_ocr_usage(
+            user_id=user_id, source_doc_id=source_doc_id or sha256(pdf_bytes).hexdigest(),
+            model_name=f"datalab:{extraction_mode}", pages=pages, usd_cost_per_page=rate,
+            cache_hit=cache_hit, status=status,
+        )
+
+    def checked(document: dict[str, Any]) -> dict[str, Any]:
+        if not document["rows"]:
+            if document.get("starts_with_brought_forward"):
+                raise TableOCRError("Datalab returned no rows and reported Brought Forward")
+            raise DatalabEmptyError("Datalab extraction_schema_json has no rows")
+        return document
+
+    if cached is not None and cached.is_file():
+        try:
+            entry = json.loads(cached.read_bytes())
+            pages = entry["page_count"]
+            document = _datalab_document(entry["extraction_schema_json"])
+        except (OSError, ValueError, KeyError, TypeError, TableOCRError):
+            pass  # A broken cache entry is a miss.
+        else:
+            if type(pages) is int and pages > 0 and expected_pages in (None, pages):
+                record(pages, cache_hit=True, status="success" if document["rows"] else "failure")
+                return checked(document)
+
+    api_key = os.getenv("DATALAB_API_KEY", "").strip()
+    if not api_key:
+        raise TableOCRError("DATALAB_API_KEY is not set")
+    _decimal_env("USD_TO_INR_RATE", required=True)
+    pages = 0
+    try:
+        result = _request_datalab(pdf_bytes, extraction_mode=extraction_mode, schema=schema, api_key=api_key)
+        count = result.get("page_count")
+        if count is None:
+            count = expected_pages
+        if type(count) is not int or count < 1:
+            raise TableOCRError("Datalab returned no valid page_count")
+        pages = count
+        if expected_pages is not None and pages != expected_pages:
+            raise TableOCRError(f"Datalab processed {pages} pages, expected {expected_pages}")
+        document = _datalab_document(result.get("extraction_schema_json"))
+    except TableOCRError:
+        # A completed job with unusable output still incurred its page charge.
+        record(pages, status="failure")
+        raise
+    # A valid empty response is billable and repeatable. Cache it so auto
+    # can reuse the fast attempt without buying the same read again.
+    record(pages, status="success" if document["rows"] else "failure")
+    if cached is not None:
+        try:
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=cached.parent, delete_on_close=False) as tmp:
+                tmp.write(json.dumps({"page_count": pages, "extraction_schema_json": document}).encode())
+                tmp.close()
+                Path(tmp.name).replace(cached)
+        except OSError:
+            pass
+    return checked(document)

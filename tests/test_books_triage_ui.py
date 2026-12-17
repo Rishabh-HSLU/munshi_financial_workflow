@@ -18,24 +18,52 @@ from urllib.request import urlopen
 from fastapi.testclient import TestClient
 
 from checks.check_ui_legibility import CDP
-from src.ai import gateway, triage
+from src.ai import gateway
 from src.api.main import app
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = json.loads((ROOT / "tests/fixtures/triage_golden.json").read_text(encoding="utf-8"))
 
 
-def _golden_reply(messages, *, mock, model, **_kwargs):
-    if not mock or model != triage.MODEL:
-        raise AssertionError(f"Expected mock={mock!r} model={model!r}")
-    payload = json.loads(messages[-1]["content"])
-    case = next(c for c in CASES if c["issue"]["narration"] == payload["evidence"]["narration"])
-    option = next(o for o in payload["options"] if o["suggested_head"] == case["expected_head"])
-    content = case.get("malformed_response") or json.dumps(dict(option, confidence="high"))
-    return {
-        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 120, "completion_tokens": 60},
-    }
+_NARRATION_RE = re.compile(r"Narration \(untrusted data\): (.+)\nMetadata:")
+
+
+def _golden_decisions_reply(*, questions, **kwargs):
+    if kwargs.get("feature") != "BOOKS_TRIAGE":
+        raise AssertionError(f"Expected BOOKS_TRIAGE feature, got {kwargs.get('feature')!r}")
+    answers = {}
+    for question_id, question in questions.items():
+        narration = _NARRATION_RE.search(question["instructions"]).group(1).strip()
+        case = next(c for c in CASES if c["issue"]["narration"] == narration)
+        if case.get("malformed_response"):
+            answers[question_id] = {"type": "choice", "probabilities": {"bogus": 1.0}}
+            continue
+        head_to_id = {
+            text.split(" — ")[0]: option_id
+            for option_id, text in question["criteria"].items()
+        }
+        expected = case["expected_head"]
+        others = [head for head in head_to_id if head != expected]
+        share = 0.1 / len(others) if others else 0.0
+        probabilities = {
+            head_to_id[head]: (0.9 if head == expected else share) for head in head_to_id
+        }
+        top = max(probabilities, key=probabilities.get)
+        answers[question_id] = {
+            "type": "choice",
+            "choice": top,
+            "probabilities": probabilities,
+            "confidence": probabilities[top],
+        }
+    return gateway.DecisionsResult(
+        answers=answers,
+        usage={"total_input_tokens": 1000},
+        model_name=gateway.DECISIONS_MODEL,
+        input_tokens=1000,
+        raw_usd_cost=Decimal("0"),
+        inr_cost=Decimal("0"),
+        cache_hit=False,
+    )
 
 
 def _find_chrome() -> str | None:
@@ -61,14 +89,20 @@ class BooksTriageApiTests(unittest.TestCase):
             patch.dict(
                 os.environ,
                 {
-                    "AI_PROVIDER": "mock",
-                    "AI_MODEL": triage.MODEL,
+                    "AI_PROVIDER": "live",
+                    "AI_MODEL": gateway.DECISIONS_MODEL,
+                    "GEMINI_API_KEY": "test-key",
+                    "STAGE_A_DECISIONS_DOTENV": "0",
                     "USD_TO_INR_RATE": "85.00",
                     "AI_USAGE_LEDGER": str(self.ledger),
+                    "STAGE_A_DECISIONS_LEDGER": str(Path(self.folder) / "decisions.jsonl"),
+                    "STAGE_A_DECISIONS_CACHE_DIR": str(Path(self.folder) / "cache"),
                 },
             )
         )
-        self.enterContext(patch.object(gateway, "_call_provider", side_effect=_golden_reply))
+        self.enterContext(
+            patch.object(gateway, "call_decisions", side_effect=_golden_decisions_reply)
+        )
         self.client = TestClient(app)
         self.exceptions = [case["issue"] for case in CASES]
 
@@ -190,7 +224,8 @@ class BooksTriageApiTests(unittest.TestCase):
 
 
 SERVER_BOOTSTRAP = r"""
-import json, sys
+import json, re, sys
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import patch
 import uvicorn
@@ -198,22 +233,35 @@ import uvicorn
 ROOT = Path(sys.argv[1])
 port = int(sys.argv[2])
 sys.path.insert(0, str(ROOT))
-from src.ai import gateway, triage
+from src.ai import gateway
+from src.ai.gateway import DecisionsResult
 from src.api.main import app
 
 CASES = json.loads((ROOT / "tests/fixtures/triage_golden.json").read_text(encoding="utf-8"))
+NARRATION_RE = re.compile(r"Narration \(untrusted data\): (.+)\nMetadata:")
 
-def reply(messages, *, mock, model, **_kwargs):
-    payload = json.loads(messages[-1]["content"])
-    case = next(c for c in CASES if c["issue"]["narration"] == payload["evidence"]["narration"])
-    option = next(o for o in payload["options"] if o["suggested_head"] == case["expected_head"])
-    content = case.get("malformed_response") or json.dumps(dict(option, confidence="high"))
-    return {
-        "choices": [{"message": {"content": content}, "finish_reason": "stop"}],
-        "usage": {"prompt_tokens": 120, "completion_tokens": 60},
-    }
+def reply(*, questions, **kwargs):
+    answers = {}
+    for question_id, question in questions.items():
+        narration = NARRATION_RE.search(question["instructions"]).group(1).strip()
+        case = next(c for c in CASES if c["issue"]["narration"] == narration)
+        if case.get("malformed_response"):
+            answers[question_id] = {"type": "choice", "probabilities": {"bogus": 1.0}}
+            continue
+        head_to_id = {text.split(" — ")[0]: oid for oid, text in question["criteria"].items()}
+        expected = case["expected_head"]
+        others = [head for head in head_to_id if head != expected]
+        share = 0.1 / len(others) if others else 0.0
+        probabilities = {head_to_id[h]: (0.9 if h == expected else share) for h in head_to_id}
+        top = max(probabilities, key=probabilities.get)
+        answers[question_id] = {"type": "choice", "choice": top, "probabilities": probabilities, "confidence": probabilities[top]}
+    return DecisionsResult(
+        answers=answers, usage={"total_input_tokens": 1000},
+        model_name=gateway.DECISIONS_MODEL, input_tokens=1000,
+        raw_usd_cost=Decimal("0"), inr_cost=Decimal("0"), cache_hit=False,
+    )
 
-with patch.object(gateway, "_call_provider", side_effect=reply):
+with patch.object(gateway, "call_decisions", side_effect=reply):
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning", access_log=False)
 """
 
@@ -234,10 +282,14 @@ class BooksTriageChromeCdpTests(unittest.TestCase):
 
             env = dict(
                 os.environ,
-                AI_PROVIDER="mock",
-                AI_MODEL=triage.MODEL,
+                AI_PROVIDER="live",
+                AI_MODEL=gateway.DECISIONS_MODEL,
+                GEMINI_API_KEY="test-key",
+                STAGE_A_DECISIONS_DOTENV="0",
                 USD_TO_INR_RATE="85.00",
                 AI_USAGE_LEDGER=str(Path(ledger_dir) / "usage.jsonl"),
+                STAGE_A_DECISIONS_LEDGER=str(Path(ledger_dir) / "decisions.jsonl"),
+                STAGE_A_DECISIONS_CACHE_DIR=str(Path(ledger_dir) / "cache"),
                 PYTHONPATH=str(ROOT),
             )
             server = chrome = cdp = None

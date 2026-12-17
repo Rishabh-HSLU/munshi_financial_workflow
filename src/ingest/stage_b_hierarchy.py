@@ -92,6 +92,14 @@ def resolve_hierarchy(
             if subtotal[1] > parent[1] or subtotal[2] > parent[2]:
                 break
             if subtotal == parent:
+                # Equal adjacent siblings can both be genuine ledgers. A
+                # single child needs structural evidence of a parent, too.
+                if len(frontier) == 1 and not _is_group_candidate(rows[i]) and not (
+                    rows[i].indent_level is not None
+                    and rows[frontier[0]].indent_level is not None
+                    and rows[frontier[0]].indent_level > rows[i].indent_level
+                ):
+                    break
                 candidate = (j, frontier, "")
                 break
             if (

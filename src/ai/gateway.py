@@ -3,14 +3,17 @@
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import hashlib
 from http.client import HTTPException
 import json
 import os
 from pathlib import Path
+import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Protocol
+from typing import Any, Callable, Iterable, Protocol
 
 from .json_response import _raw_context, _raw_preview as _raw_preview, decode_json_response as decode_json_response
 
@@ -525,3 +528,358 @@ def call_ai(
         raise failure
     assert response is not None
     return response
+
+
+# --- Gemini Decisions API: calibrated classification with disk cache + F12 metering ---
+# ``gemini-decision-2`` is served only by POST /v1beta/decisions (not
+# generateContent). It evaluates typed noul/choice/score questions over shared
+# input (including native inline PDF document blocks) and generates zero output
+# tokens. List price is USD 0.10 per million input tokens.
+
+DECISIONS_MODEL = "gemini-decision-2"
+DECISIONS_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/decisions"
+DECISIONS_USD_PER_MILLION_INPUT_TOKENS = Decimal("0.10")
+CHOICE_PROBABILITY_SUM_TOLERANCE = Decimal("0.02")
+_GATEWAY_ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionsResult:
+    """One validated Decisions API response (live or served from disk cache)."""
+
+    answers: dict[str, Any]
+    usage: dict[str, Any]
+    model_name: str
+    input_tokens: int
+    raw_usd_cost: Decimal
+    inr_cost: Decimal
+    cache_hit: bool
+
+
+def _decisions_dotenv() -> dict[str, str]:
+    """Read project-root .env values (never prints secrets); STAGE_A_DECISIONS_DOTENV=0 disables."""
+    if os.getenv("STAGE_A_DECISIONS_DOTENV", "").strip() == "0":
+        return {}
+    path = _GATEWAY_ROOT / ".env"
+    if not path.is_file():
+        return {}
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    return values
+
+
+def _decisions_api_key() -> str | None:
+    """Resolve the Gemini key: GEMINI_API_KEY / GOOGLE_API_KEY, then the F3 Gemini key in .env."""
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        if os.getenv(name):
+            return os.environ[name]
+    # The .env file is a standalone-CLI fallback only: when a caller explicitly
+    # sets AI_PROVIDER (tests patch it to live/mock), env vars alone decide, so
+    # offline test runs never pick up the developer's local .env key by accident.
+    if "AI_PROVIDER" in os.environ:
+        return None
+    dotenv = _decisions_dotenv()
+    for name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        if dotenv.get(name):
+            return dotenv[name]
+    f3_url = dotenv.get("AI_BASE_URL_F3") or os.getenv("AI_BASE_URL_F3") or ""
+    f3_key = dotenv.get("AI_API_KEY_F3") or os.getenv("AI_API_KEY_F3") or ""
+    if f3_key and "generativelanguage.googleapis.com" in f3_url:
+        return f3_key
+    return None
+
+
+def decisions_enabled() -> bool:
+    """Live Decisions calls are on unless AI_PROVIDER=mock (gateway convention: default live)."""
+    if os.getenv("AI_PROVIDER", "live").strip().lower() == "mock":
+        return False
+    return _decisions_api_key() is not None
+
+
+def _decisions_rate_inr() -> Decimal | None:
+    raw = os.getenv("USD_TO_INR_RATE") or _decisions_dotenv().get("USD_TO_INR_RATE") or ""
+    if not raw.strip():
+        return Decimal("85.00")
+    try:
+        rate = Decimal(raw.strip())
+    except InvalidOperation:
+        return None
+    return rate if rate.is_finite() and rate > 0 else None
+
+
+def _decisions_decimal_env(name: str, default: Decimal) -> Decimal:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        return default
+    return value if value.is_finite() and value >= 0 else default
+
+
+def decisions_cache_dir() -> Path:
+    override = os.getenv("STAGE_A_DECISIONS_CACHE_DIR", "").strip()
+    return Path(override) if override else _GATEWAY_ROOT / "reports" / "stage_a_decisions_cache"
+
+
+def decisions_ledger_path() -> Path:
+    override = os.getenv("STAGE_A_DECISIONS_LEDGER", "").strip()
+    return Path(override) if override else _GATEWAY_ROOT / "reports" / "stage_a_decisions_ledger.jsonl"
+
+
+def decisions_spent_inr(
+    ledger_path: Path | None = None, *, feature: str | None = None
+) -> Decimal:
+    """Exact cumulative INR booked on the Decisions ledger (Decimal strings only).
+
+    With ``feature`` set, only rows booked under that feature count, so
+    Stage A, F6 and BOOKS_TRIAGE budgets cannot starve each other. Without
+    it, the historic all-features total is preserved for existing callers.
+    """
+    path = ledger_path if ledger_path is not None else decisions_ledger_path()
+    spent = ZERO
+    if not path.is_file():
+        return spent
+    for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+            if feature is not None and row.get("feature") != feature:
+                continue
+            spent += Decimal(str(row.get("inr_cost", "0")))
+        except (ValueError, InvalidOperation, AttributeError):
+            continue
+    return spent
+
+
+def _choice_probability(value: object) -> Decimal | None:
+    """Return one probability as an exact Decimal in [0, 1], or None if malformed."""
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return None
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return None
+    return number if number.is_finite() and ZERO <= number <= Decimal(1) else None
+
+
+def parse_choice_probabilities(
+    answer: object, expected_keys: Iterable[str],
+) -> list[tuple[str, Decimal]] | None:
+    """Validate one Decisions ``choice`` answer and rank its probabilities.
+
+    The answer must be a ``choice`` object whose ``probabilities`` keys match
+    ``expected_keys`` exactly, with every value an exact Decimal in [0, 1] and
+    the total within 0.02 of 1. An optional self-reported ``confidence`` must
+    match the winning probability within the same tolerance. Returns pairs
+    sorted high-to-low, or ``None`` for anything malformed so callers fail
+    closed.
+    """
+    if not isinstance(answer, dict) or answer.get("type") != "choice":
+        return None
+    raw = answer.get("probabilities")
+    expected = {str(key) for key in expected_keys}
+    if not isinstance(raw, dict) or {str(key) for key in raw} != expected:
+        return None
+    probabilities: dict[str, Decimal] = {}
+    for option_id, value in raw.items():
+        probability = _choice_probability(value)
+        if probability is None:
+            return None
+        probabilities[str(option_id)] = probability
+    if abs(sum(probabilities.values(), ZERO) - Decimal(1)) > CHOICE_PROBABILITY_SUM_TOLERANCE:
+        return None
+    if "confidence" in answer:
+        claimed = _choice_probability(answer.get("confidence"))
+        if claimed is not None and abs(claimed - max(probabilities.values())) > CHOICE_PROBABILITY_SUM_TOLERANCE:
+            return None
+    return sorted(probabilities.items(), key=lambda item: item[1], reverse=True)
+
+
+def _decisions_retry_sleep_s() -> float:
+    raw = os.getenv("STAGE_A_DECISIONS_RETRY_SLEEP_S", "").strip()
+    if not raw:
+        return 30.0
+    try:
+        value = float(raw)
+    except ValueError:
+        return 30.0
+    return value if value >= 0 else 30.0
+
+
+def _decisions_pacing_sleep(estimated_tokens: int) -> None:
+    """Stay under a soft 45k tokens/minute window so bursts do not trip provider limits."""
+    if estimated_tokens <= 0:
+        return
+    for _ in range(2):
+        ledger = decisions_ledger_path()
+        if not ledger.is_file():
+            return
+        now = datetime.now(timezone.utc)
+        window: list[tuple[datetime, int]] = []
+        for line in ledger.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+                ts = datetime.fromisoformat(str(row.get("ts", "")).replace("Z", "+00:00"))
+                tokens = int(row.get("input_tokens", 0))
+            except (ValueError, TypeError):
+                continue
+            if ts.tzinfo is None:
+                ts = ts.replace(tzinfo=timezone.utc)
+            if (now - ts).total_seconds() < 60:
+                window.append((ts, tokens))
+        if not window or sum(t for _ts, t in window) + estimated_tokens <= 45_000:
+            return
+        oldest = min(ts for ts, _t in window)
+        wait = 61.0 - (now - oldest).total_seconds()
+        if wait <= 0:
+            return
+        time.sleep(min(wait, 65.0))
+
+
+def call_decisions(
+    *,
+    input_blocks: list[dict[str, Any]],
+    questions: dict[str, Any],
+    source_doc_id: str,
+    schema_version: str,
+    estimated_input_tokens: int = 0,
+    model_name: str = DECISIONS_MODEL,
+    feature: str = "STAGE_A",
+    budget_inr: Decimal | None = None,
+    timeout: float = 120.0,
+) -> DecisionsResult | None:
+    """Make at most one live Decisions API call, cached by SHA-256 and metered in Decimal.
+
+    Returns ``None`` on mock mode, missing key, budget exhaustion, transport or
+    HTTP failure, or a malformed response — callers fall back deterministically.
+    A cache hit performs no network call and costs exactly INR 0. Live calls are
+    gated by a cumulative INR budget checked against this feature's own ledger
+    spend plus a conservative token estimate: an explicit ``budget_inr`` wins,
+    otherwise ``STAGE_A_AI_BUDGET_INR`` (default ₹5) applies per feature, so
+    Stage A, F6 and BOOKS_TRIAGE never share one starving cap.
+    """
+    key = _decisions_api_key()
+    if os.getenv("AI_PROVIDER", "live").strip().lower() == "mock" or key is None:
+        return None
+    payload: dict[str, Any] = {"model": model_name, "input": input_blocks, "questions": questions}
+    digest = hashlib.sha256(
+        json.dumps({"model": model_name, "schema_version": schema_version, "payload": payload}, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    cache_path = decisions_cache_dir() / f"{digest}.json"
+    if cache_path.is_file():
+        try:
+            cached = json.loads(cache_path.read_text(encoding="utf-8"))
+            cached_answers = cached.get("answers")
+            cached_usage = cached.get("usage") or {}
+            if isinstance(cached_answers, dict) and set(questions) <= set(cached_answers):
+                tokens = cached_usage.get("total_input_tokens", 0)
+                return DecisionsResult(
+                    answers=cached_answers,
+                    usage=cached_usage,
+                    model_name=model_name,
+                    input_tokens=tokens if isinstance(tokens, int) and tokens >= 0 else 0,
+                    raw_usd_cost=ZERO,
+                    inr_cost=ZERO,
+                    cache_hit=True,
+                )
+        except (OSError, ValueError):
+            pass
+    rate = _decisions_rate_inr()
+    if rate is None:
+        return None
+    if budget_inr is None:
+        budget = _decisions_decimal_env("STAGE_A_AI_BUDGET_INR", Decimal("5"))
+    elif isinstance(budget_inr, bool):
+        return None
+    else:
+        try:
+            budget = budget_inr if isinstance(budget_inr, Decimal) else Decimal(str(budget_inr))
+        except (InvalidOperation, ValueError, TypeError):
+            return None
+        if not budget.is_finite() or budget < 0:
+            return None
+    estimate = Decimal(max(0, int(estimated_input_tokens))) * DECISIONS_USD_PER_MILLION_INPUT_TOKENS / Decimal(1_000_000) * rate
+    if decisions_spent_inr(feature=feature) + estimate > budget:
+        return None
+    request = urllib.request.Request(
+        DECISIONS_ENDPOINT,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Goog-Api-Key": key},
+        method="POST",
+    )
+    raw_body: str | None = None
+    for attempt in range(3):
+        _decisions_pacing_sleep(max(0, int(estimated_input_tokens)))
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw_body = response.read().decode("utf-8", errors="replace")
+            break
+        except urllib.error.HTTPError as exc:
+            if (exc.code == 429 or exc.code >= 500) and attempt < 2:
+                time.sleep(_decisions_retry_sleep_s() * (attempt + 1))
+                continue
+            return None
+        except (urllib.error.URLError, TimeoutError, OSError):
+            if attempt < 2:
+                time.sleep(_decisions_retry_sleep_s() * (attempt + 1))
+                continue
+            return None
+        except Exception:
+            return None
+    if raw_body is None:
+        return None
+    try:
+        decoded = json.loads(raw_body)
+    except ValueError:
+        return None
+    answers = decoded.get("answers") if isinstance(decoded, dict) else None
+    usage = decoded.get("usage") if isinstance(decoded, dict) else None
+    if not isinstance(answers, dict) or not isinstance(usage, dict) or not set(questions) <= set(answers):
+        return None
+    tokens = usage.get("total_input_tokens")
+    if isinstance(tokens, bool) or not isinstance(tokens, int) or tokens < 0:
+        return None
+    raw_usd = Decimal(tokens) * DECISIONS_USD_PER_MILLION_INPUT_TOKENS / Decimal(1_000_000)
+    inr_cost = raw_usd * rate
+    ledger = decisions_ledger_path()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    record = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "feature": feature,
+        "model_name": model_name,
+        "source_doc_id": source_doc_id,
+        "input_tokens": tokens,
+        "output_tokens": 0,
+        "raw_usd_cost": str(raw_usd),
+        "inr_cost": str(inr_cost),
+        "status": "success",
+        "cache_hit": False,
+    }
+    with ledger.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record, sort_keys=True) + "\n")
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = cache_path.with_suffix(".tmp.json")
+        tmp_path.write_text(json.dumps({"model": model_name, "schema_version": schema_version, "answers": answers, "usage": usage}), encoding="utf-8")
+        tmp_path.replace(cache_path)
+    except OSError:
+        pass
+    return DecisionsResult(
+        answers=answers,
+        usage=usage,
+        model_name=model_name,
+        input_tokens=tokens,
+        raw_usd_cost=raw_usd,
+        inr_cost=inr_cost,
+        cache_hit=False,
+    )

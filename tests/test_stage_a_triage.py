@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from datetime import date
 from io import BytesIO
+import os
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
@@ -17,6 +18,9 @@ import pymupdf
 
 from src.ingest.stage1_geometry import extract_document_geometry
 from src.ingest.stage_a_triage import (
+    _classify_multi_tb_and_primary,
+    _detect_page_signals,
+    _segment_pages,
     rotate_image_clockwise,
     stitch_cross_page_wrapped_labels,
     triage_pdf,
@@ -88,7 +92,61 @@ def _add_scanned_page_from_text(
 
 
 class StageATriageTests(unittest.TestCase):
+    @staticmethod
+    def _scan(*page_lines):
+        pages = [
+            _detect_page_signals(list(lines), page_number=i, source_kind="scanned",
+                                 rotation_deg=0, osd_confidence=None)
+            for i, lines in enumerate(page_lines, start=1)
+        ]
+        _, segments = _segment_pages(pages)
+        return segments, _classify_multi_tb_and_primary(segments)[1]
+
+    def test_corroborated_interior_pagination_recovers_a_damaged_full_year(self):
+        segments, primary = self._scan(
+            ["Trial Balance", "01-Apr-2023 to 30-Jun-2023", "Cash 100", "Capital 100"],
+            ["Unclear heading", "Bank 25", "Loan 20", "Interest 5"],
+            ["Trial Balance", "Financial Year 2023-24", "Cash 10", "Page 2 of 5"],
+            ["Unreadable table with broken header"],
+            ["Trial Balance", "Inventory 90", "Page 4 of 5"],
+            ["Damaged scan with a signature"],
+            ["Balance Sheet", "As at 31-Mar-2024", "Assets 500", "Liabilities 500"],
+        )
+        self.assertEqual([s.page_numbers for s in segments], [(1,), (2, 3, 4, 5, 6)])
+        self.assertEqual(primary, 1)
+        self.assertEqual(segments[primary].fy_end, date(2024, 3, 31))
+        self.assertTrue(all(p.role == "TB_CONTINUATION" for p in segments[primary].pages[1:]))
+
+    def test_page_counters_cannot_join_distinct_statements_or_years(self):
+        start = ["Trial Balance", "FY 2022-23", "Page 1 of 3", "Cash 10"]
+        end = ["Trial Balance", "FY 2022-23", "Page 3 of 3", "Equity 10"]
+        for middle in (
+            ["Income and Expenditure", "FY 2022-23", "Page 2 of 3"],
+            ["Trial Balance", "FY 2023-24", "Page 2 of 3"],
+            ["Trial Balance", "FY 2022-23", "Page 1 of 2", "Grand Total 10 10"],
+        ):
+            with self.subTest(middle=middle):
+                segments, _ = self._scan(start, middle, end)
+                self.assertFalse(any(1 in s.page_numbers and 3 in s.page_numbers for s in segments))
+
+    def test_running_page_numbers_survive_missing_titles_and_reset_on_new_statement(self):
+        segments, primary = self._scan(
+            ["Account schedule", "Particulars Debit Credit", "Bank 1", "Total 1 1"],
+            ["4", "Trial Balance Page No. 1", "Bank 10", "Total 10 10", "Till 5 0"],
+            ["Bank 10", "Loans 20", "Fees 30", "Page 2"],
+            ["Bank 50", "Loans 60", "Fees 70", "Page 3"],
+            ["Trial Balance Page No. 4", "Grand Total 250 250"],
+            ["Trial Balance Page No. 1", "Grand Total 12 12"],
+        )
+        self.assertEqual([s.page_numbers for s in segments], [(1,), (2, 3, 4, 5), (6,)])
+        self.assertEqual(primary, 1)
+        self.assertFalse(segments[primary].pages[0].has_grand_total)
+
     def setUp(self) -> None:
+        # Deterministic Stage A tests stay offline: force the mock provider so
+        # the Decisions refinement (live only with a key) never fires here.
+        self._env_patch = patch.dict(os.environ, {"AI_PROVIDER": "mock"})
+        self._env_patch.start()
         self._orig_urlopen = urllib.request.urlopen
         self._orig_connect = socket.create_connection
 
@@ -101,6 +159,7 @@ class StageATriageTests(unittest.TestCase):
     def tearDown(self) -> None:
         urllib.request.urlopen = self._orig_urlopen
         socket.create_connection = self._orig_connect
+        self._env_patch.stop()
 
     def test_zero_ai_or_network_imports(self) -> None:
         src_path = Path(__file__).resolve().parents[1] / "src" / "ingest" / "stage_a_triage.py"

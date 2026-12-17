@@ -12,6 +12,7 @@ from src.ai import AIGatewayError, UsageRecord, call_ai, decode_json_response, s
 from src.ai.gateway import (
     _raw_preview,
     decode_json_response as gateway_decode_json_response,
+    parse_choice_probabilities,
     rejected_completion,
     use_call_policy,
 )
@@ -43,6 +44,48 @@ class _RecordingPolicy:
 def _live_f6_env():
     return {"AI_PROVIDER": "live", "AI_BASE_URL": "https://example.invalid/v1",
             "AI_API_KEY": "test-key", "AI_MODEL_F6": "command-a-plus-05-2026"}
+
+
+class ChoiceProbabilityTests(unittest.TestCase):
+    def test_valid_answer_returns_exact_ranked_pairs(self):
+        answer = {
+            "type": "choice",
+            "choice": "llp",
+            "probabilities": {"company_schedule_iii": "0.10", "llp": 0.80, "npo": 0.10},
+            "confidence": 0.80,
+        }
+        self.assertEqual(
+            parse_choice_probabilities(answer, {"company_schedule_iii", "llp", "npo"}),
+            [("llp", Decimal("0.8")), ("company_schedule_iii", Decimal("0.1")), ("npo", Decimal("0.1"))],
+        )
+
+    def test_key_set_must_match_exactly(self):
+        answer = {"type": "choice", "probabilities": {"a": 0.5, "b": 0.5}}
+        self.assertIsNone(parse_choice_probabilities(answer, {"a"}))
+        self.assertIsNone(parse_choice_probabilities(answer, {"a", "b", "c"}))
+
+    def test_probabilities_must_be_decimal_in_unit_interval(self):
+        for value in (-0.01, 1.01, "high", True, None):
+            with self.subTest(value=value):
+                answer = {"type": "choice", "probabilities": {"a": value, "b": 0.5}}
+                self.assertIsNone(parse_choice_probabilities(answer, {"a", "b"}))
+
+    def test_sum_and_confidence_tolerances_fail_closed(self):
+        self.assertIsNone(parse_choice_probabilities(
+            {"type": "choice", "probabilities": {"a": 0.60, "b": 0.30}}, {"a", "b"}))
+        self.assertIsNone(parse_choice_probabilities(
+            {"type": "choice", "probabilities": {"a": 0.80, "b": 0.20}, "confidence": 0.50},
+            {"a", "b"},
+        ))
+        self.assertIsNotNone(parse_choice_probabilities(
+            {"type": "choice", "probabilities": {"a": 0.80, "b": 0.19}, "confidence": 0.81},
+            {"a", "b"},
+        ))
+
+    def test_non_choice_answers_are_rejected(self):
+        for answer in (None, {}, {"type": "score", "probabilities": {"a": 1.0}}):
+            with self.subTest(answer=answer):
+                self.assertIsNone(parse_choice_probabilities(answer, {"a"}))
 
 
 class AIGatewayTests(unittest.TestCase):

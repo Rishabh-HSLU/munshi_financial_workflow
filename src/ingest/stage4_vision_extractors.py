@@ -1,7 +1,7 @@
-"""Stage B pluggable Vision extractors routed exclusively through ``src.ai.call_ai``.
+"""Stage B pluggable Vision and document extractors routed through ``src.ai``.
 
 Design invariants:
-- Single AI gateway boundary: all provider calls go through ``src.ai.call_ai``
+- Single AI gateway boundary: chat completions and document OCR stay in ``src.ai``
   (zero direct provider SDK imports, compliant with ``checks/lint_ai_boundary.py``).
 - Upright rendering: every page is rotated using Stage A's ``PageTriage.rotation_deg``
   via ``rotate_image_clockwise`` before being sent to any Vision model.
@@ -20,9 +20,10 @@ Design invariants:
 from __future__ import annotations
 
 import base64
+from collections import Counter
 from collections.abc import Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 from html import unescape
@@ -36,13 +37,18 @@ from typing import Any, Callable, Iterator, Protocol
 
 from PIL import Image
 
-from src.ai import AIGatewayError, AIResponse, TableOCRError, call_ai, decode_json_response, parse_pdf_tables
+from src.ai import (
+    AIGatewayError, AIResponse, DATALAB_MONEY_FIELDS, DatalabEmptyError, TableOCRError, call_ai, decode_json_response,
+    extract_datalab_pdf, parse_pdf_tables,
+)
+from src.engine.suspense_validator import OpeningDifferenceError
 from src.ingest.stage_a_triage import (
     DocumentTriage, PageTriage, TBSegment, rotate_image_clockwise, _AS_ON_DATE_RE, _DATE_RANGE_RE, _extract_fy_range,
 )
 from src.ingest.stage_b_solver import (
     ExtractedRow, ExtractedTable, IdentityMismatch, apply_row_corrections,
-    _has_any_closing, _has_comparative, parse_decimal_cell, StageBSolverError,
+    _has_any_closing, _has_comparative, parse_decimal_cell, solve_extracted_table, StageBSolverError,
+    TruncatedTrialBalanceError,
 )
 
 DEFAULT_RENDER_DPI = 180
@@ -73,9 +79,17 @@ LLAMAPARSE_TIERS: dict[str, str] = {
     "llamaparse-cost-effective": "cost_effective",
 }
 
+DATALAB_TIERS = {"datalab-fast": "fast", "datalab-balanced": "balanced"}
+
 
 def is_llamaparse_extractor(name: str | None) -> bool:
     return (name or "").strip().lower() in LLAMAPARSE_TIERS
+
+
+def is_datalab_extractor(name: str | None) -> bool:
+    normalized = (name or "").strip().lower()
+    return normalized == "datalab-auto" or normalized in DATALAB_TIERS
+
 
 _RETRYABLE_STATUS_RE = re.compile(r"\bHTTP\s+(429|500|502|503|504)\b", re.I)
 _RETRY_AFTER_RE = re.compile(r"Retry-After\s*=\s*(\d+(?:\.\d+)?)", re.I)
@@ -172,6 +186,8 @@ class SegmentExtractionResult:
     total_output_tokens: int
     total_latency_s: float
     truncation_retries: int = 0
+    escalation_reason: str | None = None
+    escalation_failed: bool = False
 
 
 class VisionExtractor(Protocol):
@@ -626,6 +642,13 @@ def extract_segment_with_vision(
             extractor_name=extractor_name,
             source_doc_id=source_doc_id,
             user_id=user_id,
+        )
+
+    if extractor is None and is_datalab_extractor(extractor_name):
+        return _extract_segment_with_datalab(
+            pdf_source, segment, extractor_name=extractor_name.strip().lower(),
+            only_segment=only_segment or len(segment.page_numbers) != triage.total_pages,
+            source_doc_id=source_doc_id, user_id=user_id,
         )
 
     active_extractor = extractor or get_vision_extractor(extractor_name)
@@ -1315,6 +1338,255 @@ def _structure_markdown_page_with_ai(
         model_name=f"llamaparse+{top_resp.model_name or structurer_model}",
         latency_s=elapsed + top_elapsed + bot_elapsed,
         split_retries=1,
+    )
+
+
+@dataclass(frozen=True)
+class DatalabRow(ExtractedRow):
+    """Keep per-field evidence separate from the page used for solver controls."""
+
+    citations: tuple[dict[str, Any], ...] = field(default=(), hash=False)
+
+
+def _datalab_citations(row: dict[str, Any], page_numbers: tuple[int, ...]) -> Iterator[dict[str, Any]]:
+    """Map zero-based phrase pages (or block IDs) to the original one-based PDF."""
+    for column in ("account_name", *DATALAB_MONEY_FIELDS, ""):
+        refs = row.get(f"{column}_citations" if column else "citations")
+        if not isinstance(refs, list):
+            continue
+        for ref in refs:
+            if isinstance(ref, str):
+                ref = {"block": ref}
+            if not isinstance(ref, dict):
+                continue
+            page = _opt_int(ref.get("page"))
+            block = re.match(r"^/page/(\d+)/", str(ref.get("block", "")))
+            if page is None and block:
+                page = int(block[1])
+            if page is None:
+                continue
+            if page >= len(page_numbers) or (block and int(block[1]) != page):
+                raise VisionExtractionError("Datalab citation does not match the submitted pages")
+            yield {**ref, "field": column or ref.get("field", "row"), "page_number": page_numbers[page]}
+
+
+def _native_parallel_rows(
+    source: str | Path | bytes, segment: TBSegment, table: ExtractedTable,
+) -> tuple[DatalabRow, ...]:
+    """Recover two independent panels when OCR has flattened them into one column.
+
+    Require a bijection of every label and amount with visible PDF text. The
+    footer positions identify the two outer amount columns, and the inner
+    columns contain detail. The solver still has to reconcile the leaves.
+    """
+    if segment.route != "digital_deterministic" or segment.starts_with_brought_forward or not table.printed_grand_total:
+        return ()
+
+    def key(text: str) -> str:
+        return "".join(text.casefold().split())
+
+    headers = [key(r.account_name) for r in table.rows if r.row_kind == "header"]
+    if headers not in (["receipts", "payments"], ["debit", "credit"]):
+        return ()
+    # An actual carry, or even an unexplained document-level carry flag,
+    # remains a hard block. A named Opening Balance is a separate account.
+    carries = [key(r.account_name) for r in table.rows if r.row_kind == "bf"]
+    if (table.starts_with_brought_forward or carries) and carries != ["openingbalance"]:
+        return ()
+    if any(_BF_ROW_RE.search(r.account_name) or key(r.account_name) == "broughtforward" for r in table.rows):
+        return ()
+    if any(r.row_kind == "cf" and key(r.account_name) != "closingbalance" for r in table.rows):
+        return ()
+    import pymupdf
+    from src.ingest.stage1_geometry import _collect_digital_spans
+
+    expected = Counter()
+    for row in table.rows:
+        if row.row_kind == "header":
+            continue
+        cells = [getattr(row, field) for field in DATALAB_MONEY_FIELDS if getattr(row, field)]
+        if len(cells) != 1:
+            return ()
+        expected[key(row.account_name), parse_decimal_cell(cells[0])[0]] += 1
+    args = {"stream": source, "filetype": "pdf"} if isinstance(source, bytes) else {"filename": source}
+    with pymupdf.open(**args) as doc:
+        sheets = [_collect_digital_spans(page, with_chars=False)[0] for page in doc]
+    if not any(key(s["text"]) == "trialbalance" for s in sheets[0]):
+        return ()
+
+    def aligned(label, cell):
+        return label["bbox"][1] <= (cell["bbox"][1] + cell["bbox"][3]) / 2 <= label["bbox"][3]
+
+    amounts = []
+    for number, spans in zip(segment.page_numbers, sheets, strict=True):
+        for span in sorted(spans, key=lambda s: s["bbox"][1]):
+            if _BF_ROW_RE.search(span["text"]) or key(span["text"]) == "broughtforward":
+                return ()
+            try:
+                value, _, blank = parse_decimal_cell(span["text"])
+            except StageBSolverError:
+                continue
+            if not blank:
+                amounts.append((number, spans, span, value))
+    totals = [s for s in sheets[-1] if key(s["text"]) == "total"]
+    if len(totals) != 2 or not aligned(*totals):
+        return ()
+    pair = sorted(
+        [s for _, spans, s, _ in amounts if spans is sheets[-1] and aligned(totals[0], s)],
+        key=lambda s: s["bbox"][0],
+    )
+    control = tuple(parse_decimal_cell(v)[0] for v in table.printed_grand_total)
+    if control[0] <= 0 or control[0] != control[1] or tuple(parse_decimal_cell(s["text"])[0] for s in pair) != control:
+        return ()
+    divider = pair[0]["bbox"][2]
+    panes = [[], []]
+    outer = [Decimal(0), Decimal(0)]
+    actual = Counter()
+    for number, spans, cell, value in amounts:
+        x = cell["bbox"][0]
+        side = int(x > divider)
+        labels = [s for s in spans if s["bbox"][2] <= x and int(s["bbox"][0] > divider) == side and aligned(cell, s)]
+        if len(labels) != 1:
+            return ()
+        label = labels[0]
+        actual[key(label["text"]), value] += 1
+        if any(cell is item for item in pair):
+            continue
+        root = cell["bbox"][2] > pair[side]["bbox"][0]
+        if root:
+            outer[side] += value
+        field = "closing_cr" if side else "closing_dr"
+        panes[side].append(DatalabRow(
+            account_name=label["text"], page_number=number, indent_level=0 if root else round(label["bbox"][0]) + 1,
+            citations=tuple({"field": name, "text": span["text"], "bbox": span["bbox"],
+                             "page_number": number, "source": "pdf_text"}
+                            for name, span in (("account_name", label), (field, cell))),
+            **{field: cell["text"]},
+        ))
+    if actual != expected or tuple(outer) != control:
+        return ()
+    if carries and key(panes[0][0].account_name) != "openingbalance":
+        return ()
+    return tuple(panes[0] + panes[1])
+
+
+def _extract_segment_with_datalab(
+    pdf_source: str | Path | bytes, segment: TBSegment, *, extractor_name: str,
+    only_segment: bool, source_doc_id: str, user_id: str,
+) -> SegmentExtractionResult:
+    doc_id = source_doc_id or (Path(pdf_source).stem if isinstance(pdf_source, (str, Path)) else "upload")
+    numbers = segment.page_numbers
+    if not numbers:
+        raise VisionExtractionError("No pages in Datalab segment")
+    started = time.monotonic()
+    try:
+        # Lumen returns one document-level object. Isolate other statements
+        # before upload and keep the subset bytes stable for B1/B2 cache reuse.
+        upload = pdf_source
+        if only_segment:
+            import pymupdf
+
+            source = {"stream": pdf_source, "filetype": "pdf"} if isinstance(pdf_source, bytes) else {"filename": pdf_source}
+            with pymupdf.open(**source) as document:
+                document.select([n - 1 for n in numbers])
+                upload = document.tobytes(garbage=3, no_new_id=True)
+    except (OSError, ValueError) as exc:
+        raise VisionExtractionError(f"Cannot isolate Datalab segment: {exc}") from exc
+
+    def read(name: str) -> SegmentExtractionResult:
+        mode = DATALAB_TIERS[name]
+        try:
+            data = extract_datalab_pdf(
+                upload, extraction_mode=mode, source_doc_id=doc_id, user_id=user_id, expected_pages=len(numbers),
+            )
+            if not data["rows"]:
+                raise DatalabEmptyError("Datalab returned no rows for the segment")
+        except (AIGatewayError, OSError, ValueError) as exc:
+            raise VisionExtractionError(f"Datalab ({mode}) failed: {exc}") from exc
+        return _datalab_result(data, segment, name, started, upload)
+
+    if extractor_name != "datalab-auto":
+        return read(extractor_name)
+
+    # A tier always reads the entire same segment. Never merge OCR attempts
+    # or let a second interpretation override a hard integrity block.
+    fast = None
+    try:
+        fast = read("datalab-fast")
+        solve_extracted_table(fast.table, source_doc_id=doc_id)
+    except VisionExtractionError as exc:
+        if not isinstance(exc.__cause__, DatalabEmptyError) or segment.starts_with_brought_forward:
+            raise
+        reason = "empty"
+    except (OpeningDifferenceError, TruncatedTrialBalanceError):
+        return fast  # The calling solver builds the hard-block review from this table.
+    except StageBSolverError:
+        reason = "reconciliation"
+    else:
+        return fast
+    try:
+        balanced = read("datalab-balanced")
+    except VisionExtractionError:
+        if fast is None:
+            raise
+        # Retain the original failure and its evidence for CA review.
+        return replace(fast, escalation_reason=reason, escalation_failed=True, total_latency_s=time.monotonic() - started)
+    return replace(balanced, escalation_reason=reason)
+
+
+def _datalab_result(
+    data: dict[str, Any], segment: TBSegment, extractor_name: str, started: float, upload: str | Path | bytes,
+) -> SegmentExtractionResult:
+    numbers = segment.page_numbers
+    model = f"datalab:{DATALAB_TIERS[extractor_name]}"
+
+    grouped: dict[int, list[ExtractedRow]] = {n: [] for n in numbers}
+    for item in data["rows"]:
+        citations = tuple(_datalab_citations(item, numbers))
+        if citations:
+            # Prefer the label over a repeated amount. Never manufacture a
+            # citation from the model's page_number or the single-page fallback.
+            page_number = citations[0]["page_number"]
+        else:
+            local = _opt_int(item.get("page_number", 1 if len(numbers) == 1 else None))
+            if not local or local > len(numbers):
+                raise VisionExtractionError("Datalab row has no reliable page")
+            page_number = numbers[local - 1]
+        grouped[page_number].append(DatalabRow(
+            account_name=item["account_name"].strip(), page_number=page_number, citations=citations,
+            row_kind=item.get("row_kind", "ledger"), indent_level=_opt_int(item.get("indent_level")),
+            is_bold=item.get("is_bold", False),
+            **{name: _opt_str(item.get(name)) for name in DATALAB_MONEY_FIELDS},
+        ))
+    # Preserve zero-row separator/cover pages, including their original numbering.
+    total = data.get("printed_grand_total")
+    table = ExtractedTable(
+        rows=tuple(row for rows in grouped.values() for row in rows),
+        entity_name=_opt_str(data.get("entity_name")) or segment.entity_hint,
+        fy_start=segment.fy_start or _parse_iso_date(data.get("fy_start")),
+        fy_end=segment.fy_end or _parse_iso_date(data.get("fy_end")),
+        printed_grand_total=(total[0], total[1]) if total else None,
+        starts_with_brought_forward=segment.starts_with_brought_forward or data.get("starts_with_brought_forward") is True,
+    )
+    try:
+        parallel = _native_parallel_rows(upload, segment, table)
+    except (OSError, ValueError):
+        parallel = ()
+    if parallel:
+        table = replace(table, rows=parallel, starts_with_brought_forward=False)
+        grouped = {n: [row for row in parallel if row.page_number == n] for n in numbers}
+    pages = tuple(
+        PageExtractionResult(
+            page_number=number, rows=tuple(rows), model_name=model, entity_name=table.entity_name,
+            fy_start=table.fy_start, fy_end=table.fy_end,
+            printed_grand_total=table.printed_grand_total if number == numbers[-1] else None,
+            starts_with_brought_forward=number == numbers[0] and table.starts_with_brought_forward,
+        )
+        for number, rows in grouped.items()
+    )
+    return SegmentExtractionResult(
+        table=table, pages=pages, extractor_name=extractor_name, model_name=model,
+        total_input_tokens=0, total_output_tokens=0, total_latency_s=time.monotonic() - started,
     )
 
 

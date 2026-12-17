@@ -101,7 +101,7 @@ class CoroRegression(unittest.TestCase):
             with patch.dict(os.environ, {"AI_PROVIDER": "mock"}, clear=True), TestClient(main.app):
                 self.assertNotIn("AI_API_KEY", os.environ)
             main._ENV_FILE.unlink()
-            with (patch.dict(os.environ, {"AI_USAGE_LEDGER": f"{tmp}/usage.jsonl"}, clear=True),
+            with (patch.dict(os.environ, {"AI_USAGE_LEDGER": f"{tmp}/usage.jsonl", "STAGE_A_DECISIONS_DOTENV": "0"}, clear=True),
                   patch("src.ai.balance_sheet.time.sleep"), TestClient(main.app) as client):
                 response = client.post("/suggest-mappings", json=dict(IDENTITY, ledger_context={"Unknown": "Cr"}))
                 self.assertEqual(response.status_code, 422)
