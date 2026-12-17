@@ -55,6 +55,7 @@ checks/
 ├── lint_suspense_validator.py
 ├── lint_trial_balance_sensors.py
 ├── overnight_gate.py
+├── rsi_loop2_runner.py
 ├── run_ratchet_loop.sh
 ├── statutory_cases.py
 ├── statutory_excel.py
